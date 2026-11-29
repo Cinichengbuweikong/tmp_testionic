@@ -41,6 +41,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         "下一步要接 iSH 的 real tty / openpty 才能做长驻 shell 的 write()。现在请用 exec()。"
 
     private var engineReady = false
+    /// boot 用**专用串行队列**：
+    /// iSH 的 `current` 是线程局部（__thread），`become_first_process()` 会把它设在
+    /// 调用者线程上。如果借用 GCD 的全局池线程，那条线程之后可能被用来跑别的任务，
+    /// 语义会很脏。固定一条自己的线程，既干净也不占用池线程。
+    private let bootQueue = DispatchQueue(label: "com.testionic.capinux.boot", qos: .userInitiated)
     private var state = "stopped"
     private var startedAt: Date?
     private var runningPids: Set<Int32> = []
@@ -171,7 +176,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         state = "starting"
         capishLog("start() called, archive=\(archivePath)")
         // 解包 + boot 都是阻塞操作（boot 会一直跑到客户机循环），放后台
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        bootQueue.async { [weak self] in
             guard let self = self else { return }
 
             // 1) 首次启动：把离线 rootfs 解到 fakefs 根目录
