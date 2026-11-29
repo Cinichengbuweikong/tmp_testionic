@@ -174,7 +174,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let self = self else { return }
 
             // 1) 首次启动：把离线 rootfs 解到 fakefs 根目录
-            if !FileManager.default.fileExists(atPath: dataDir + "/bin/sh") {
+            // 注意用 busybox（真实文件）判断：/bin/sh 是指向 busybox 的符号链接，
+            // 而符号链接的目标是 guest 里的绝对路径，在宿主上看是悬空的，
+            // fileExists 会对它返回 false —— 那样每次 start 都会重复解包。
+            if !FileManager.default.fileExists(atPath: dataDir + "/bin/busybox") {
                 guard FileManager.default.fileExists(atPath: archivePath) else {
                     DispatchQueue.main.async {
                         self.state = "stopped"
