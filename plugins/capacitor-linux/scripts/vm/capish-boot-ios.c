@@ -198,6 +198,28 @@ int capish_boot_sync(const char *rootfs_root) {
     capish_log("crash handlers installed");
     current->thread = pthread_self();
 
+    // ---- 上游 main.c / xX_main_Xx 的关键步骤，我们之前全漏了 ----
+    // 1) 控制台 tty 驱动：不设这个，客户机里 /dev/tty*、/dev/console 全是坏的
+    tty_drivers[TTY_CONSOLE_MAJOR] = &real_tty_driver;
+    capish_log("tty driver registered");
+
+    // 2) 设备节点：上游在 main() 里紧跟 xX_main_Xx 之后调用。
+    //    没有 /dev/null、/dev/zero、/dev/ptmx…，busybox 的 sh 一启动就死（零输出），
+    //    这正是我们之前看到的"静默消失"。
+    create_some_device_nodes();
+    capish_log("device nodes created (/dev/null,zero,tty,console,ptmx...)");
+
+    // 3) cwd：上游会 fs_chdir 到 workdir；这里 chdir 到客户机根
+    {
+        struct fd *root_fd = generic_open("/", O_RDONLY_, 0);
+        if (!IS_ERR(root_fd)) {
+            fs_chdir(current->fs, root_fd);
+            capish_log("chdir -> /");
+        } else {
+            capish_log("chdir -> / failed: %ld", (long) PTR_ERR(root_fd));
+        }
+    }
+
     // ⚠️ 关键简化：**不 exec 任何 init 程序**。
     //
     // 我们的用途只需要"客户机里有 pid 1 这个 init 任务"，因为
