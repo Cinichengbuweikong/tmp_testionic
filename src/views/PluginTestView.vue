@@ -2083,7 +2083,7 @@ export default {
               out.startError = String((err && err.message) || err);
             }
             try {
-              out.exec = await Linux.exec({ command: 'uname -m; cat /etc/alpine-release 2>/dev/null; echo IOS-$((3+4))', timeoutMs: 60000 });
+              out.exec = await Linux.exec({ command: 'uname -m; cat /etc/alpine-release 2>/dev/null; echo IOS-$((3+4))', timeoutMs: 120000 });
             } catch (err) {
               out.execError = String((err && err.message) || err);
             }

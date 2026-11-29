@@ -384,10 +384,15 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
 /// 打诊断日志到 **stderr**：`simctl launch --console-pty` 只把 stderr 收进
 /// sim-console.log（Swift 的 print() 走 stdout，抓不到），CI 才能看到。
+///
+/// ⚠️ 必须用 POSIX `fputs` 而不是 `FileHandle.standardError.write(_:)`：
+/// 后者在 stderr 不可写时会抛 **NSFileHandleOperationException**（未捕获 → SIGABRT）。
+/// 实测就是它把 App 崩掉的（日志里 "Terminating app due to uncaught exception
+/// 'NSFileHandleOperationException' ... writeData:"）。fputs 只会静默失败。
 private func capishLog(_ message: String) {
-    if let data = ("capish-swift: " + message + "\n").data(using: .utf8) {
-        FileHandle.standardError.write(data)
-    }
+    let line = "capish-swift: " + message + "\n"
+    line.withCString { _ = fputs($0, stderr) }
+    fflush(stderr)
 }
 
 /// 一次 exec 的状态：C 回调不能捕获上下文，所以用它当 `user` 指针。
