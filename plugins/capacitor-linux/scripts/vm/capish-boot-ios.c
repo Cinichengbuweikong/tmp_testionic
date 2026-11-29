@@ -185,6 +185,93 @@ out:
     return NULL;
 }
 
+/** 编译进库的构建标记：Swift 侧会打出来，用来确认"跑的是新代码"而不是旧工件。 */
+const char *capish_engine_build_id(void) {
+    return "boot-sync-v1";
+}
+
+/**
+ * **同步、单线程**启动客户机（推荐路径）。
+ *
+ * 为什么不再 pthread_create：iSH 的 `current` 是 __thread（线程局部），而
+ * `become_first_process()` 会在这条线程上安装崩溃处理器并设置 current，
+ * 之后 `task_start()` 又自己创建一个线程跑 guest 循环。把 boot 放在"随便挑的线程"
+ * 上会让这套约定变得不可控（实测出现 SIGABRT / 静默停住 / 状态卡在 1）。
+ *
+ * 这里所有 iSH 调用都在**调用者线程**上顺序执行完就返回，init 交给 task_start 管。
+ * 返回 0 表示成功（state=2），负数表示失败（原因见 capish_boot_error()）。
+ */
+int capish_boot_sync(const char *rootfs_root) {
+    if (rootfs_root == NULL || rootfs_root[0] == '\0') {
+        capish_fail("empty rootfs path");
+        return -1;
+    }
+    if (g_capish_boot_state == 2) {
+        return 0;
+    }
+    g_capish_boot_state = 1;
+    g_capish_boot_error[0] = '\0';
+
+    char source[CAPISH_MAX_PATH];
+    char *root = strdup(rootfs_root);
+    if (root == NULL) {
+        capish_fail("out of memory");
+        return -1;
+    }
+
+    int err;
+    snprintf(source, sizeof(source), "%s", root);
+    capish_log("sync boot start, realfs root=%s", source);
+    err = mount_root(&realfs, source);
+    capish_log("sync mount_root -> %d", err);
+    if (err < 0) { capish_fail("mount_root failed: %d", err); free(root); return -1; }
+
+    err = become_first_process();
+    capish_log("sync become_first_process -> %d", err);
+    if (err < 0) { capish_fail("become_first_process failed: %d", err); free(root); return -1; }
+    if (current == NULL) {
+        capish_fail("current is NULL after become_first_process");
+        free(root);
+        return -1;
+    }
+    current->thread = pthread_self();
+
+    make_dev_node("/dev/null", MEM_MAJOR, DEV_NULL_MINOR);
+    make_dev_node("/dev/zero", MEM_MAJOR, DEV_ZERO_MINOR);
+    make_dev_node("/dev/full", MEM_MAJOR, DEV_FULL_MINOR);
+    make_dev_node("/dev/random", MEM_MAJOR, DEV_RANDOM_MINOR);
+    make_dev_node("/dev/urandom", MEM_MAJOR, DEV_URANDOM_MINOR);
+    make_dev_node("/dev/tty", TTY_ALTERNATE_MAJOR, DEV_TTY_MINOR);
+    make_dev_node("/dev/console", TTY_ALTERNATE_MAJOR, DEV_CONSOLE_MINOR);
+    make_dev_node("/dev/ptmx", TTY_ALTERNATE_MAJOR, DEV_PTMX_MINOR);
+
+    static const char init_argv[] = "/bin/sh\0-l\0";
+    static const char init_envp[] =
+        "HOME=/root\0"
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
+        "TERM=xterm-256color\0";
+    capish_log("sync exec /bin/sh");
+    err = do_execve("/bin/sh", 2, init_argv, init_envp);
+    capish_log("sync do_execve -> %d", err);
+    if (err < 0) { capish_fail("do_execve failed: %d", err); free(root); return -1; }
+
+    tty_drivers[TTY_CONSOLE_MAJOR] = &real_tty_driver;
+    capish_log("sync create_piped_stdio");
+    err = create_piped_stdio();
+    capish_log("sync create_piped_stdio -> %d", err);
+    if (err < 0) { capish_fail("create_piped_stdio failed: %d", err); free(root); return -1; }
+    exit_hook = capish_exit_hook;
+
+    do_mount(&procfs, "proc", "/proc", "", 0);
+    do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
+
+    task_start(current);
+    g_capish_boot_state = 2;
+    capish_log("sync boot DONE (init started, state=2)");
+    free(root);
+    return 0;
+}
+
 /**
  * 启动客户机。rootfs_root 是 fakefs 的根目录（客户机的 / 映射到它下面的 data/）。
  * 异步：立即返回，boot 结果用 capish_boot_state() 轮询（2=ready）。

@@ -205,9 +205,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             let bootLog = linuxDir.appendingPathComponent("boot.log").path
             try? FileManager.default.removeItem(atPath: bootLog)
             setenv("CAPISH_LOG", bootLog, 1)
-            capishLog("calling capish_start(\(dataDir))")
-            let startRc = capish_start(dataDir)
-            capishLog("capish_start returned \(startRc), state=\(capish_start_state())")
+            capishLog("build id = \(String(cString: capish_build_id()))")
+            capishLog("calling capish_start_sync(\(dataDir))")
+            let startRc = capish_start_sync(dataDir)
+            capishLog("capish_start_sync returned \(startRc), state=\(capish_start_state())")
             if startRc != 0 {
                 let reason = String(cString: capish_start_error())
                 capishLog("BOOT_FAILED: " + reason)

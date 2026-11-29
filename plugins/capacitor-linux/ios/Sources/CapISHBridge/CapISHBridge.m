@@ -179,3 +179,21 @@ const char *capish_rootfs_install_error(void) {
     return kNoEngine;
 #endif
 }
+/** 同步、单线程 boot（推荐）：所有 iSH 调用都在调用者线程上顺序做完再返回。 */
+int capish_start_sync(const char *rootfs_root) {
+#if CAPISH_HAS_ENGINE
+    return capish_boot_sync(rootfs_root);
+#else
+    (void) rootfs_root;
+    return -1;
+#endif
+}
+
+/** 库的构建标记（用来确认跑的是新代码，不是旧工件）。 */
+const char *capish_build_id(void) {
+#if CAPISH_HAS_ENGINE
+    return capish_engine_build_id();
+#else
+    return "no-engine";
+#endif
+}

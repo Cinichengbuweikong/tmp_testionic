@@ -84,6 +84,12 @@ int capish_rootfs_extracted(void);
  * `libcapish.a` 时存在，所以 Swift 侧**必须**走下面这些包装（bridge 里按
  * `__has_include` 编两路），否则"没引擎"时 App 会链接失败。
  */
+/* 由 libcapish.a 提供（真引擎） */
+const char *capish_engine_build_id(void);
+int capish_boot_sync(const char *rootfs_root);
+
+int capish_start_sync(const char *rootfs_root);
+const char *capish_build_id(void);
 int capish_start(const char *rootfs_root);
 int capish_start_state(void);          // 0 idle / 1 booting / 2 ready / 3 failed
 const char *capish_start_error(void);
