@@ -24,12 +24,41 @@
 #endif
 
 #include <string.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <stdatomic.h>
 
 static const char *kNoEngine =
     "iOS 引擎未链接：需要把 iSH-ARM64（everettjf/dsh-ios 的 ish-arm64）构建成 "
     "xcframework 并链接进宿主 App；用 plugins/capacitor-linux/scripts/"
     "fetch-ish-ios-runtime.sh 生成，详见 README「iOS 路线」";
+
+
+/**
+ * 诊断日志：写 stderr **并且**追加到 `$CAPISH_LOG`（boot.log）。
+ * 线程里的 stderr 有时抓不到（simctl --console-pty），文件通道更可靠。
+ * 用 POSIX stdio（不抛异常），不能用 FileHandle。
+ */
+static void capish_trace(const char *fmt, ...) {
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+
+    fprintf(stderr, "capish-exec: %s\n", line);
+    fflush(stderr);
+
+    const char *path = getenv("CAPISH_LOG");
+    if (path != NULL && path[0] != '\0') {
+        FILE *f = fopen(path, "a");
+        if (f != NULL) {
+            fprintf(f, "capish-exec: %s\n", line);
+            fclose(f);
+        }
+    }
+}
 
 int capish_available(void) {
 #if CAPISH_HAS_ENGINE
@@ -57,8 +86,7 @@ int capish_exec(const char *utf8_command,
 #if CAPISH_HAS_ENGINE
     // 客户机没 boot 时**绝对不能**进引擎：become_new_init_child 里是
     // `assert(init != NULL)`，会直接 abort 把整个 App 杀掉（实测 exit 56）。
-    fprintf(stderr, "capish-exec: enter (boot=%d)\n", capish_boot_state());
-    fflush(stderr);
+    capish_trace("enter (boot=%d)", capish_boot_state());
     if (capish_boot_state() != 2) {
         if (on_done) {
             on_done(-1, 0, 0.0, user);
@@ -78,8 +106,7 @@ int capish_exec(const char *utf8_command,
         line_cb = ^(NSString *line, BOOL isStdErr) {
             static _Atomic(int) first = 1;
             if (atomic_exchange(&first, 0)) {
-                fprintf(stderr, "capish-exec: first line from guest\n");
-                fflush(stderr);
+                capish_trace("first line from guest");
             }
             const char *utf8 = line.UTF8String;
             if (utf8 != NULL) {
@@ -90,8 +117,7 @@ int capish_exec(const char *utf8_command,
     ISHShellCompletionCallback done_cb = nil;
     if (on_done) {
         done_cb = ^(ISHShellExecutionResult *result) {
-            fprintf(stderr, "capish-exec: done code=%d\n", result != nil ? result.exitCode : -999);
-            fflush(stderr);
+            capish_trace("done code=%d", result != nil ? result.exitCode : -999);
             int code = result != nil ? result.exitCode : -1;
             int pid = result != nil ? result.pid : 0;
             double duration = result != nil ? result.duration : 0.0;
@@ -99,13 +125,11 @@ int capish_exec(const char *utf8_command,
         };
     }
 
-    fprintf(stderr, "capish-exec: calling ISHShellExecutor\n");
-    fflush(stderr);
+    capish_trace("calling ISHShellExecutor");
     int pid = [ISHShellExecutor executeCommand:command
                                  lineCallback:line_cb
                                    completion:done_cb];
-    fprintf(stderr, "capish-exec: pid=%d\n", pid);
-    fflush(stderr);
+    capish_trace("pid=%d", pid);
     if (pid < 0 && on_done) {
         // 引擎拒绝创建进程：保证 done 回调一定发生（调用方靠它释放 box）。
         on_done(pid, 0, 0.0, user);
