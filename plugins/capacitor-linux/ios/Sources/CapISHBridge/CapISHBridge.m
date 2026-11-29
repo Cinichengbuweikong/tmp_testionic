@@ -153,14 +153,6 @@ const char *capish_start_error(void) {
 #endif
 }
 
-int capish_start(const char *rootfs_root) {
-#if CAPISH_HAS_ENGINE
-    return capish_boot(rootfs_root);
-#else
-    (void) rootfs_root;
-    return -1;
-#endif
-}
 
 int capish_rootfs_install(const char *tar_gz_path, const char *dest_dir) {
 #if CAPISH_HAS_ENGINE
@@ -195,5 +187,12 @@ const char *capish_build_id(void) {
     return capish_engine_build_id();
 #else
     return "no-engine";
+#endif
+}
+
+/** 复位 boot 状态（stop()/restart() 用）：之后可以重新 boot。 */
+void capish_reset_state(void) {
+#if CAPISH_HAS_ENGINE
+    capish_reset();
 #endif
 }

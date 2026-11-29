@@ -106,7 +106,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             "nativeExecution": false,
             "isolation": "none",
             "apkAvailable": available,
-            "persistence": "none",
+            "persistence": "disk",
             "minimum": [
                 "iosVersion": "15.0"
             ],
@@ -141,7 +141,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             "cpus": 0,
             "consoleTty": "",
             "stderrTty": "",
-            "persistence": "none"
+            "persistence": "disk"
         ]
         if let startedAt = startedAt {
             payload["startedAt"] = Int(startedAt.timeIntervalSince1970 * 1000)
@@ -160,13 +160,19 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject(String(cString: capish_unavailable_reason()), "ENGINE_MISSING")
             return
         }
+        // 并发 start 的保护：boot 在串行队列上跑，重复调用必须早退，
+        // 否则第二个 call 会覆盖状态、并把 boot.log 清掉。
+        if state == "starting" || state == "running" {
+            call.reject("ALREADY_RUNNING: state=\(state)", "ALREADY_RUNNING")
+            return
+        }
+
         let bootTimeoutMs = max(5000, call.getInt("bootTimeoutMs", 120000))
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let linuxDir = docs.appendingPathComponent("linuxvm")
-        // 用 realfs：客户机的 `/` 就是 `<root>` 这个目录本身（fakefs 才要 <root>/data）
-        let dataDir = linuxDir.appendingPathComponent("ish-root").path
-        let rootfsRoot = dataDir
-        // rootfs 来源优先级：显式参数 > SPM 资源（打进 App 的 rootfs.tar）> Documents 里的文件
+        // realfs：客户机的 `/` 就是 `<root>` 这个目录本身（fakefs 才要 <root>/data）
+        let rootDir = linuxDir.appendingPathComponent("ish-root").path
+        // rootfs 来源优先级：显式参数 > SPM 资源 > Documents 里的文件
         var archive = call.getString("rootfsArchivePath")
         if archive == nil, let bundled = LinuxPlugin.findBundledRootfs() {
             archive = bundled.path
@@ -174,16 +180,26 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let archivePath = archive ?? linuxDir.appendingPathComponent("rootfs.tar").path
 
         state = "starting"
+        engineReady = false
+        startedAt = nil
         capishLog("start() called, archive=\(archivePath)")
-        // 解包 + boot 都是阻塞操作（boot 会一直跑到客户机循环），放后台
-        bootQueue.async { [weak self] in
-            guard let self = self else { return }
 
-            // 1) 首次启动：把离线 rootfs 解到 fakefs 根目录
-            // 注意用 busybox（真实文件）判断：/bin/sh 是指向 busybox 的符号链接，
-            // 而符号链接的目标是 guest 里的绝对路径，在宿主上看是悬空的，
-            // fileExists 会对它返回 false —— 那样每次 start 都会重复解包。
-            if !FileManager.default.fileExists(atPath: dataDir + "/bin/busybox") {
+        // 用 DispatchGroup 给"解包 + boot"一个真实的上限（sync boot 本身没有超时）。
+        let done = DispatchGroup()
+        done.enter()
+        bootQueue.async { [weak self] in
+            guard let self = self else { done.leave(); return }
+            defer { done.leave() }
+
+            // 1) 首次启动：解包 rootfs。用 marker 文件判断，避免"解到一半也认为完成"。
+            let marker = linuxDir.appendingPathComponent(".rootfs-ok").path
+            let needExtract: Bool = {
+                guard FileManager.default.fileExists(atPath: marker) else { return true }
+                // 注意别叫 done：外层有个 DispatchGroup 同名，容易遮蔽出错
+                let recorded = (try? String(contentsOfFile: marker, encoding: .utf8)) ?? ""
+                return recorded.trimmingCharacters(in: .whitespacesAndNewlines) != archivePath
+            }()
+            if needExtract {
                 guard FileManager.default.fileExists(atPath: archivePath) else {
                     DispatchQueue.main.async {
                         self.state = "stopped"
@@ -192,8 +208,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     return
                 }
-                capishLog("extracting rootfs -> \(dataDir)")
-                let rc = capish_rootfs_install(archivePath, dataDir)
+                capishLog("extracting rootfs -> \(rootDir)")
+                // 重新解包前清掉旧目录，避免上次半成品残留
+                try? FileManager.default.removeItem(atPath: rootDir)
+                let rc = capish_rootfs_install(archivePath, rootDir)
                 capishLog("extract rc=\(rc)")
                 if rc != 0 {
                     let reason = String(cString: capish_rootfs_install_error())
@@ -203,17 +221,23 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     return
                 }
+                try? archivePath.write(toFile: marker, atomically: true, encoding: .utf8)
             }
 
-            // 2) boot 客户机内核（异步，状态轮询）
-            // C 侧日志也写文件（线程里 stderr 有时抓不到）
+            // 2) 同步 boot（单线程；C 里 mount_root → become_first_process → do_execve
+            //    → create_piped_stdio → task_start，全部在这条线程上顺序做完）
             let bootLog = linuxDir.appendingPathComponent("boot.log").path
             try? FileManager.default.removeItem(atPath: bootLog)
             setenv("CAPISH_LOG", bootLog, 1)
             capishLog("build id = \(String(cString: capish_build_id()))")
-            capishLog("calling capish_start_sync(\(dataDir))")
-            let startRc = capish_start_sync(dataDir)
+            let startRc = capish_start_sync(rootDir)
             capishLog("capish_start_sync returned \(startRc), state=\(capish_start_state())")
+            // C 侧文件日志回放（线程里 stderr 有时抓不到）
+            if let text = try? String(contentsOfFile: bootLog, encoding: .utf8) {
+                for line in text.split(separator: "\n").suffix(30) {
+                    capishLog("boot.log| " + String(line))
+                }
+            }
             if startRc != 0 {
                 let reason = String(cString: capish_start_error())
                 capishLog("BOOT_FAILED: " + reason)
@@ -223,62 +247,44 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 return
             }
-            let deadline = Date().addingTimeInterval(Double(bootTimeoutMs) / 1000.0)
-            while Date() < deadline {
-                let st = capish_start_state()
-                if st == 2 { break }
-                if st == 3 {
-                    let reason = String(cString: capish_start_error())
-                    DispatchQueue.main.async {
-                        self.state = "error"
-                        call.reject("BOOT_FAILED: " + reason, "BOOT_FAILED")
-                    }
-                    return
-                }
-                usleep(100_000)   // 100ms
-            }
-            capishLog("poll finished, state=\(capish_start_state())")
-            // 把 C 侧 boot.log 回放到 stderr，CI 就能看到
-            if let text = try? String(contentsOfFile: bootLog, encoding: .utf8) {
-                for line in text.split(separator: "\n").suffix(24) {
-                    capishLog("boot.log| " + String(line))
-                }
-            }
-            let booted = capish_start_state() == 2
-            capishLog("dispatching resolve to main, booted=\(booted)")
             DispatchQueue.main.async {
-                capishLog("on main queue, resolving")
-                if booted {
-                    self.engineReady = true
-                    self.state = "running"
-                    self.startedAt = Date()
-                    call.resolve([
-                        "state": self.state,
-                        "running": true,
-                        "memoryMb": 0,
-                        "cpus": 0,
-                        "consoleTty": "",
-                        "stderrTty": "",
-                        "persistence": "none",
-                        "rootfsMode": "disk",
-                        "rootfsDir": dataDir,
-                        "booted": true
-                    ])
-                } else {
-                    self.state = "error"
-                    call.reject("BOOT_TIMEOUT: 客户机内核没有在 \(bootTimeoutMs)ms 内就绪",
-                                "BOOT_TIMEOUT")
-                }
+                self.engineReady = true
+                self.state = "running"
+                self.startedAt = Date()
+                call.resolve([
+                    "state": self.state,
+                    "running": true,
+                    "memoryMb": 0,
+                    "cpus": 0,
+                    "consoleTty": "",
+                    "stderrTty": "",
+                    // realfs 的 rootfs 就落在 Documents 里，重启 App 也在 → 是持久的
+                    "persistence": "disk",
+                    "rootfsMode": "disk",
+                    "rootfsDir": rootDir,
+                    "booted": true
+                ])
             }
+        }
+
+        // 超时保护：到点就 reject（boot 线程如果还在跑，它会自己完成/失败，
+        // 但 JS 侧不会无限期挂住）。
+        if done.wait(timeout: .now() + .milliseconds(bootTimeoutMs)) == .timedOut {
+            capishLog("BOOT_TIMEOUT after \(bootTimeoutMs)ms, state=\(capish_start_state())")
+            state = "error"
+            call.reject("BOOT_TIMEOUT: 客户机没有在 \(bootTimeoutMs)ms 内就绪（state=\(capish_start_state())）",
+                        "BOOT_TIMEOUT")
         }
     }
 
     @objc func stop(_ call: CAPPluginCall) {
-        // iSH 不需要"关机"：把还在跑的客户机进程杀掉即可。
+        // iOS 没有"关机"：iSH 是进程内模拟，只能杀掉还活着的客户机进程，
+        // 并把 boot 状态复位，这样下次 start() 会重新 boot。
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
         runningPids.removeAll()
+        capish_reset_state()
         engineReady = false
         state = "stopped"
         startedAt = nil
@@ -290,10 +296,12 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             _ = capish_kill(pid, 9)
         }
         runningPids.removeAll()
-        engineReady = capish_available() != 0
-        state = engineReady ? "running" : "stopped"
-        startedAt = engineReady ? Date() : nil
-        call.resolve(["state": state, "running": engineReady])
+        capish_reset_state()
+        engineReady = false
+        state = "stopped"
+        startedAt = nil
+        // restart 语义：复位后重新走 start()，保持与 Android 一致
+        start(call)
     }
 
     // ------------------------------------------------------------------- stdin

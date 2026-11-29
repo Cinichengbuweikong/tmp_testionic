@@ -502,6 +502,16 @@ fork，源码在 `dsh-ios` 仓库的 `ish-arm64/`）：Asbestos 线程码解释�
 - ✅ `exec` 语义：逐行 streaming、stdout/stderr 分流、退出码、**超时看门狗**
   （`timedOut: true` + SIGKILL，和 Android 一致）。
 
+### 代码审查后的已知问题（2026-11-29）
+
+- iOS 侧 write() / sendKey() 仍返回 UNSUPPORTED_ON_IOS（需要接 real tty）；
+- iOS 的 stop() 只能杀客户机进程 + 复位 boot 状态（iSH 没有关机），
+estart() 会重新 boot；
+- iOS 的 memoryMb / cpus / diskSizeMb 参数被忽略（iSH 是进程内模拟，没有独立内存/CPU 配置）；
+- rootfs 解包有完成标记 <Documents>/linuxvm/.rootfs-ok（记录 archive 路径），
+  解到一半不会再被误认为完成；
+- start() 用 ootTimeoutMs 做真实超时（sync boot 本身没有超时），并拒绝并发 start（ALREADY_RUNNING）。
+
 ### 还没做（iOS 真正跑起来的关键一步）
 
 1. **启动客户机内核**。`ISHShellExecutor` 只负责"在已经 boot 好的 iSH 内核里 exec"，

@@ -47,16 +47,8 @@ int capish_exec(const char *utf8_command,
 /** 给客户机进程发信号（默认 SIGKILL 由调用方传 9）。返回 1 表示找到了进程。 */
 int capish_kill(int pid, int signal_number);
 
-/**
- * 启动客户机内核（iSH 的 boot 序列，实现在 scripts/vm/capish-boot-ios.c，编进
- * libcapish.a）。`rootfs_root` 是 fakefs 根目录（客户机的 / 映射到它下面的 data/）。
- *
- * 异步：立即返回；结果用 `capish_boot_state()` 轮询（2 = ready）。
- * 注意：**不 boot 就不能 `capish_exec`**（那样会永久阻塞）。
- */
-int capish_boot(const char *rootfs_root);
 
-/** 0=idle 1=booting 2=ready 3=failed（配合 `capish_boot`）。 */
+/** 0=idle 1=booting 2=ready 3=failed。 */
 int capish_boot_state(void);
 
 /** boot 失败原因（静态缓冲，不要释放）。 */
@@ -67,9 +59,9 @@ const char *capish_boot_error(void);
  * 实现在 scripts/vm/capish-rootfs-ios.c（zlib + 最小 tar 解析器，iOS 没有 tar 命令）。
  * 返回 0 成功；失败原因用 `capish_rootfs_error()`。
  *
- * iSH 的 fakefs 约定：客户机的 `/` 映射到 `<root>/data`，所以一般这样用：
- *   capish_extract_rootfs(tar, "<Documents>/linuxvm/ish-root/data");
- *   capish_boot("<Documents>/linuxvm/ish-root");
+ * 用 realfs 时客户机的 `/` 就是 `<root>` 目录本身：
+ *   capish_extract_rootfs(tar, "<Documents>/linuxvm/ish-root");
+ *   capish_start_sync("<Documents>/linuxvm/ish-root");
  */
 int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir);
 
@@ -90,7 +82,7 @@ int capish_boot_sync(const char *rootfs_root);
 
 int capish_start_sync(const char *rootfs_root);
 const char *capish_build_id(void);
-int capish_start(const char *rootfs_root);
+void capish_reset_state(void);
 int capish_start_state(void);          // 0 idle / 1 booting / 2 ready / 3 failed
 const char *capish_start_error(void);
 int capish_rootfs_install(const char *tar_gz_path, const char *dest_dir);
