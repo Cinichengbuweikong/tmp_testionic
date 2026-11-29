@@ -8,6 +8,7 @@ import android.util.Log;
 
 import com.getcapacitor.JSObject;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -281,6 +282,71 @@ public class LinuxVm {
         } catch (IOException e) {
             return "";
         }
+    }
+
+    /**
+     * 删除/重建虚拟机：先停机，再按需删掉持久化磁盘镜像和解包出来的 rootfs。
+     *
+     * <p>不删 APK 里的原始资源（那是只读的），只删运行时产物，所以下次 `start()`
+     * 会得到一台"全新"的虚拟机（磁盘会重新 mkfs + 解包）。
+     *
+     * @param deleteDisk   删 `files/linuxvm/disk.img`
+     * @param deleteRootfs 删 `files/linuxvm/alpine/`（下次启动重新解压 kernel/rootfs）
+     */
+    public synchronized JSObject reset(boolean deleteDisk, boolean deleteRootfs) throws Exception {
+        stop(true);
+        JSONArray deleted = new JSONArray();
+        long freed = 0;
+
+        if (deleteDisk) {
+            File disk = diskFile();
+            if (disk.isFile()) {
+                freed += disk.length();
+                if (disk.delete()) deleted.put(disk.getAbsolutePath());
+            }
+        }
+        if (deleteRootfs) {
+            File dir = rootfsDir();
+            if (dir.isDirectory()) {
+                for (File f : listFilesRecursive(dir)) {
+                    freed += f.length();
+                }
+                if (deleteRecursive(dir)) deleted.put(dir.getAbsolutePath());
+            }
+        }
+        // 日志和 marker 一起清掉，避免误导
+        File[] leftovers = {new File(workDir(), "boot.log"), new File(rootfsDir(), ".rootfs-ok"),
+                new File(workDir(), "disk.img.stamp")};
+        for (File f : leftovers) {
+            if (f.isFile() && f.delete()) deleted.put(f.getAbsolutePath());
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("deletedPaths", deleted);
+        ret.put("freedBytes", freed);
+        ret.put("state", state.name().toLowerCase(Locale.ROOT));
+        return ret;
+    }
+
+    private static java.util.List<File> listFilesRecursive(File dir) {
+        java.util.List<File> out = new java.util.ArrayList<>();
+        File[] kids = dir.listFiles();
+        if (kids == null) return out;
+        for (File k : kids) {
+            if (k.isDirectory()) out.addAll(listFilesRecursive(k));
+            else out.add(k);
+        }
+        return out;
+    }
+
+    private static boolean deleteRecursive(File file) {
+        if (file.isDirectory()) {
+            File[] kids = file.listFiles();
+            if (kids != null) {
+                for (File k : kids) deleteRecursive(k);
+            }
+        }
+        return file.delete();
     }
 
     /** Ensures the disk image exists with the requested (sparse) size. */

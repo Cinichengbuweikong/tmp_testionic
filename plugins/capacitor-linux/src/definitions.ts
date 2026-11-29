@@ -272,6 +272,24 @@ export interface LinuxSendKeyOptions {
 }
 
 /** `exec()` 的参数。 */
+/** `reset()` 的参数：选择要清掉哪些东西。 */
+export interface LinuxResetOptions {
+  /** 删掉持久化磁盘镜像（`rootfsMode:'disk'` 的数据）；默认 true。 */
+  deleteDisk?: boolean;
+  /** 删掉解包出来的 rootfs（下次 start 会重新解包）；默认 false（保留，省时间）。 */
+  deleteRootfs?: boolean;
+}
+
+/** `reset()` 的结果。 */
+export interface LinuxResetResult {
+  /** 实际删掉的路径。 */
+  deletedPaths: string[];
+  /** 释放的字节数（近似）。 */
+  freedBytes: number;
+  /** 复位后的状态。 */
+  state: LinuxVmState;
+}
+
 export interface LinuxExecOptions {
   /** 在客户机里执行的 shell 命令（可以包含引号、换行、管道等）。 */
   command: string;
@@ -390,6 +408,17 @@ export interface LinuxPlugin {
    * 注意：命令的输出同时也会出现在 `consoleOutput` 事件里（它确实打在了控制台上）。
    */
   exec(options: LinuxExecOptions): Promise<LinuxExecResult>;
+
+  /**
+   * 删除 / 重建虚拟机：先停机，再按需清掉持久化磁盘与解包出来的 rootfs。
+   * 下次 `start()` 会得到一台"全新"的机器（磁盘重新 mkfs、rootfs 重新解包）。
+   *
+   * - Android：`deleteDisk` 删 `files/linuxvm/disk.img`（默认 true）；
+   *   `deleteRootfs` 删 `files/linuxvm/alpine/`（默认 false）。
+   * - iOS：`deleteDisk` 清 `boot.log` 等运行时产物；`deleteRootfs` 删 `Documents/linuxvm/ish-root`
+   *   和 `.rootfs-ok` 标记（默认 false）。
+   */
+  reset(options?: LinuxResetOptions): Promise<LinuxResetResult>;
 
   /** 客户机控制台输出（流式）。 */
   addListener(

@@ -32,7 +32,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "write", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "sendKey", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getShareDir", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "exec", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "exec", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "reset", returnType: CAPPluginReturnPromise)
     ]
 
     /// 没有交互式 stdin 的统一说明（下一步用 real tty 实现）。
@@ -299,6 +300,59 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         state = "stopped"
         startedAt = nil
         call.resolve(["state": state, "running": false])
+    }
+
+    /// 删除/重建虚拟机：iOS 侧没有独立磁盘镜像，"持久化"就是 Documents 里的 rootfs 目录。
+    /// - deleteDisk:   清掉 <Documents>/linuxvm/boot.log 等运行时产物（默认 true）
+    /// - deleteRootfs: 删掉解包出来的 ish-root（下次 start 会重新解包；默认 false）
+    @objc func reset(_ call: CAPPluginCall) {
+        let deleteDisk = call.getBool("deleteDisk", true)
+        let deleteRootfs = call.getBool("deleteRootfs", false)
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let linuxDir = docs.appendingPathComponent("linuxvm")
+        let fm = FileManager.default
+        var deleted: [String] = []
+        var freed = 0
+
+        for pid in runningPids {
+            _ = capish_kill(pid, 9)
+        }
+        runningPids.removeAll()
+        capish_reset_state()
+        engineReady = false
+        state = "stopped"
+        startedAt = nil
+
+        if deleteDisk {
+            for name in ["boot.log"] {
+                let url = linuxDir.appendingPathComponent(name)
+                if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int {
+                    freed += size
+                }
+                if (try? fm.removeItem(at: url)) != nil { deleted.append(url.path) }
+            }
+        }
+        if deleteRootfs {
+            let root = linuxDir.appendingPathComponent("ish-root")
+            if fm.fileExists(atPath: root.path) {
+                if let en = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey]) {
+                    for case let f as URL in en {
+                        if let size = (try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                            freed += size
+                        }
+                    }
+                }
+                if (try? fm.removeItem(at: root)) != nil { deleted.append(root.path) }
+            }
+            let marker = linuxDir.appendingPathComponent(".rootfs-ok")
+            if (try? fm.removeItem(at: marker)) != nil { deleted.append(marker.path) }
+        }
+
+        call.resolve([
+            "deletedPaths": deleted,
+            "freedBytes": freed,
+            "state": state
+        ])
     }
 
     @objc func restart(_ call: CAPPluginCall) {

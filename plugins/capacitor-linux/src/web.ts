@@ -3,6 +3,8 @@ import { WebPlugin } from '@capacitor/core';
 import type {
   LinuxCapabilities,
   LinuxExecOptions,
+  LinuxResetOptions,
+  LinuxResetResult,
   LinuxExecResult,
   LinuxInfo,
   LinuxPlugin,
@@ -97,6 +99,10 @@ export class LinuxWeb extends WebPlugin implements LinuxPlugin {
   async sendKey(_options: LinuxSendKeyOptions): Promise<void> {
     throw this.unsupported();
   }
+  async reset(_options?: LinuxResetOptions): Promise<LinuxResetResult> {
+    throw this.unsupported();
+  }
+
 
   async exec(_options: LinuxExecOptions): Promise<LinuxExecResult> {
     throw this.unsupported();

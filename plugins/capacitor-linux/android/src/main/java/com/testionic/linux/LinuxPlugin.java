@@ -419,4 +419,18 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
             }
         });
     }
+
+    /** 删除/重建虚拟机：停机 + 按需删磁盘/rootfs（下次 start 会重新初始化）。 */
+    @PluginMethod
+    public void reset(PluginCall call) {
+        final boolean deleteDisk = call.getBoolean("deleteDisk", true);
+        final boolean deleteRootfs = call.getBoolean("deleteRootfs", false);
+        vm.worker().execute(() -> {
+            try {
+                call.resolve(vm.reset(deleteDisk, deleteRootfs));
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "RESET_FAILED");
+            }
+        });
+    }
 }
