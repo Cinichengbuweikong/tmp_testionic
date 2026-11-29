@@ -147,8 +147,11 @@ static void capish_install_crash_handlers(void) {
 }
 
 static void capish_exit_hook(struct task *task, int code) {
-    (void) task;
-    capish_fail("guest init exited (code=%d)", code);
+    // init 和 shell 都走这里：记录 pid + 退出码（shell 立刻退出时这是唯一线索）
+    capish_log("guest task exited: pid=%d code=%d", task != NULL ? (int) task->pid : -1, code);
+    if (task != NULL && (int) task->pid <= 1) {
+        capish_fail("guest init exited (code=%d)", code);
+    }
 }
 
 /**
