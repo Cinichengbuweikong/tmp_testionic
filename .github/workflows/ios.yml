@@ -266,12 +266,19 @@ jobs:
           # iSH boot 的诊断：插件的 capish 日志走 stderr，会进 sim-console.log
           echo "----- capish boot log -----"
           grep -a "capish" sim-console.log | tail -n 40 || true
-          # 分类抛注解：每类 4 条，避免"只取最后 N 条"把 Swift/exec 的关键行挤掉
-          for kind in "capish-swift" "capish-exec" "capish:"; do
-            grep -a "$kind" sim-console.log | tail -n 4 | sed 's/^ *//' | while IFS= read -r line; do
-              [ -n "$line" ] && echo "::error::CAPISH|${line}"
-            done
-          done
+          # GitHub 每步的 annotation 数量有限，所以把每类日志**压成一行**（最多 900 字符），
+          # 这样 boot / Swift / exec 三段都能一次看到，不会被 tail 挤掉。
+          join_lines() {   # $1=pattern $2=行数 $3=要排除的模式
+            if [ -n "${3:-}" ]; then
+              grep -a "$1" sim-console.log | grep -av "$3" | tail -n "${2:-8}"
+            else
+              grep -a "$1" sim-console.log | tail -n "${2:-8}"
+            fi | sed 's/^ *//' | tr '\n' '|' | cut -c1-900
+          }
+          echo "::error::SWIFT|$(join_lines capish-swift 14 'boot.log|')"
+          echo "::error::EXEC|$(join_lines capish-exec 14)"
+          echo "::error::CBOOT|$(join_lines 'capish:' 14)"
+          echo "::error::BOOTLOG|$(join_lines 'boot.log|' 8)"
           if ! grep -q "PLUGIN_AUTOTEST_RESULT" sim-console.log; then
             echo "::error::autotest marker not found in simulator console"
             # 带引擎时 App 可能**启动即崩**（连 stderr 都没有）：把崩溃报告与系统日志抛出来
