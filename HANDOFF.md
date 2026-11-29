@@ -1,3 +1,58 @@
+## 交接点（2026-11-29 21:20）—— iOS：boot 稳定，卡在"执行客户机程序"
+
+### 已经稳定/完成的
+
+1. **boot 不再崩**：`capish_boot_sync()` = `mount_root(realfs)` → `become_first_process()`
+   → 挂 `/proc`、`/dev/pts` → `state=2`。**不 exec init shell**（`sh -l` 会把 App 带崩）。
+   CI 里反复验证：`bootMs` 240–1700ms，App 全程存活。
+2. **常驻 shell 已实现**：`scripts/vm/capish-shell-ios.c`
+   `become_new_init_child()` → `pipe()×3`（**必须 dup 后再交给客户机**，原始 fd 号会被宿主 close 掉）
+   → `do_execve("/bin/sh")` → `task_start()` → 两个 reader 线程 → `consoleOutput` 事件。
+   桥 + Swift 侧：`write()` / `sendKey()`（ctrl+a..z、方向键等）/ `exec()`（标记协议）全部接线完成。
+3. 其它 API：`reset()`（删磁盘/rootfs）、`forwardPorts`（Android QEMU hostfwd）、
+   `ansiStrip`（默认开，剥 CSI/OSC/\r）+ 导出的纯 JS `stripAnsi()`。
+4. CI：`VITE_AUTOTEST_ONLY=linux` 只跑 Linux 探针；Swift 日志同时写 `Documents/linuxvm/swift.log`，
+   CI 用 `simctl get_app_container` 直接 cat 出来（不再受 stderr 捕获/注解上限影响）。
+
+### 当前唯一的阻塞点（决定性证据）
+
+```
+capish-shell: do_execve(/bin/sh) -> 0
+capish-shell: shell started, guest pid=2
+capish-shell: reader fd=93 EOF (shell exited?)      ← 任务没跑就结束了
+capish-shell: reader fd=95 EOF (shell exited?)
+capish-shell: write(fd=92) failed: n=-1 errno=32    ← EPIPE
+```
+
+把 init 换成 `/bin/sleep`（极简常驻、本该 11 天不退出）时，崩溃处理器抓到：
+
+```
+!!! CRASH signal=6 (SIGABRT)
+0 capish_crash_handler → 3 abort → 4 err…          ← iSH 自己的 err()/die()
+```
+
+结论：**iSH 在当前配置下执行不了 Alpine 的 musl 动态二进制**（`do_execve` 返回 0，
+但任务一跑就 die）。`exit_hook` 从未被调用，说明任务根本没进入用户态。
+绝对符号链接改成相对（`capish-rootfs-ios.c` 里 `make_link_relative()`）也没能解决——
+但那是必要的正确性修复，保留。
+
+### 下一步建议（按性价比）
+
+1. **认真做 fakefs**（iSH 的"原生"方式）：iSH App 就是用 fakefs 跑的，rootfs 的目录树 + `meta.db`。
+   我们现在只差一个**合法的 `meta.db`**（之前手工 `sqlite3_open_v2` 建空文件导致 abort）。
+   可行路径：用 iSH 的 host 二进制（macOS 上编一个 CLI）对 minirootfs 做一次 import，
+   生成 `meta.db`，再把整个目录打进 App（SPM 资源）。iSH 源码里 `tools/` 与
+   `fs/fake-migrate.c` 是干这个的。
+2. **验证是不是"动态链接器"问题**：换成 **静态 busybox**（`busybox-static`）当 init/shell，
+   如果静态能跑，说明卡在 musl 动态加载器（`/lib/ld-musl-aarch64.so.1`）在 realfs 下的 mmap/open。
+3. 只作参考：`ISHShellExecutor` 走同一条 `do_execve` 路径，同样会 die —— 所以这不是我们
+   shell 代码独有的问题。
+
+### 与此无关但已完成的需求
+
+- QEMU 精简：**已放弃**（方案与文档已删）。
+- iOS 端口转发：**明确不支持**（iSH 网络栈与宿主隔离）。
+
 ## 交接点（2026-11-28 20:00）：capacitor-linux —— iOS 引擎已能编译/链接，**还差"boot 客户机内核"**
 
 ### 一句话现状
