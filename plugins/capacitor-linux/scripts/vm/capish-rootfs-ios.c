@@ -61,6 +61,65 @@ static int skip_bytes(gzFile gz, unsigned long long len) {
 }
 
 /** 递归建目录（已存在不算错）。 */
+/**
+ * 把 **绝对**符号链接目标改写成相对目标。
+ *
+ * realfs 模式下客户机的 "/" 就是宿主上的一个目录，而 rootfs 里大量链接写成绝对路径
+ * （`/bin/sh -> /bin/busybox`）。绝对目标在 realfs 下会被解析到**宿主的** `/bin/busybox`
+ * （不存在 / 跑出沙盒），实测表现是 iSH 内部 die() -> SIGABRT。
+ * 改成相对目标后，链接在宿主上也能正确解析。
+ *
+ *   name="bin/sh",      target="/bin/busybox" -> "busybox"
+ *   name="usr/bin/foo", target="/bin/busybox" -> "../../bin/busybox"
+ */
+static void make_link_relative(const char *name, const char *target, char *out, size_t outsz) {
+    if (target == NULL) {
+        out[0] = '\0';
+        return;
+    }
+    if (target[0] != '/') {
+        snprintf(out, outsz, "%s", target);
+        return;
+    }
+
+    /* 链接所在目录（name 最后一段是链接名，不算目录层） */
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s", name);
+    char *slash = strrchr(dir, '/');
+    if (slash != NULL) {
+        *slash = '\0';
+    } else {
+        dir[0] = '\0';
+    }
+
+    size_t pos = 0;
+    out[0] = '\0';
+
+    /* 目录有几层就退几级 */
+    if (dir[0] != '\0') {
+        const char *q = dir;
+        for (;;) {
+            if (pos + 3 < outsz) {
+                memcpy(out + pos, "../", 3);
+                pos += 3;
+                out[pos] = '\0';
+            }
+            const char *next = strchr(q, '/');
+            if (next == NULL) {
+                break;
+            }
+            q = next + 1;
+        }
+    }
+
+    /* 再拼目标（去掉开头所有 '/'） */
+    const char *t = target;
+    while (*t == '/') {
+        t++;
+    }
+    snprintf(out + pos, outsz - pos, "%s", t);
+}
+
 static int mkdir_p(const char *path) {
     char tmp[CAPISH_PATH_MAX];
     size_t len = strlen(path);
@@ -197,7 +256,9 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
             mkdir_p(path);
         } else if (type == '2') {
             unlink(path);
-            symlink(linkname, path);   /* 失败就算了（目标可能已存在） */
+            char rel_link[512];
+            make_link_relative(rel, linkname, rel_link, sizeof(rel_link));
+            symlink(rel_link, path);   /* 失败就算了（目标可能已存在） */
         } else if (want_file) {
             char parent[CAPISH_PATH_MAX];
             snprintf(parent, sizeof(parent), "%s", path);
