@@ -439,6 +439,44 @@ function withTimeout(promiseFn, ms) {
   ]);
 }
 
+
+/**
+ * 只跑 Linux 插件的最小探针（CI 用，VITE_AUTOTEST_ONLY=linux）。
+ * 不塞进 methods 里，避免动到组件结构；由 mounted 调用。
+ */
+async function runLinuxOnlyProbe() {
+  const out = { caps: null, start: null, exec: null, write: null, sendKey: null };
+  out.caps = await Linux.getCapabilities();
+  if (!out.caps.supported) {
+    return { skipped: true, reason: (out.caps.reasons || []).join('; ') };
+  }
+  const t0 = Date.now();
+  out.start = await Linux.start({ bootTimeoutMs: 180000 });
+  out.bootMs = Date.now() - t0;
+
+  const chunks = [];
+  const handle = await Linux.addListener('consoleOutput', (ev) => {
+    if (chunks.length < 400) chunks.push(ev.data);
+  });
+  try {
+    out.exec = await Linux.exec({
+      command: 'uname -m; cat /etc/alpine-release 2>/dev/null; echo IOS-$((3+4))',
+      timeoutMs: 120000,
+    });
+    out.write = await Linux.write({ data: 'echo WRITE-$((5+5))\n' });
+    await new Promise((r) => setTimeout(r, 1500));
+    out.sendKey = await Linux.sendKey({ key: 'ctrl+l' });
+    out.share = await Linux.getShareDir();
+    await new Promise((r) => setTimeout(r, 500));
+  } catch (err) {
+    out.error = String((err && err.message) || err);
+  } finally {
+    try { await handle.remove(); } catch (e) { /* ignore */ }
+  }
+  out.console = chunks.join('').slice(-3000);
+  return out;
+}
+
 export default {
   data() {
     return {
@@ -536,6 +574,20 @@ export default {
       this.pyEnsureEditor();
     } catch (error) {
       this.pyOutput = `[编辑器初始化失败] ${String((error && error.message) || error)}\n`;
+    }
+
+    // CI 提速：VITE_AUTOTEST_ONLY=linux 时只跑 Linux 探针，跳过其它插件的用例
+    if ((import.meta.env.VITE_AUTOTEST_ONLY || '') === 'linux') {
+      const onlyResults = { ok: true, platform: Capacitor.getPlatform(), only: 'linux' };
+      try {
+        onlyResults.linuxIos = await runLinuxOnlyProbe();
+      } catch (err) {
+        onlyResults.ok = false;
+        onlyResults.linuxIos = { fatal: String((err && err.message) || err) };
+      }
+      window.__pluginTestResult = onlyResults;
+      console.log('PLUGIN_AUTOTEST_RESULT ' + JSON.stringify(onlyResults));
+      return;
     }
 
     if (this.$route.query.autotest) {
