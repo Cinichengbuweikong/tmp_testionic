@@ -195,35 +195,23 @@ int capish_boot_sync(const char *rootfs_root) {
     capish_log("crash handlers installed");
     current->thread = pthread_self();
 
-    static const char init_argv[] = "/bin/sh\0-l\0";
-    static const char init_envp[] =
-        "HOME=/root\0"
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
-        "TERM=xterm-256color\0";
-    err = do_execve("/bin/sh", 2, init_argv, init_envp);
-    capish_log("do_execve(/bin/sh) -> %d", err);
-    if (err < 0) {
-        capish_fail("do_execve failed: %d", err);
-        return -1;
-    }
-
-    tty_drivers[TTY_CONSOLE_MAJOR] = &real_tty_driver;
-    err = create_piped_stdio();
-    capish_log("create_piped_stdio -> %d", err);
-    if (err < 0) {
-        capish_fail("create_piped_stdio failed: %d", err);
-        return -1;
-    }
-    exit_hook = capish_exit_hook;
-
+    // ⚠️ 关键简化：**不 exec 任何 init 程序**。
+    //
+    // 我们的用途只需要"客户机里有 pid 1 这个 init 任务"，因为
+    // `ISHShellExecutor` 会自己 `become_new_init_child()` + `do_execve()` 去跑真正的命令。
+    // 之前我们在这里 exec `/bin/sh -l` 当 init —— 在 realfs 下它是脆的
+    // （没有 /dev 设备节点；rootfs 里的符号链接是 guest 绝对路径 `/bin/busybox`，
+    //  在宿主上解析会失败），实测 init 一跑起来就把整个 App 带走（且没有任何崩溃日志）。
+    //
+    // 所以这里只做"建 init 任务 + 挂 /proc,/dev/pts"，然后直接返回 ready。
+    // init 任务保持"未运行"状态（不会创建它的宿主线程），完全无害。
     err = do_mount(&procfs, "proc", "/proc", "", 0);
     capish_log("mount /proc -> %d", err);
     err = do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
     capish_log("mount /dev/pts -> %d", err);
 
-    // init 交给 task_start：内部 pthread_create 一条线程跑 guest 循环，本函数立即返回。
-    task_start(current);
     atomic_store(&g_capish_boot_state, 2);
-    capish_log("boot DONE (init started, state=2)");
+    capish_log("boot DONE (init task created, state=2)");
     return 0;
 }
+
