@@ -192,8 +192,10 @@ int capish_boot(const char *rootfs_root) {
     }
     g_capish_boot_state = 1;
     g_capish_boot_error[0] = '\0';
+    capish_log("capish_boot: root=%s", rootfs_root);
 
     pthread_t thread;
+    capish_log("capish_boot: creating boot thread");
     if (pthread_create(&thread, NULL, capish_boot_thread, copy) != 0) {
         free(copy);
         capish_fail("pthread_create failed");

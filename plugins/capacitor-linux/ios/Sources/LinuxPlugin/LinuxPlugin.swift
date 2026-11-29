@@ -202,8 +202,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
             // 2) boot 客户机内核（异步，状态轮询）
             capishLog("calling capish_start(\(dataDir))")
-            if capish_start(dataDir) != 0 {
+            let startRc = capish_start(dataDir)
+            capishLog("capish_start returned \(startRc), state=\(capish_start_state())")
+            if startRc != 0 {
                 let reason = String(cString: capish_start_error())
+                capishLog("BOOT_FAILED: " + reason)
                 DispatchQueue.main.async {
                     self.state = "error"
                     call.reject("BOOT_FAILED: " + reason, "BOOT_FAILED")
