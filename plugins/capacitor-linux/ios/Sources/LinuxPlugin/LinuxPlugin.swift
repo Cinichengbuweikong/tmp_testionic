@@ -547,6 +547,20 @@ private func capishLog(_ message: String) {
     let line = "capish-swift: " + message + "\n"
     line.withCString { _ = fputs($0, stderr) }
     fflush(stderr)
+
+    // 同时写文件：模拟器里 stderr 可能丢行，文件是最可靠的通道（CI 会把它 cat 出来）。
+    if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+        let dir = docs.appendingPathComponent("linuxvm")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("swift.log").path
+        if let fh = FileHandle(forWritingAtPath: path) {
+            fh.seekToEndOfFile()
+            if let d = line.data(using: .utf8) { fh.write(d) }
+            fh.closeFile()
+        } else {
+            try? line.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
 }
 
 

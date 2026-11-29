@@ -267,6 +267,31 @@ jobs:
           echo "------------------------------------"
 
           # iSH boot 的诊断：插件的 capish 日志走 stderr，会进 sim-console.log
+          echo "----- app container logs (最可靠) -----"
+          set +e
+          DATA_DIR=$(xcrun simctl get_app_container booted com.myapp.testionic data 2>/dev/null)
+          if [ -n "$DATA_DIR" ]; then
+            echo "container: $DATA_DIR"
+            for f in swift.log boot.log; do
+              p="$DATA_DIR/Documents/linuxvm/$f"
+              if [ -f "$p" ]; then
+                echo "===== $f ($(wc -l < "$p") lines) ====="
+                tail -n 40 "$p"
+                # 关键行抛成 annotation（每条最多 900 字符）
+                python3 - "$p" "$f" <<'PY' || true
+import sys
+path, name = sys.argv[1], sys.argv[2]
+lines = open(path, encoding="utf-8", errors="replace").read().splitlines()[-40:]
+chunk = " | ".join(l.strip() for l in lines)
+print("::error::%s|%s" % (name.upper().replace(".", "_"), chunk[:900]))
+PY
+              else
+                echo "(缺 $f)"
+              fi
+            done
+          else
+            echo "无法获取 app 容器路径"
+          fi
           echo "----- capish boot log -----"
           grep -a "capish" sim-console.log | tail -n 40 || true
           set +e   # 诊断段不能因为 grep 没匹配就把整步顶掉
