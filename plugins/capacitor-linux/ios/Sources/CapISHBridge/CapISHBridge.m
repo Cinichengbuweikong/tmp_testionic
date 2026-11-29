@@ -30,7 +30,7 @@
 #include <stdatomic.h>
 
 static const char *kNoEngine =
-    "iOS 引擎未链接：需要把 iSH-ARM64（everettjf/dsh-ios 的 ish-arm64）构建成 "
+    "iOS 引擎未链接：需要把 OpenMinis/ish-arm64 构建成 "
     "xcframework 并链接进宿主 App；用 plugins/capacitor-linux/scripts/"
     "fetch-ish-ios-runtime.sh 生成，详见 README「iOS 路线」";
 

@@ -474,8 +474,9 @@ Debian/Ubuntu 的 rootfs 会从 4MB 涨到 60~120MB，APK 相应变大，其余�
 ## 7. iOS 路线（iSH-ARM64）—— 第 1 步已落地
 
 Apple 不允许 JIT，也不允许 `fork`/`exec` 子进程，所以 Android 那套"QEMU + 独立进程"在 iOS 上
-不成立。iOS 的引擎选的是 **[iSH-ARM64](https://github.com/everettjf/dsh-ios)**（`ish-app/ish` 的
-fork，源码在 `dsh-ios` 仓库的 `ish-arm64/`）：Asbestos 线程码解释器（不生成机器码）+ **AArch64
+不成立。iOS 的引擎选的是 **[OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)**
+（[ish-app/ish](https://github.com/ish-app/ish) 的 AArch64 guest 分支，OpenMinis App 生产在用）：
+Asbestos 线程码解释器（不生成机器码）+ **AArch64
 客户机后端**，所以客户机和 Android 一样是 **arm64 Alpine**；48 位地址空间、NEON、futex/epoll
 都有，已经在 OpenMinis 里以"Agent Shell Sandbox"上线。
 

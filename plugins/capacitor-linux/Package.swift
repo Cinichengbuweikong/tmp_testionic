@@ -5,7 +5,7 @@ import PackageDescription
 /**
  * capacitor-linux 的 iOS 侧。
  *
- * 引擎是 **iSH-ARM64**（`everettjf/dsh-ios` 里的 `ish-arm64/`，Asbestos 线程码解释器，
+ * 引擎是 **OpenMinis/ish-arm64**（`ish-app/ish` 的 AArch64 分支，Asbestos 线程码解释器，
  * AArch64 客户机）。它不在本仓库里：需要 macOS 用
  * `scripts/fetch-ish-ios-runtime.sh` 构建出 `ios/CapISH.xcframework`（脚本同时会把
  * `ISHShellExecutor.h` 复制到 `ios/Sources/CapISHBridge/include/`）。

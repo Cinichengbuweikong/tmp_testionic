@@ -36,9 +36,9 @@ task_start(current);                                     // 和我们的调用�
 
 ### 落地步骤（下一步就做这三件）
 
-1. **换引擎源**：`scripts/fetch-ish-ios-runtime.sh` 里的克隆地址从
-   `everettjf/dsh-ios`（其 `ish-arm64/` 是旧快照，缺 `create_some_device_nodes`）
-   改成 `OpenMinis/ish-arm64`（master）。保留现有 meson 构建与 `libtool` 合并逻辑。
+1. **换引擎源**（已完成）：`scripts/fetch-ish-ios-runtime.sh` 的克隆地址已改为
+   `OpenMinis/ish-arm64`（master，仓库根即 guest 树，不再有 `ish-arm64/` 子目录）。
+   保留现有 meson 构建与 `libtool` 合并逻辑。
 2. **生成 fakefs**：该仓库自带
    - `tools/fakefsify.c`（把真实目录转成 fakefs：生成 `meta.db` + 数据树）
    - `benchmark/create_fakefs.py`（现成的脚本）
@@ -93,8 +93,8 @@ task_start(current);                                     // 和我们的调用�
 
 1. **UTM SE**：App Store 上真实存在的"iOS 上跑 QEMU TCG（无 JIT）"的应用，
    说明 QEMU aarch64 TCG 在 iOS 沙盒里是可行的（代价是自己要交叉编译 QEMU，工程量大）；
-2. **`everettjf/dsh-ios`**（就是本项目参考的那个仓库）：如果它的 `main.m`/初始化序列和我们不同，
-   差异点可能正是缺的那步初始化——值得逐行对比它 boot 之后如何驱动任务；
+2. **`OpenMinis/ish-arm64`**：它的 `app/AppDelegate.m` 就是"生产环境如何嵌入"的答案
+   （fakefs + `ios_console_driver` + `task_start`）；
 3. iSH 上游的 **`ish` CLI 目标**（非 App）：如果能在 iOS 上编译出 CLI 并抓到它完整的启动序列
    （`main()` 里所有初始化调用），照抄即可。
 
@@ -324,7 +324,7 @@ task_run_current/procfs/devptsfs/do_mount` 的声明分散在 `kernel/*.h`、`fs
 >
 > ### 已知边界 / 下一步
 >
-> 1. **iOS：第 1 步已落地，等 macOS 编译**。引擎选 **iSH-ARM64**（`everettjf/dsh-ios` 的
+> 1. **iOS：第 1 步已落地，等 macOS 编译**。引擎选 **OpenMinis/ish-arm64**（
 >    `ish-arm64/`，Asbestos 线程码解释器 + AArch64 客户机，和 Android 同一份 Alpine aarch64）。
 >    已写：`ios/Sources/CapISHBridge/`（C 桥，`__has_include` 两路编译 → 没引擎也能编译）、
 >    `LinuxPlugin.swift`（capabilities/start/stop/restart/exec/getShareDir，exec 走

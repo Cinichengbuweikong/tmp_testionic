@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# 把 iSH-ARM64（everettjf/dsh-ios 的 ish-arm64/）构建成能链进 iOS App 的
+# 把 **OpenMinis/ish-arm64**（iSH 的 AArch64 guest 分支，OpenMinis 生产在用）构建成能链进 iOS App 的
 # `CapISH.xcframework`（静态库 + 头文件）。
 #
 # 只能在 macOS 上跑（需要 Xcode / meson / ninja）。非 macOS 直接退出。
 #
 # 为什么用 meson：iSH 的 emulator 主体（kernel/fs/emu/asbestos）是 meson 构建的
-# （ish-arm64/meson.build，default_library=static，产出 libish.a / libish_emu.a /
+# （meson.build，default_library=static，产出 libish.a / libish_emu.a /
 # libfakefs.a）。xcodeproj 里的 libish 之类 target 是 0 源文件的壳，真正的编译由
 # app/xcode-meson.sh + app/xcode-ninja.sh 在 Build Phase 里跑，所以这里复刻那条路。
 #
@@ -31,7 +31,7 @@
 
 set -euo pipefail
 
-ISH_REPO="${ISH_REPO:-https://github.com/everettjf/dsh-ios.git}"
+ISH_REPO="${ISH_REPO:-https://github.com/OpenMinis/ish-arm64.git}"
 ISH_COMMIT="${ISH_COMMIT:-HEAD}"
 IOS_MIN="${IOS_MIN:-15.0}"
 
@@ -109,12 +109,12 @@ ensure_build_tools() {
 }
 ensure_build_tools
 
-if [[ ! -d "$VENDOR/ish-arm64" ]]; then
-  log "clone $ISH_REPO @ ${ISH_COMMIT}（sparse，只要 ish-arm64）"
+if [[ ! -f "$VENDOR/meson.build" ]]; then
+  log "clone $ISH_REPO @ ${ISH_COMMIT}（OpenMinis/ish-arm64：仓库根就是 guest 树）"
+  rm -rf "$VENDOR"
   mkdir -p "$VENDOR"
-  git clone --depth 1 --filter=blob:none --sparse "$ISH_REPO" "$VENDOR" >>"$LOG" 2>&1 \
+  git clone --depth 1 "$ISH_REPO" "$VENDOR" >>"$LOG" 2>&1 \
     || die "git clone 失败（${LOG}）"
-  git -C "$VENDOR" sparse-checkout set ish-arm64 >>"$LOG" 2>&1 || die "sparse-checkout 失败"
   if [[ "$ISH_COMMIT" != "HEAD" ]]; then
     git -C "$VENDOR" fetch --depth 1 origin "$ISH_COMMIT" >>"$LOG" 2>&1 || die "fetch $ISH_COMMIT 失败"
     git -C "$VENDOR" checkout -q FETCH_HEAD >>"$LOG" 2>&1 || die "checkout $ISH_COMMIT 失败"
@@ -123,8 +123,8 @@ else
   log "复用已有源码 $VENDOR"
 fi
 
-ISH_SRC="$VENDOR/ish-arm64"
-[[ -f "$ISH_SRC/meson.build" ]] || die "源码里没有 ish-arm64/meson.build"
+ISH_SRC="$VENDOR"
+[[ -f "$ISH_SRC/meson.build" ]] || die "源码里没有 meson.build"
 [[ -f "$ISH_SRC/app/ISHShellExecutor.h" ]] || die "源码里没有 app/ISHShellExecutor.h"
 
 mkdir -p "$HEADERS"
