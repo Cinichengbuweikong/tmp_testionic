@@ -128,6 +128,13 @@ export interface LinuxStartOptions {
    * 范围 64..8192。`'ram'` 模式下只有 `persistent:true` 才会用到。
    */
   diskSizeMb?: number;
+
+  /**
+   * 是否把 ANSI 控制字符（颜色/清屏等 \u001b[…m、\r、退格）从 consoleOutput
+   * 和 exec() 的 stdout/stderr 里剥掉，默认 **true**。
+   * 设成 false 可以拿到原始字节（例如自己实现终端渲染）。
+   */
+  ansiStrip?: boolean;
 }
 
 /** `getStatus()` 的返回。 */

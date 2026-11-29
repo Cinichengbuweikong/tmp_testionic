@@ -30,6 +30,9 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
      * theme change) re-attaches to the running VM instead of killing it.
      */
     private static LinuxVm sharedVm;
+
+    /** 是否剥掉 ANSI 控制字符（默认 true；start({ ansiStrip:false }) 可关掉看到原始字节）。 */
+    private volatile boolean ansiStrip = true;
     private static final Object LOCK = new Object();
 
     private LinuxVm vm;
@@ -58,12 +61,57 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         super.handleOnDestroy();
     }
 
+
+    /**
+     * 剥掉终端控制字符：CSI（ESC [ … 颜色/清屏）、OSC（ESC ] … BEL）、\r、退格、BEL。
+     * 保留 \n 和 \t。start({ ansiStrip:false }) 可关掉过滤、拿原始字节。
+     */
+    static String stripAnsi(String input) {
+        if (input == null || input.isEmpty()) return input;
+        StringBuilder out = new StringBuilder(input.length());
+        int i = 0;
+        while (i < input.length()) {
+            char c = input.charAt(i);
+            if (c == 0x1b) {
+                if (i + 1 >= input.length()) break;
+                char next = input.charAt(i + 1);
+                if (next == '[') {
+                    i += 2;
+                    while (i < input.length()) {
+                        char cc = input.charAt(i);
+                        i++;
+                        if (cc >= 0x40 && cc <= 0x7e) break;
+                    }
+                    continue;
+                }
+                if (next == ']') {
+                    i += 2;
+                    while (i < input.length()) {
+                        char cc = input.charAt(i);
+                        if (cc == 0x07) { i++; break; }
+                        if (cc == 0x1b && i + 1 < input.length() && input.charAt(i + 1) == '\\') { i += 2; break; }
+                        i++;
+                    }
+                    continue;
+                }
+                i += 2;
+                continue;
+            }
+            if (c == '\r') { i++; continue; }
+            if (c == 8) { if (out.length() > 0) out.setLength(out.length() - 1); i++; continue; }
+            if (c == 0x07) { i++; continue; }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
     // ------------------------------------------------------------------ events
 
     @Override
     public void onOutput(boolean stderr, String data) {
         JSObject ev = new JSObject();
-        ev.put("data", data);
+        ev.put("data", ansiStrip ? stripAnsi(data) : data);
         ev.put("stream", stderr ? "stderr" : "stdout");
         notifyListeners("consoleOutput", ev);
     }
@@ -184,6 +232,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final String rootfsMode = mode;
         final boolean persistent = "disk".equalsIgnoreCase(rootfsMode) || call.getBoolean("persistent", false);
         final int diskSizeMb = call.getInt("diskSizeMb", "disk".equalsIgnoreCase(rootfsMode) ? 2048 : 1024);
+        this.ansiStrip = call.getBoolean("ansiStrip", true);
         if (memoryMb < 256 || memoryMb > 4096) {
             call.reject("INVALID_OPTION: memoryMb must be 256..4096", "INVALID_OPTION");
             return;
@@ -246,6 +295,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final String rootfsMode = mode;
         final boolean persistent = "disk".equalsIgnoreCase(rootfsMode) || call.getBoolean("persistent", false);
         final int diskSizeMb = call.getInt("diskSizeMb", "disk".equalsIgnoreCase(rootfsMode) ? 2048 : 1024);
+        this.ansiStrip = call.getBoolean("ansiStrip", true);
         vm.worker().execute(() -> {
             try {
                 if (vm.isRunning()) {
@@ -356,7 +406,14 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final long timeoutMs = call.getInt("timeoutMs", 30000);
         vm.worker().execute(() -> {
             try {
-                call.resolve(vm.exec(command, timeoutMs));
+                JSObject out = vm.exec(command, timeoutMs);
+                if (ansiStrip) {
+                    Object so = out.get("stdout");
+                    Object se = out.get("stderr");
+                    if (so instanceof String) out.put("stdout", stripAnsi((String) so));
+                    if (se instanceof String) out.put("stderr", stripAnsi((String) se));
+                }
+                call.resolve(out);
             } catch (Exception e) {
                 call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "EXEC_FAILED");
             }
