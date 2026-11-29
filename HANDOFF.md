@@ -1,3 +1,62 @@
+## 定论（2026-11-29 22:50）：realfs 不可行 —— 必须 fakefs，且换用 OpenMinis/ish-arm64
+
+### 决定性证据（CI run 6801645）
+
+按上游 `main.c` 的顺序补齐了设备节点创建后：
+
+```
+tty driver registered
+device nodes created: 0/15        ← 15 个设备节点一个都没建成
+do_execve(/bin/sh -l) -> 0
+create_piped_stdio -> 0
+boot DONE (init shell started, state=2)
+capish-shell: shell started, guest pid=2
+```
+
+`generic_mknodat()` 在 realfs 上全部失败（iOS 沙盒不允许 mknod）。
+**没有 `/dev/null`、`/dev/tty`、`/dev/ptmx`，任何 Linux 用户态程序都无法可靠运行** ——
+这正是"任务静默死掉、零输出、EPIPE"的根因。realfs 这条路到此为止。
+
+### 正确的实现方式（已在生产环境验证）
+
+`OpenMinis/ish-arm64`（223★，2026-11 仍活跃，README 明确写着"在 OpenMinis App 里
+作为 Agent Shell Sandbox 生产使用，1 万+ 用户跑 Linux 工具，含 Python/Node/Go/Rust"）
+的 `app/AppDelegate.m` 里是这么启动的：
+
+```objc
+mount_root(&fakefs, [root URLByAppendingPathComponent:@"data"].fileSystemRepresentation);
+become_first_process();
+tty_drivers[TTY_CONSOLE_MAJOR] = &ios_console_driver;   // 他们自己的控制台驱动
+do_execve(command[0].UTF8String, command.count, argv, envp);
+task_start(current);                                     // 和我们的调用方式一致
+```
+
+也就是说：**fakefs + 自家 console driver**，并且它**保留了 `app/ISHShellExecutor.h/.m`**，
+接口与我们现在用的完全一致。
+
+### 落地步骤（下一步就做这三件）
+
+1. **换引擎源**：`scripts/fetch-ish-ios-runtime.sh` 里的克隆地址从
+   `everettjf/dsh-ios`（其 `ish-arm64/` 是旧快照，缺 `create_some_device_nodes`）
+   改成 `OpenMinis/ish-arm64`（master）。保留现有 meson 构建与 `libtool` 合并逻辑。
+2. **生成 fakefs**：该仓库自带
+   - `tools/fakefsify.c`（把真实目录转成 fakefs：生成 `meta.db` + 数据树）
+   - `benchmark/create_fakefs.py`（现成的脚本）
+   在 macOS CI 上编一个 **host-native** 的 `fakefsify`，对 Alpine minirootfs 跑一次，
+   产出 `meta.db` 等到 `ios/Sources/LinuxPlugin/Resources/`（替换现在的 `rootfs.tar`）。
+3. **运行时切 fakefs**：`capish_boot_sync()` 里 `mount_root(&realfs, …)` 改成
+   `mount_root(&fakefs, "<Documents>/linuxvm/ish-root/data")`；
+   交互 shell 用 pty（`/dev/ptmx` + `TTY_PSEUDO_SLAVE_MAJOR`，上游 `TerminalViewController`
+   的 `createPseudoTerminal` 写法），或沿用他们的 `ios_console_driver`。
+
+### 保留的资产
+
+- `capish-shell-ios.c`（管道 + 读线程 + write/sendKey/exec 标记协议）→ 换成 fakefs 后
+  **仍然可用**，也可以改成 pty 以支持行编辑与 `isatty()`；
+- `capish-rootfs-ios.c`（tar.gz 解包 + 绝对符号链接改相对）→ fakefs 时不需要了，
+  但保留给"从 tar 重建 fakefs"的场景；
+- `capish-boot-ios.c` 里的**崩溃处理器**很值得保留（信号 + 回溯进 boot.log）。
+
 ## 结论（2026-11-29 22:00）：iOS 嵌入 iSH 这条路——**暂停，判定为"研究项目"而非插件任务**
 
 ### 最后一步诊断的结果：**失败，且没有任何线索**
