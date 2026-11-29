@@ -174,6 +174,17 @@ build_slice() {
       --buildtype=release
   ) >>"$LOG" 2>&1 || { dump_log_annotations "meson-setup"; die "meson setup 失败 [$sdk/$arch]（${LOG}）"; }
 
+  # OpenMinis 的部分子目标带 `-fuse-ld=lld`（作者本机装了 lld），Xcode 自带的 clang
+  # 不认这个 linker 名字 -> ninja 直接失败。这里从生成的 build.ninja 里删掉，用默认 ld64。
+  if [[ -f "$build_dir/build.ninja" ]]; then
+    lld_hits=$(grep -c 'fuse-ld=lld' "$build_dir/build.ninja" 2>/dev/null || true)
+    if [[ "${lld_hits:-0}" != "0" ]]; then
+      sed -i '' 's/-fuse-ld=lld//g' "$build_dir/build.ninja" 2>/dev/null \
+        || sed -i 's/-fuse-ld=lld//g' "$build_dir/build.ninja"
+      log "已从 build.ninja 移除 -fuse-ld=lld（${lld_hits} 处）"
+    fi
+  fi
+
   log "ninja [$sdk/$arch]"
   ninja -C "$build_dir" >>"$LOG" 2>&1 || {
     dump_log_annotations "ninja"
