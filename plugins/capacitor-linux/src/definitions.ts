@@ -135,6 +135,17 @@ export interface LinuxStartOptions {
    * 设成 false 可以拿到原始字节（例如自己实现终端渲染）。
    */
   ansiStrip?: boolean;
+
+  /**
+   * 端口转发（**仅 Android**）：让宿主机（WebView 所在进程）能访问客户机里的服务。
+   * 格式 `"8080:80,2222:22"`，含义是 `宿主端口:客户机端口`，只绑 127.0.0.1。
+   *
+   * 例：客户机里 `python3 -m http.server 8000`，然后
+   * `start({ forwardPorts: '8080:8000' })` → 宿主 `http://127.0.0.1:8080` 就能访问。
+   *
+   * iOS 不支持（iSH 的网络栈与宿主隔离，需要另写 Swift 桥，见 README）。
+   */
+  forwardPorts?: string;
 }
 
 /** `getStatus()` 的返回。 */

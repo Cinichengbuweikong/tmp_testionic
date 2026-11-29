@@ -137,6 +137,8 @@ public class LinuxVm {
     private volatile boolean persistent = false;
     /** "ram" (initramfs root) or "disk" (whole rootfs on /dev/vda, persistent). */
     private volatile String rootfsMode = "ram";
+    /** 端口转发规则（"8080:80,2222:22"），null/空表示不转发。 */
+    private volatile String forwardPorts = null;
     private volatile int diskSizeMb = 1024;
     private volatile CountDownLatch readyLatch = new CountDownLatch(1);
 
@@ -349,6 +351,44 @@ public class LinuxVm {
         return file.delete();
     }
 
+
+    /**
+     * `-netdev` 的取值：user-mode（SLIRP）+ 可选的 hostfwd 端口转发。
+     *
+     * <p>格式 `宿主端口:客户机端口`，多个用逗号分隔；只绑 127.0.0.1，避免暴露到局域网。
+     * 例如 `8080:80` → `user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80`。
+     */
+    private String netDevSpec() {
+        StringBuilder sb = new StringBuilder("user,id=net0");
+        String raw = forwardPorts;
+        if (raw == null) {
+            return sb.toString();
+        }
+        for (String part : raw.split(",")) {
+            String rule = part.trim();
+            if (rule.isEmpty()) {
+                continue;
+            }
+            String[] pair = rule.split(":");
+            if (pair.length != 2) {
+                Log.w(TAG, "ignoring bad forwardPorts entry: " + rule);
+                continue;
+            }
+            try {
+                int hostPort = Integer.parseInt(pair[0].trim());
+                int guestPort = Integer.parseInt(pair[1].trim());
+                if (hostPort < 1 || hostPort > 65535 || guestPort < 1 || guestPort > 65535) {
+                    Log.w(TAG, "ignoring out-of-range forwardPorts entry: " + rule);
+                    continue;
+                }
+                sb.append(",hostfwd=tcp:127.0.0.1:").append(hostPort).append("-:").append(guestPort);
+            } catch (NumberFormatException e) {
+                Log.w(TAG, "ignoring non-numeric forwardPorts entry: " + rule);
+            }
+        }
+        return sb.toString();
+    }
+
     /** Ensures the disk image exists with the requested (sparse) size. */
     private void ensureDisk(int sizeMb) throws IOException {
         File disk = diskFile();
@@ -408,6 +448,7 @@ public class LinuxVm {
         ret.put("stderrTty", "/dev/ttyAMA1");
         ret.put("persistence", "disk".equals(rootfsMode) ? "disk" : (persistent ? "data-disk" : "none"));
         ret.put("rootfsMode", rootfsMode);
+        ret.put("forwardPorts", forwardPorts == null ? "" : forwardPorts);
         ret.put("shareDir", shareDir().getAbsolutePath());
         ret.put("guestShareDir", GUEST_SHARE_DIR);
         if (persistent) {
@@ -472,7 +513,8 @@ public class LinuxVm {
 
     /** Boots the VM. Blocking; call from a worker thread. */
     public void start(int memoryMb, int cpus, String extraKernelArgs, long bootTimeoutMs,
-                      boolean persistent, int diskSizeMb, String rootfsMode) throws Exception {
+                      boolean persistent, int diskSizeMb, String rootfsMode,
+                      String forwardPorts) throws Exception {
         if (isRunning()) {
             throw new IllegalStateException("ALREADY_RUNNING");
         }
@@ -488,6 +530,7 @@ public class LinuxVm {
         this.cpus = cpus;
         this.persistent = persistent;
         this.rootfsMode = "disk".equalsIgnoreCase(rootfsMode) ? "disk" : "ram";
+        this.forwardPorts = forwardPorts;
         this.diskSizeMb = diskSizeMb;
         this.stopRequested = false;
         this.exitCode = Integer.MIN_VALUE;
@@ -531,7 +574,7 @@ public class LinuxVm {
         cmd.add("-serial");
         cmd.add("chardev:ttyS1");         // /dev/ttyAMA1: exec()'s stderr side-channel
         cmd.add("-netdev");
-        cmd.add("user,id=net0");
+        cmd.add(netDevSpec());
         cmd.add("-device");
         cmd.add("virtio-net-device,netdev=net0");
         // Host <-> guest file share. The guest mounts this at /mnt/host

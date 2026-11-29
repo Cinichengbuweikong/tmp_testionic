@@ -233,6 +233,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final boolean persistent = "disk".equalsIgnoreCase(rootfsMode) || call.getBoolean("persistent", false);
         final int diskSizeMb = call.getInt("diskSizeMb", "disk".equalsIgnoreCase(rootfsMode) ? 2048 : 1024);
         this.ansiStrip = call.getBoolean("ansiStrip", true);
+        final String forwardPorts = call.getString("forwardPorts");
         if (memoryMb < 256 || memoryMb > 4096) {
             call.reject("INVALID_OPTION: memoryMb must be 256..4096", "INVALID_OPTION");
             return;
@@ -247,7 +248,8 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         }
         vm.worker().execute(() -> {
             try {
-                vm.start(memoryMb, cpus, kernelArgs, bootTimeoutMs, persistent, diskSizeMb, rootfsMode);
+                vm.start(memoryMb, cpus, kernelArgs, bootTimeoutMs, persistent, diskSizeMb, rootfsMode,
+                forwardPorts);
                 JSObject ret = vm.status();
                 ret.put("booted", true);
                 call.resolve(ret);
@@ -296,6 +298,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final boolean persistent = "disk".equalsIgnoreCase(rootfsMode) || call.getBoolean("persistent", false);
         final int diskSizeMb = call.getInt("diskSizeMb", "disk".equalsIgnoreCase(rootfsMode) ? 2048 : 1024);
         this.ansiStrip = call.getBoolean("ansiStrip", true);
+        final String forwardPorts = call.getString("forwardPorts");
         vm.worker().execute(() -> {
             try {
                 if (vm.isRunning()) {
@@ -304,7 +307,8 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
                         Thread.sleep(50);
                     }
                 }
-                vm.start(memoryMb, cpus, kernelArgs, bootTimeoutMs, persistent, diskSizeMb, rootfsMode);
+                vm.start(memoryMb, cpus, kernelArgs, bootTimeoutMs, persistent, diskSizeMb, rootfsMode,
+                forwardPorts);
                 call.resolve(vm.status());
             } catch (Exception e) {
                 call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "RESTART_FAILED");
