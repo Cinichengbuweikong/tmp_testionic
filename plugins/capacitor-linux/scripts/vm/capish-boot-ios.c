@@ -21,6 +21,7 @@
  *   task_run_current();                  // 进入客户机循环，不返回
  */
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -94,8 +95,18 @@ static void *capish_boot_thread(void *arg) {
     char source[CAPISH_MAX_PATH];
     int err;
 
+    // iSH 的 fakefs 用 <root>/meta.db 存 inode 元数据，而 fake_db_init 里是
+    // sqlite3_open_v2(..., SQLITE_OPEN_READWRITE)（**没有 CREATE**）：文件不存在时
+    // 直接返回 EINVAL(-22)，于是 mount_root 失败（实测就是这个）。先建个空文件，
+    // 之后 iSH 自己会 migrate / 从目录 rebuild 出 schema。
+    char db_path[CAPISH_MAX_PATH];
+    snprintf(db_path, sizeof(db_path), "%s/meta.db", root);
+    {
+        int fd = open(db_path, O_CREAT | O_RDWR, 0644);
+        if (fd >= 0) close(fd);
+    }
     snprintf(source, sizeof(source), "%s/data", root);
-    capish_log("boot start, fakefs root=%s", source);
+    capish_log("boot start, fakefs root=%s (db=%s)", source, db_path);
     err = mount_root(&fakefs, source);
     capish_log("mount_root -> %d", err);
     if (err < 0) {
