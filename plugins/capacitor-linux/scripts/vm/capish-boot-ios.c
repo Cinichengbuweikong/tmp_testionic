@@ -235,8 +235,29 @@ int capish_boot_sync(const char *rootfs_root) {
     err = do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
     capish_log("mount /dev/pts -> %d", err);
 
+    // ---- 完全按上游顺序：exec init → piped stdio → exit_hook → task_start ----
+    // 上游 main.c: xX_main_Xx() 里 do_execve + create_piped_stdio + exit_hook，
+    // 然后 main() 里 create_some_device_nodes / mount / **task_run_current()**。
+    // 我们的 init shell 用 `-l`（登录 shell，给用户一个可交互的 sh）。
+    static const char init_argv[] = "/bin/sh\0-l\0";
+    static const char init_envp[] =
+        "HOME=/root\0"
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
+        "TERM=xterm-256color\0"
+        "PS1=capinux# \0";
+    err = do_execve("/bin/sh", 2, init_argv, init_envp);
+    capish_log("do_execve(/bin/sh -l) -> %d", err);
+    if (err < 0) {
+        capish_fail("do_execve(/bin/sh) failed: %d", err);
+        return -1;
+    }
+    err = create_piped_stdio();
+    capish_log("create_piped_stdio -> %d", err);
+    exit_hook = capish_exit_hook;
+
     atomic_store(&g_capish_boot_state, 2);
-    capish_log("boot DONE (init task created, state=2)");
+    task_start(current);   // 上游是 task_run_current()（阻塞当前线程）；我们要返回，所以起线程
+    capish_log("boot DONE (init shell started, state=2)");
     return 0;
 }
 
