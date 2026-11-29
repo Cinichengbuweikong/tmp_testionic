@@ -158,9 +158,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let bootTimeoutMs = max(5000, call.getInt("bootTimeoutMs", 120000))
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let linuxDir = docs.appendingPathComponent("linuxvm")
-        // iSH 的 fakefs 约定：客户机的 `/` 映射到 `<root>/data`
-        let rootfsRoot = linuxDir.appendingPathComponent("ish-root").path
-        let dataDir = rootfsRoot + "/data"
+        // 用 realfs：客户机的 `/` 就是 `<root>` 这个目录本身（fakefs 才要 <root>/data）
+        let dataDir = linuxDir.appendingPathComponent("ish-root").path
+        let rootfsRoot = dataDir
         // rootfs 来源优先级：显式参数 > SPM 资源（打进 App 的 rootfs.tar）> Documents 里的文件
         var archive = call.getString("rootfsArchivePath")
         if archive == nil, let bundled = LinuxPlugin.findBundledRootfs() {
@@ -198,7 +198,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             }
 
             // 2) boot 客户机内核（异步，状态轮询）
-            if capish_start(rootfsRoot) != 0 {
+            if capish_start(dataDir) != 0 {
                 let reason = String(cString: capish_start_error())
                 DispatchQueue.main.async {
                     self.state = "error"
