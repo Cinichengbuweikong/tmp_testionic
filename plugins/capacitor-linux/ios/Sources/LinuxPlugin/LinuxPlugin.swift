@@ -201,6 +201,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             }
 
             // 2) boot 客户机内核（异步，状态轮询）
+            // C 侧日志也写文件（线程里 stderr 有时抓不到）
+            let bootLog = linuxDir.appendingPathComponent("boot.log").path
+            try? FileManager.default.removeItem(atPath: bootLog)
+            setenv("CAPISH_LOG", bootLog, 1)
             capishLog("calling capish_start(\(dataDir))")
             let startRc = capish_start(dataDir)
             capishLog("capish_start returned \(startRc), state=\(capish_start_state())")
@@ -228,6 +232,12 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 usleep(100_000)   // 100ms
             }
             capishLog("poll finished, state=\(capish_start_state())")
+            // 把 C 侧 boot.log 回放到 stderr，CI 就能看到
+            if let text = try? String(contentsOfFile: bootLog, encoding: .utf8) {
+                for line in text.split(separator: "\n").suffix(24) {
+                    capishLog("boot.log| " + String(line))
+                }
+            }
             let booted = capish_start_state() == 2
             capishLog("dispatching resolve to main, booted=\(booted)")
             DispatchQueue.main.async {

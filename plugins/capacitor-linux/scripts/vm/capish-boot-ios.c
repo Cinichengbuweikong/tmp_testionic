@@ -59,13 +59,25 @@ static void capish_fail(const char *fmt, ...) {
 // 打 stderr：iOS 上跑 autotest 时 stderr 会进 sim-console.log，CI 可以把带
 // "capish:" 前缀的行抛成 annotation —— 崩到一半时这是唯一能定位的手段。
 static void capish_log(const char *fmt, ...) {
+    char line[1024];
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "capish: ");
-    vfprintf(stderr, fmt, ap);
-    fprintf(stderr, "\n");
-    fflush(stderr);
+    vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
+
+    fprintf(stderr, "capish: %s\n", line);
+    fflush(stderr);
+
+    // 同时写文件：某些线程/场景下 stderr ��被捕获，文件日志更可靠。
+    // 路径来自 CAPISH_LOG（Swift 在 start() 里 setenv）。
+    const char *path = getenv("CAPISH_LOG");
+    if (path != NULL && path[0] != '\0') {
+        FILE *f = fopen(path, "a");
+        if (f != NULL) {
+            fprintf(f, "%s\n", line);
+            fclose(f);
+        }
+    }
 }
 
 int capish_boot_state(void) {
