@@ -357,7 +357,7 @@ jobs:
           for key in ('linux', 'linuxIos'):
               if key in data:
                   text = json.dumps(data[key], ensure_ascii=False)
-                  print('::error::' + key.upper() + '|' + text[:900])
+                  print('::error::' + key.upper() + '|' + text[-900:])
           PY
 
       - name: Upload simulator artifacts
