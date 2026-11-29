@@ -198,25 +198,6 @@ int capish_boot_sync(const char *rootfs_root) {
     capish_log("crash handlers installed");
     current->thread = pthread_self();
 
-    // init 必须**真的跑起来**：iSH 的 become_new_init_child() 派生出来的子任务，
-    // 在 init 从未运行的情况下拿不到调度（实测 shell 的 stdout 立刻 EOF、
-    // write() 拿 EPIPE，且 exit_hook 从来没被调用 —— 任务根本没跑）。
-    // 这里用一个**极简且常驻**的程序当 init：`/bin/sleep <很大>`，跑 11 天后自然结束。
-    // 不用 `sh -l`：它在 realfs 下（没有 /dev 设备节点、绝对符号链接）会把 App 带走。
-    static const char init_argv[] = "/bin/sleep\01000000\0";
-    static const char init_envp[] =
-        "HOME=/root\0"
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
-        "TERM=xterm-256color\0";
-    err = do_execve("/bin/sleep", 2, init_argv, init_envp);
-    capish_log("do_execve(/bin/sleep) -> %d", err);
-    if (err == 0) {
-        task_start(current);
-        capish_log("init started (sleep)");
-    }
-
-    // ---- 下面保持原样：挂 /proc,/dev/pts，然后返回 ready ----
-    // （不 exec 交互 init：交互 shell 由 capish-shell-ios.c 用管道单独起）
     // ⚠️ 关键简化：**不 exec 任何 init 程序**。
     //
     // 我们的用途只需要"客户机里有 pid 1 这个 init 任务"，因为
