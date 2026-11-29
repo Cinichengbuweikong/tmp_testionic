@@ -186,10 +186,24 @@ build_slice() {
   fi
 
   log "ninja [$sdk/$arch]"
-  ninja -C "$build_dir" >>"$LOG" 2>&1 || {
-    dump_log_annotations "ninja"
-    die "ninja 失败 [$sdk/$arch]（${LOG}）"
-  }
+  # 只构建我们需要的静态库，不构建 OpenMinis 仓库里的可执行文件目标
+  # （tools/fakefsify、benchmark/* 等在 iOS 上链接会失败，我们并不需要它们）。
+  lib_targets=()
+  while IFS= read -r t; do
+    lib_targets+=("$t")
+  done < <(grep -oE '^build [^:]+\.a:' "$build_dir/build.ninja" 2>/dev/null | sed 's/^build //; s/:$//' | tr ' ' '\n' | grep '\.a$' | sort -u)
+  if [[ ${#lib_targets[@]} -gt 0 ]]; then
+    log "ninja 目标（只用库）: ${lib_targets[*]}"
+    ninja -C "$build_dir" "${lib_targets[@]}" >>"$LOG" 2>&1 || {
+      dump_log_annotations "ninja"
+      die "ninja 失败 [$sdk/$arch]（${LOG}）"
+    }
+  else
+    ninja -C "$build_dir" >>"$LOG" 2>&1 || {
+      dump_log_annotations "ninja"
+      die "ninja 失败 [$sdk/$arch]（${LOG}）"
+    }
+  fi
 
   while IFS= read -r a; do
     libs+=("$a")
