@@ -60,6 +60,21 @@ static char *join_path(const char *dest, const char *rel) {
     return out;
 }
 
+/**
+ * gzread 可能只返回一部分（gzip 流短读），必须循环读满 len 字节。
+ * 之前直接 `while (gzread(...) == 512)` 导致解包在第一条记录后就提前退出
+ * （实测只解出 23 条 / 0.3MB，而 Alpine minirootfs 是 ~2000 条 / 15.7MB）。
+ */
+static int read_full(gzFile gz, void *buf, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        int got = gzread(gz, (char *) buf + done, (unsigned) (len - done));
+        if (got <= 0) return -1;
+        done += (size_t) got;
+    }
+    return 0;
+}
+
 static unsigned long long parse_octal(const char *field, size_t len) {
     unsigned long long value = 0;
     size_t i = 0;
@@ -93,7 +108,7 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
     long long written_total = 0;
     int entries = 0;
 
-    while (gzread(gz, header, TAR_BLOCK) == TAR_BLOCK) {
+    while (read_full(gz, header, TAR_BLOCK) == 0) {
         // 全零块 = 归档结束
         int all_zero = 1;
         for (int i = 0; i < TAR_BLOCK; i++) {
@@ -156,11 +171,10 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
                 int failed = 0;
                 while (left > 0) {
                     size_t want = left < sizeof(buf) ? (size_t) left : sizeof(buf);
-                    int got = gzread(gz, buf, (unsigned) want);
-                    if (got <= 0) { failed = 1; break; }
-                    if (write(fd, buf, (size_t) got) != got) { failed = 1; break; }
-                    left -= (unsigned long long) got;
-                    written_total += got;
+                    if (read_full(gz, buf, want) != 0) { failed = 1; break; }
+                    if (write(fd, buf, want) != (ssize_t) want) { failed = 1; break; }
+                    left -= (unsigned long long) want;
+                    written_total += want;
                 }
                 close(fd);
                 if (mode != 0) chmod(path, (mode_t) (mode & 07777));
@@ -190,9 +204,8 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
                 unsigned long long left = padded;
                 while (left > 0) {
                     size_t want = left < sizeof(scratch) ? (size_t) left : sizeof(scratch);
-                    int got = gzread(gz, scratch, (unsigned) want);
-                    if (got <= 0) break;
-                    left -= (unsigned long long) got;
+                    if (read_full(gz, scratch, want) != 0) break;
+                    left -= (unsigned long long) want;
                 }
             }
         }
