@@ -134,9 +134,12 @@ int capish_shell_start(void) {
     }
     struct task *task = current;
 
-    if (make_guest_fd(in_pipe[0], task, 0) != 0 ||
-        make_guest_fd(out_pipe[1], task, 1) != 0 ||
-        make_guest_fd(err_pipe[1], task, 2) != 0) {
+    /* ⚠️ 必须 dup：adhoc_fd 的 real_fd 就是宿主 fd 号本身（不是 dup），
+     * 后面宿主 close(in_pipe[0]) 会把客户机的 stdin 一起关掉 —— 实测表现是
+     * shell 立刻读到 EOF 退出，write() 拿到 EPIPE（WRITE_FAILED）。 */
+    if (make_guest_fd(dup(in_pipe[0]), task, 0) != 0 ||
+        make_guest_fd(dup(out_pipe[1]), task, 1) != 0 ||
+        make_guest_fd(dup(err_pipe[1]), task, 2) != 0) {
         shell_log("adhoc_fd_create failed");
         current = saved_current;
         return -1;
