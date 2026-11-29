@@ -169,6 +169,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let archivePath = archive ?? linuxDir.appendingPathComponent("rootfs.tar").path
 
         state = "starting"
+        print("capish-swift: start() called, archive=\(archivePath)")
         // 解包 + boot 都是阻塞操作（boot 会一直跑到客户机循环），放后台
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
@@ -186,7 +187,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     return
                 }
+                print("capish-swift: extracting rootfs -> \(dataDir)")
                 let rc = capish_rootfs_install(archivePath, dataDir)
+                print("capish-swift: extract rc=\(rc)")
                 if rc != 0 {
                     let reason = String(cString: capish_rootfs_install_error())
                     DispatchQueue.main.async {
@@ -198,6 +201,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             }
 
             // 2) boot 客户机内核（异步，状态轮询）
+            print("capish-swift: calling capish_start(\(dataDir))")
             if capish_start(dataDir) != 0 {
                 let reason = String(cString: capish_start_error())
                 DispatchQueue.main.async {
@@ -220,8 +224,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 usleep(100_000)   // 100ms
             }
+            print("capish-swift: poll finished, state=\(capish_start_state())")
             let booted = capish_start_state() == 2
+            print("capish-swift: dispatching resolve to main, booted=\(booted)")
             DispatchQueue.main.async {
+                print("capish-swift: on main queue, resolving")
                 if booted {
                     self.engineReady = true
                     self.state = "running"
@@ -308,6 +315,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         // 没 boot 就 exec 会让引擎里的 assert(init != NULL) 直接 abort（杀 App），
         // 所以这里先挡住，给 JS 一个明确的错误码。
+        print("capish-swift: exec() called, boot=\(capish_start_state())")
         guard capish_start_state() == 2 else {
             call.reject("BOOT_REQUIRED: 先 start() 启动客户机再 exec（当前未 boot）", "BOOT_REQUIRED")
             return
