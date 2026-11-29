@@ -24,6 +24,7 @@
 #endif
 
 #include <string.h>
+#include <stdatomic.h>
 
 static const char *kNoEngine =
     "iOS 引擎未链接：需要把 iSH-ARM64（everettjf/dsh-ios 的 ish-arm64）构建成 "
@@ -56,6 +57,8 @@ int capish_exec(const char *utf8_command,
 #if CAPISH_HAS_ENGINE
     // 客户机没 boot 时**绝对不能**进引擎：become_new_init_child 里是
     // `assert(init != NULL)`，会直接 abort 把整个 App 杀掉（实测 exit 56）。
+    fprintf(stderr, "capish-exec: enter (boot=%d)\n", capish_boot_state());
+    fflush(stderr);
     if (capish_boot_state() != 2) {
         if (on_done) {
             on_done(-1, 0, 0.0, user);
@@ -73,6 +76,11 @@ int capish_exec(const char *utf8_command,
     ISHShellLineCallback line_cb = nil;
     if (on_line) {
         line_cb = ^(NSString *line, BOOL isStdErr) {
+            static _Atomic(int) first = 1;
+            if (atomic_exchange(&first, 0)) {
+                fprintf(stderr, "capish-exec: first line from guest\n");
+                fflush(stderr);
+            }
             const char *utf8 = line.UTF8String;
             if (utf8 != NULL) {
                 on_line(utf8, isStdErr ? 1 : 0, user);
@@ -82,6 +90,8 @@ int capish_exec(const char *utf8_command,
     ISHShellCompletionCallback done_cb = nil;
     if (on_done) {
         done_cb = ^(ISHShellExecutionResult *result) {
+            fprintf(stderr, "capish-exec: done code=%d\n", result != nil ? result.exitCode : -999);
+            fflush(stderr);
             int code = result != nil ? result.exitCode : -1;
             int pid = result != nil ? result.pid : 0;
             double duration = result != nil ? result.duration : 0.0;
@@ -89,9 +99,13 @@ int capish_exec(const char *utf8_command,
         };
     }
 
+    fprintf(stderr, "capish-exec: calling ISHShellExecutor\n");
+    fflush(stderr);
     int pid = [ISHShellExecutor executeCommand:command
                                  lineCallback:line_cb
                                    completion:done_cb];
+    fprintf(stderr, "capish-exec: pid=%d\n", pid);
+    fflush(stderr);
     if (pid < 0 && on_done) {
         // 引擎拒绝创建进程：保证 done 回调一定发生（调用方靠它释放 box）。
         on_done(pid, 0, 0.0, user);
