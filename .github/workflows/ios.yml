@@ -168,6 +168,9 @@ jobs:
       - name: Build app for simulator (unsigned)
         run: |
           set -o pipefail
+          # GitHub 默认是 bash -e：诊断块里的 grep 找不到就返回 1，会把脚本顶掉 ->
+          # 一条注解都出不来。所以这里显式关掉 -e。
+          set +e
           # 不静默：把完整日志落到文件，失败时把前几条 error: 抛成 annotation（公开页面可直接看到）
           xcodebuild \
             -project ios/App/App.xcodeproj \
@@ -266,6 +269,7 @@ jobs:
           # iSH boot 的诊断：插件的 capish 日志走 stderr，会进 sim-console.log
           echo "----- capish boot log -----"
           grep -a "capish" sim-console.log | tail -n 40 || true
+          set +e   # 诊断段不能因为 grep 没匹配就把整步顶掉
           # GitHub 每步的 annotation 数量有限，所以把每类日志**压成一行**（最多 900 字符），
           # 这样 boot / Swift / exec 三段都能一次看到，不会被 tail 挤掉。
           join_lines() {   # $1=pattern $2=行数 $3=要排除的模式
