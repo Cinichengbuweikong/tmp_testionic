@@ -18,6 +18,7 @@
  *   do_execve 之后，宿主必须 close 掉 guest 侧的三个端。
  */
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -96,6 +97,7 @@ static void *reader_thread(void *arg) {
             g_out_cb(buf, (int) n, ra->is_stderr);
         }
     }
+    shell_log("reader fd=%d EOF (shell exited?)", ra->fd);
     if (g_out_cb != NULL) {
         g_out_cb("", 0, ra->is_stderr);   /* EOF 通知（len=0） */
     }
@@ -145,13 +147,15 @@ int capish_shell_start(void) {
         return -1;
     }
 
-    static const char sh_argv[] = "/bin/sh\0-i\0";
+    /* 不要用 `-i`：交互模式需要 /dev/tty，而 realfs 下我们造不出设备节点，
+     * busybox ash 会直接退出（表现为 write() 拿 EPIPE）。非交互模式照样从 stdin 读命令。 */
+    static const char sh_argv[] = "/bin/sh\0";
     static const char sh_envp[] =
         "HOME=/root\0"
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
         "TERM=xterm-256color\0";
-    err = do_execve("/bin/sh", 2, sh_argv, sh_envp);
-    shell_log("do_execve(/bin/sh -i) -> %d", err);
+    err = do_execve("/bin/sh", 1, sh_argv, sh_envp);
+    shell_log("do_execve(/bin/sh) -> %d", err);
     if (err < 0) {
         current = saved_current;
         return -1;
@@ -196,6 +200,7 @@ int capish_shell_write(const char *data, int len) {
     while (total < len) {
         ssize_t n = write(g_stdin_fd, data + total, (size_t) (len - total));
         if (n <= 0) {
+            shell_log("write(fd=%d) failed: n=%ld errno=%d", g_stdin_fd, (long) n, errno);
             return total > 0 ? total : -1;
         }
         total += (int) n;
