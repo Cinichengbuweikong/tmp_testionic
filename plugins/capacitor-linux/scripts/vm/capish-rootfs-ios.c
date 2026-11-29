@@ -107,6 +107,7 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
     int rc = -1;
     long long written_total = 0;
     int entries = 0;
+    int skipped = 0;
 
     while (read_full(gz, header, TAR_BLOCK) == 0) {
         // 全零块 = 归档结束
@@ -179,6 +180,8 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
                 }
                 close(fd);
                 if (mode != 0) chmod(path, (mode_t) (mode & 07777));
+                consumed = 1;              // 内容已随读随消费
+                entries++;
                 if (failed) {
                     set_error("short read while writing %s", rel);
                     free(path);
@@ -186,13 +189,15 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
                     goto out;
                 }
             } else {
-                // 打不开（例如只读项）就跳过内容，但要消费掉数据块
-                set_error("open(%s) failed", rel);
+                // 关键：打不开时**不能**设 consumed，否则 tar 流会错位（实测只解出 19 条
+                // 就撞到"零块"，后面全丢）。交给下面的 skip_data 把这块数据跳掉。
+                if (skipped < 10) {
+                    fprintf(stderr, "capish: skip %s (open failed, errno=%d)\n", rel, errno);
+                    fflush(stderr);
+                }
+                skipped++;
             }
             free(path);
-            entries++;
-            consumed = 1;
-            // 内容已在上面随读随消费，goto skip_data 时不要再读
         } else {
             free(path);
         }
@@ -217,8 +222,8 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
 out:
     gzclose(gz);
     if (rc == 0) {
-        printf("capish: rootfs extracted, %d entries, %.1f MB written\n",
-               entries, (double) written_total / 1e6);
+        printf("capish: rootfs extracted, %d entries, %d skipped, %.1f MB written\n",
+               entries, skipped, (double) written_total / 1e6);
     }
     return rc;
 }
