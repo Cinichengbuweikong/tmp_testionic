@@ -61,7 +61,7 @@ trap 'on_err "$?" "$LINENO" "$BASH_COMMAND"' ERR
 dump_log_annotations() {
   local label="$1" n=0 line
   {
-    grep -E 'ERROR:|error:|fatal error|FAILED|Traceback|not found' "$LOG" 2>/dev/null | head -n 6
+    grep -E 'ERROR:|error:|fatal error|FAILED|Traceback|not found|^ld: |Undefined symbols|referenced from|duplicate symbol' "$LOG" 2>/dev/null | head -n 10
     tail -n 6 "$LOG" 2>/dev/null
   } | while IFS= read -r line; do
     [ -n "$line" ] || continue
