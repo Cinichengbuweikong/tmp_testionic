@@ -1,3 +1,44 @@
+## 结论（2026-11-29 22:00）：iOS 嵌入 iSH 这条路——**暂停，判定为"研究项目"而非插件任务**
+
+### 最后一步诊断的结果：**失败，且没有任何线索**
+
+按计划做了"抓 iSH 自己 die() 消息"的诊断（commit `2b83304`）：
+
+- `ISHMSG` = **没找到 iSH 的报错行**（`assert|die|fatal|unimplemented|abort` 全无匹配）；
+- 读线程把 guest 输出前 200 字节写进 `boot.log` —— **一个字节都没有**；
+- `exit_hook`（记录 pid+退出码）**从未被调用**；
+- 两个 reader 立刻 EOF，`write()` 拿 `EPIPE`。
+
+也就是说：`do_execve("/bin/sh") -> 0` 之后，任务**静默消失**——没有报错、没有输出、没有退出码。
+这不是"某个 syscall 没实现"或"缺设备节点"那种能定位的问题，而是**任务在 iSH 调度器里没被真正跑起来**。
+
+### 为什么判定要暂停
+
+1. 再往下查需要**给 iSH 内部加日志**（改它源码里的 `task_thread`/`task_run_current`/`cpu_run`，重新构建、
+   反复 15 分钟一轮 CI），本质是"把 iSH 当项目来读"，不是插件层面的调试。
+2. iSH 上游是个 **App**（`iSH.xcodeproj` + `libish.a`），它的 `ISHShellExecutor` 只被它自己的 App
+   在特定初始化流程下使用；我们嵌入后已经自己补齐了 boot/mount/shell/pipe/线程，
+   剩下的调度初始化是未知区。
+3. 已经投入的时间很多（近 20 轮 CI 迭代），继续的边际收益很低。
+
+### 建议的产品决策（可选，未实施）
+
+- iOS 端保持 `getCapabilities().supported = false`，`reasons` 给出诚实原因
+  （"iOS 侧的 iSH 客户机可以 boot，但无法执行 guest 程序；暂不支持"），
+  这样 App 不会向用户承诺一个不可用的能力；
+- **Android 端完全可用**（QEMU + Alpine，boot 25–61s，`apk add` 持久化、`forwardPorts`、
+  `ansiStrip`、`reset()` 都已完成并验证）；
+- 所有 iOS 代码都已提交（`capish-*.c`、Swift 插件、CI），随时可以接着做，不用从头再来。
+
+### 值得调研的替代方案（供人工搜）
+
+1. **UTM SE**：App Store 上真实存在的"iOS 上跑 QEMU TCG（无 JIT）"的应用，
+   说明 QEMU aarch64 TCG 在 iOS 沙盒里是可行的（代价是自己要交叉编译 QEMU，工程量大）；
+2. **`everettjf/dsh-ios`**（就是本项目参考的那个仓库）：如果它的 `main.m`/初始化序列和我们不同，
+   差异点可能正是缺的那步初始化——值得逐行对比它 boot 之后如何驱动任务；
+3. iSH 上游的 **`ish` CLI 目标**（非 App）：如果能在 iOS 上编译出 CLI 并抓到它完整的启动序列
+   （`main()` 里所有初始化调用），照抄即可。
+
 ## 交接点（2026-11-29 21:20）—— iOS：boot 稳定，卡在"执行客户机程序"
 
 ### 已经稳定/完成的
