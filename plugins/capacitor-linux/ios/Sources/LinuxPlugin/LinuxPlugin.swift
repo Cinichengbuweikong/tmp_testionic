@@ -257,6 +257,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 return
             }
+            let bootLines = (try? String(contentsOfFile: bootLog, encoding: .utf8))?
+                .split(separator: "\n").count ?? 0
+            capishLog("STATE startRc=\(startRc) state=\(capish_start_state()) shellPid=\(shellPid) bootLogLines=\(bootLines)")
             DispatchQueue.main.async {
                 self.engineReady = true
                 self.state = "running"
