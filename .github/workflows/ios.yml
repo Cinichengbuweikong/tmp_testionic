@@ -315,7 +315,8 @@ jobs:
           echo "autotest passed:"
           grep -o 'PLUGIN_AUTOTEST_RESULT .*' sim-console.log | head -n 1
           # 成功也要看 linuxIos/linux 段的内容（exec 到底返回了什么）
-          echo "::error::RESULT|"
+          result_json=$(grep -o 'PLUGIN_AUTOTEST_RESULT .*' sim-console.log | head -n 1 | cut -c22-900 || true)
+          [ -n "$result_json" ] && echo "::error::RESULT|${result_json}"
           # 把 linux 相关结果抛成 annotation：公开 API 就能读到，不用下载工件。
           python3 - <<'PY' || true
           import json, re, sys, urllib.parse
