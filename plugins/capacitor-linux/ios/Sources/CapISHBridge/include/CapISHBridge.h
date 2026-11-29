@@ -82,6 +82,23 @@ int capish_boot_sync(const char *rootfs_root);
 /** 复位 boot 状态（0=idle），之后可以重新 boot；stop()/restart() 用。 */
 void capish_reset(void);
 
+
+/* ---- 常驻交互 shell（libcapish.a 提供；实现在 scripts/vm/capish-shell-ios.c） ---- */
+/** 输出回调：data/len 为一块输出（len=0 表示该流 EOF），is_stderr 区分流。 */
+typedef void (*capish_shell_out_cb)(const char *data, int len, int is_stderr);
+/** 启动常驻交互 shell（幂等）。返回 guest pid，失败 -1。 */
+int capish_shell_start(void);
+/** 注册输出回调（全局，只有一个）。 */
+void capish_shell_set_output_cb(capish_shell_out_cb cb);
+/** 往 shell 的 stdin 写（键盘输入/命令行）。返回写入字节数。 */
+int capish_shell_write(const char *data, int len);
+/** 当前 shell 的 guest pid（无则 -1）。 */
+int capish_shell_pid(void);
+/** shell 是否还活着。 */
+int capish_shell_alive(void);
+/** 给 shell 发信号（2=SIGINT, 9=SIGKILL）。 */
+int capish_shell_kill(int signal_number);
+
 int capish_start_sync(const char *rootfs_root);
 const char *capish_build_id(void);
 void capish_reset_state(void);
@@ -97,3 +114,10 @@ const char *capish_unavailable_reason(void);
 #endif
 
 #endif /* CAPISH_BRIDGE_H */
+
+/* ---- Swift 侧只看到这些包装（stub 安全） ---- */
+int capish_shell_start_wrapper(void);
+void capish_shell_set_output_wrapper(capish_shell_out_cb cb);
+int capish_shell_write_wrapper(const char *data, int len);
+int capish_shell_pid_wrapper(void);
+int capish_shell_kill_wrapper(int sig);

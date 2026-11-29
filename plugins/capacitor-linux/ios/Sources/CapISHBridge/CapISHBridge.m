@@ -220,3 +220,46 @@ void capish_reset_state(void) {
     capish_reset();
 #endif
 }
+
+/* ---- 常驻 shell 的包装（无引擎时全部安全失败） ---- */
+int capish_shell_start_wrapper(void) {
+#if CAPISH_HAS_ENGINE
+    return capish_shell_start();
+#else
+    return -1;
+#endif
+}
+
+void capish_shell_set_output_wrapper(capish_shell_out_cb cb) {
+#if CAPISH_HAS_ENGINE
+    capish_shell_set_output_cb(cb);
+#else
+    (void) cb;
+#endif
+}
+
+int capish_shell_write_wrapper(const char *data, int len) {
+#if CAPISH_HAS_ENGINE
+    return capish_shell_write(data, len);
+#else
+    (void) data; (void) len;
+    return -1;
+#endif
+}
+
+int capish_shell_pid_wrapper(void) {
+#if CAPISH_HAS_ENGINE
+    return capish_shell_pid();
+#else
+    return -1;
+#endif
+}
+
+int capish_shell_kill_wrapper(int sig) {
+#if CAPISH_HAS_ENGINE
+    return capish_shell_kill(sig);
+#else
+    (void) sig;
+    return -1;
+#endif
+}

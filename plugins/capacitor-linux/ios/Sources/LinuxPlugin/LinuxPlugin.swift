@@ -51,6 +51,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     private var startedAt: Date?
     private var runningPids: Set<Int32> = []
     private var counter = 0
+    private var execCounter = 0
 
 
     /// 找到打进 App 的 `rootfs.tar`。
@@ -233,6 +234,14 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             capishLog("build id = \(String(cString: capish_build_id()))")
             let startRc = capish_start_sync(rootDir)
             capishLog("capish_start_sync returned \(startRc), state=\(capish_start_state())")
+            var shellPid: Int32 = -1
+            if startRc == 0 {
+                // 启动常驻交互 shell（pipes + 读线程）；write()/sendKey()/exec() 都走它
+                ShellSink.shared.attach(plugin: self)
+                capish_shell_set_output_wrapper(capishShellOutput)
+                shellPid = capish_shell_start_wrapper()
+                capishLog("shell pid=\(shellPid)")
+            }
             // C 侧文件日志回放（线程里 stderr 有时抓不到）
             if let text = try? String(contentsOfFile: bootLog, encoding: .utf8) {
                 for line in text.split(separator: "\n").suffix(30) {
@@ -263,6 +272,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                     "persistence": "disk",
                     "rootfsMode": "disk",
                     "rootfsDir": rootDir,
+                    "shellPid": Int(shellPid),
                     "booted": true
                 ])
             }
@@ -295,6 +305,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             _ = capish_kill(pid, 9)
         }
         runningPids.removeAll()
+        _ = capish_shell_kill_wrapper(9)
         capish_reset_state()
         engineReady = false
         state = "stopped"
@@ -371,11 +382,75 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     // ------------------------------------------------------------------- stdin
 
     @objc func write(_ call: CAPPluginCall) {
-        call.reject(LinuxPlugin.noStdinReason, "UNSUPPORTED_ON_IOS")
+        guard capish_shell_pid_wrapper() > 0 else {
+            call.reject("NOT_RUNNING: 先 start()（客户机 shell 还没起来）", "NOT_RUNNING")
+            return
+        }
+        // 兼容两种入参：{data} 或 {text}
+        let text = call.getString("data") ?? call.getString("text") ?? ""
+        if text.isEmpty {
+            call.reject("INVALID_ARGUMENT: data/text is required", "INVALID_ARGUMENT")
+            return
+        }
+        let bytes = Array(text.utf8)
+        let written = bytes.withUnsafeBufferPointer { buf -> Int32 in
+            guard let base = buf.baseAddress else { return -1 }
+            return capish_shell_write_wrapper(base, Int32(buf.count))
+        }
+        if written < 0 {
+            call.reject("WRITE_FAILED", "WRITE_FAILED")
+            return
+        }
+        call.resolve(["written": Int(written)])
     }
 
     @objc func sendKey(_ call: CAPPluginCall) {
-        call.reject(LinuxPlugin.noStdinReason, "UNSUPPORTED_ON_IOS")
+        guard capish_shell_pid_wrapper() > 0 else {
+            call.reject("NOT_RUNNING: 先 start()（客户机 shell 还没起来）", "NOT_RUNNING")
+            return
+        }
+        guard let key = call.getString("key")?.lowercased(), !key.isEmpty else {
+            call.reject("INVALID_ARGUMENT: key is required", "INVALID_ARGUMENT")
+            return
+        }
+        guard let bytes = LinuxPlugin.keyBytes(key) else {
+            call.reject("UNKNOWN_KEY: " + key, "UNKNOWN_KEY")
+            return
+        }
+        let repeatCount = max(1, min(100, call.getInt("repeat", 1)))
+        var written = 0
+        for _ in 0..<repeatCount {
+            let n = bytes.withUnsafeBufferPointer { buf -> Int32 in
+                guard let base = buf.baseAddress else { return -1 }
+                return capish_shell_write_wrapper(base, Int32(buf.count))
+            }
+            if n < 0 { break }
+            written += Int(n)
+        }
+        call.resolve(["written": written])
+    }
+
+    /// 特殊键 → 终端字节序列（与 Android 侧 `sendKey` 的键名保持一致）。
+    static func keyBytes(_ key: String) -> [UInt8]? {
+        switch key {
+        case "enter", "return": return [0x0d]
+        case "tab": return [0x09]
+        case "backspace": return [0x7f]
+        case "esc", "escape": return [0x1b]
+        case "space": return [0x20]
+        case "up": return Array("\u{1b}[A".utf8)
+        case "down": return Array("\u{1b}[B".utf8)
+        case "right": return Array("\u{1b}[C".utf8)
+        case "left": return Array("\u{1b}[D".utf8)
+        case "home": return Array("\u{1b}[H".utf8)
+        case "end": return Array("\u{1b}[F".utf8)
+        default:
+            if key.hasPrefix("ctrl+"), let c = key.dropFirst(5).first, let ascii = c.asciiValue,
+               ascii >= 97, ascii <= 122 {
+                return [ascii - 96]      // ctrl+a = 0x01 … ctrl+z = 0x1a
+            }
+            return nil
+        }
     }
 
     // ------------------------------------------------------------------- share
@@ -395,54 +470,66 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // -------------------------------------------------------------------- exec
 
+    /// 把客户机输出转发成 `consoleOutput` 事件（终端 UI 用）。
+    fileprivate func emitConsole(data: String, isStderr: Bool) {
+        notifyListeners("consoleOutput", data: [
+            "data": data,
+            "stream": isStderr ? "stderr" : "stdout"
+        ])
+    }
+
     @objc func exec(_ call: CAPPluginCall) {
         guard let command = call.getString("command"), !command.isEmpty else {
             call.reject("INVALID_ARGUMENT: command is required", "INVALID_ARGUMENT")
             return
         }
-        guard capish_available() != 0 else {
-            call.reject(String(cString: capish_unavailable_reason()), "ENGINE_MISSING")
-            return
-        }
-        // 没 boot 就 exec 会让引擎里的 assert(init != NULL) 直接 abort（杀 App），
-        // 所以这里先挡住，给 JS 一个明确的错误码。
-        capishLog("exec() called, boot=\(capish_start_state())")
-        guard capish_start_state() == 2 else {
-            call.reject("BOOT_REQUIRED: 先 start() 启动客户机再 exec（当前未 boot）", "BOOT_REQUIRED")
+        guard capish_shell_pid_wrapper() > 0 else {
+            call.reject("NOT_RUNNING: 先 start()（客户机 shell 还没起来）", "NOT_RUNNING")
             return
         }
         let timeoutMs = max(1000, call.getInt("timeoutMs", 30000))
-        counter += 1
-        let box = IshExecBox(plugin: self, call: call, timeoutMs: timeoutMs)
-        // 看门狗必须在调用 capish_exec **之前**武装：客户机内核没 boot 时
-        // become_new_init_child/do_execve 可能直接卡住不返回，那时就轮不到 pid>0 分支了
-        // （实测：模拟器里 autotest 就是因此拿不到结果）。
-        box.armWatchdog()
-        let user = Unmanaged.passRetained(box).toOpaque()
-        // 必须放到后台队列：客户机内核没 boot 时 `become_new_init_child()` 可能**永久阻塞**
-        // （实测：模拟器里 WebView 整个冻住，autotest 连结果都打不出来）。
-        // 放后台后最坏情况是看门狗到点 resolve `{timedOut:true}`，UI/JS 不会死。
-        DispatchQueue.global(qos: .userInitiated).async {
-            let pid = capish_exec(command, ishLineTrampoline, ishDoneTrampoline, user)
-            guard pid > 0 else { return }   // pid<0：C 侧已经回调过 done
-            box.pid = pid
-            DispatchQueue.main.async { [weak self] in
-                self?.runningPids.insert(pid)
-            }
-        }
-    }
+        execCounter += 1
+        let id = execCounter
+        let collector = ExecCollector(id: id)
+        ShellSink.shared.begin(collector)
+        defer { ShellSink.shared.end() }
 
-    fileprivate func emit(line: String, isStderr: Bool) {
-        // Capacitor 8 的 ObjC 方法导入到 Swift 后要求 `data:` 标签。
-        notifyListeners("consoleOutput", data: [
-            "data": line + "\n",
-            "stream": isStderr ? "stderr" : "stdout"
+        // 标记 + 命令 + 退出码标记，一次性写进 shell 的 stdin。
+        // stdout 与 stderr 是两条独立管道，所以 stderr 不需要标记。
+        let wrapped = "printf '\\037B\(id)\\037'; { \(command) ; } ; printf '\\037E\(id):%s\\037' \"$?\"\n"
+        let bytes = Array(wrapped.utf8)
+        let written = bytes.withUnsafeBufferPointer { buf -> Int32 in
+            guard let base = buf.baseAddress else { return -1 }
+            return capish_shell_write_wrapper(base, Int32(buf.count))
+        }
+        let started = Date()
+        if written < 0 {
+            call.reject("WRITE_FAILED: 无法写入客户机 shell", "WRITE_FAILED")
+            return
+        }
+        let ok = collector.wait(ms: timeoutMs)
+        let durationMs = Int(Date().timeIntervalSince(started) * 1000)
+        if !ok {
+            call.resolve([
+                "code": -3,
+                "stdout": collector.stdout,
+                "stderr": collector.stderr,
+                "durationMs": durationMs,
+                "timedOut": true,
+                "interrupted": false
+            ])
+            return
+        }
+        call.resolve([
+            "code": collector.code,
+            "stdout": collector.stdout,
+            "stderr": collector.stderr,
+            "durationMs": durationMs,
+            "timedOut": false,
+            "interrupted": false
         ])
     }
 
-    fileprivate func finish(pid: Int32) {
-        runningPids.remove(pid)
-    }
 }
 
 
@@ -457,6 +544,114 @@ private func capishLog(_ message: String) {
     let line = "capish-swift: " + message + "\n"
     line.withCString { _ = fputs($0, stderr) }
     fflush(stderr)
+}
+
+
+/// 常驻 shell 的输出汇。
+///
+/// C 侧的回调是全局 C 函数指针（不能捕获上下文），所以经这个单例转发：
+/// - 平时 → `consoleOutput` 事件（给终端 UI 用）
+/// - `exec()` 期间 → 同时喂给当前收集器（按标记切分 stdout / 退出码）
+final class ShellSink {
+    static let shared = ShellSink()
+
+    private let lock = NSLock()
+    private var collector: ExecCollector?
+    private weak var plugin: LinuxPlugin?
+
+    func attach(plugin: LinuxPlugin) {
+        lock.lock(); defer { lock.unlock() }
+        self.plugin = plugin
+    }
+
+    func begin(_ c: ExecCollector) {
+        lock.lock(); defer { lock.unlock() }
+        collector = c
+    }
+
+    func end() {
+        lock.lock(); defer { lock.unlock() }
+        collector = nil
+    }
+
+    func handle(_ data: String, isStderr: Bool) {
+        guard let plugin = plugin else { return }
+        DispatchQueue.main.async {
+            plugin.emitConsole(data: data, isStderr: isStderr)
+        }
+        lock.lock()
+        let c = collector
+        lock.unlock()
+        c?.feed(data, isStderr: isStderr)
+    }
+}
+
+/// 一次 `exec()` 的收集器：解析 `\x1fB<id>\x1f` / `\x1fE<id>:<code>\x1f` 标记。
+final class ExecCollector {
+    private let beginMark: String
+    private let endMarkPrefix: String
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var buffer = ""
+    private(set) var stdout = ""
+    private(set) var stderr = ""
+    private(set) var code = -1
+    private(set) var started = false
+    private(set) var finished = false
+
+    init(id: Int) {
+        beginMark = "\u{1f}B\(id)\u{1f}"
+        endMarkPrefix = "\u{1f}E\(id):"
+    }
+
+    func feed(_ chunk: String, isStderr: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if finished { return }
+        buffer += chunk
+        // 找结束标记
+        if let r = buffer.range(of: endMarkPrefix) {
+            let before = String(buffer[buffer.startIndex..<r.lowerBound])
+            let rest = String(buffer[r.upperBound...])
+            if let endR = rest.range(of: "\u{1f}") {
+                let codeStr = String(rest[rest.startIndex..<endR.lowerBound])
+                code = Int(codeStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1
+                append(before, isStderr: isStderr)
+                finished = true
+                done.signal()
+                return
+            }
+        }
+        // 还没结束：如果已经开始，把安全的部分吐出来（留着可能的半个标记）
+        if let r = buffer.range(of: beginMark) {
+            started = true
+            let after = String(buffer[r.upperBound...])
+            let keep = 12   // 保留尾部，避免把标记截断
+            if after.count > keep {
+                let cut = after.index(after.endIndex, offsetBy: -keep)
+                append(String(after[after.startIndex..<cut]), isStderr: isStderr)
+                buffer = beginMark + String(after[cut...])
+            }
+        }
+    }
+
+    private func append(_ text: String, isStderr: Bool) {
+        if text.isEmpty { return }
+        if isStderr { stderr += text } else { stdout += text }
+    }
+
+    /// 等结束（或超时）。返回 true 表示正常结束。
+    func wait(ms: Int) -> Bool {
+        if finished { return true }
+        return done.wait(timeout: .now() + .milliseconds(ms)) == .success
+    }
+}
+
+/// C -> Swift 的全局回调（不能捕获上下文，走单例转发）。
+private let capishShellOutput: @convention(c) (UnsafePointer<CChar>?, Int32, Int32) -> Void = { ptr, len, isStderr in
+    guard let ptr = ptr, len > 0 else { return }
+    let data = String(decoding: UnsafeBufferPointer(start: UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self),
+                                                   count: Int(len)), as: UTF8.self)
+    ShellSink.shared.handle(data, isStderr: isStderr != 0)
 }
 
 /// 一次 exec 的状态：C 回调不能捕获上下文，所以用它当 `user` 指针。

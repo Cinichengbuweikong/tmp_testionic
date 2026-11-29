@@ -218,8 +218,18 @@ build_slice() {
     -c "$HERE/vm/capish-rootfs-ios.c" -o "$rootfs_obj" >>"$LOG" 2>&1 \
     || { grep -m 6 -E 'error:' "$LOG" | while IFS= read -r line; do echo "::error::[ish] $line" >&2; done; die "capish-rootfs-ios.c 编译失败 [$sdk/$arch]"; }
 
+  # 常驻交互 shell（pipes + 读线程）：让 write()/sendKey()/exec 都能用
+  shell_obj="$BUILD/capish-shell-$sdk-$arch.o"
+  log "编译 capish-shell-ios.c [$sdk/$arch]"
+  xcrun --sdk "$sdk" clang \
+    -target "$triple" -isysroot "$sdkpath" \
+    -std=gnu11 -O2 -DGUEST_ARM64=1 \
+    -I"$ISH_SRC" -I"$ISH_SRC/app" \
+    -c "$HERE/vm/capish-shell-ios.c" -o "$shell_obj" >>"$LOG" 2>&1 \
+    || { grep -m 6 -E 'error:' "$LOG" | while IFS= read -r line; do echo "::error::[ish] $line" >&2; done; die "capish-shell-ios.c 编译失败 [$sdk/$arch]"; }
+
   log "libtool 合并 [$sdk/$arch]"
-  xcrun --sdk "$sdk" libtool -static -o "$merged" "${libs[@]}" "$exec_obj" "$boot_obj" "$rootfs_obj" >>"$LOG" 2>&1 \
+  xcrun --sdk "$sdk" libtool -static -o "$merged" "${libs[@]}" "$exec_obj" "$boot_obj" "$rootfs_obj" "$shell_obj" >>"$LOG" 2>&1 \
     || { tail -n 30 "$LOG" >&2; die "libtool 合并失败 [$sdk/$arch]"; }
   printf '%s\n' "$merged"
 }
