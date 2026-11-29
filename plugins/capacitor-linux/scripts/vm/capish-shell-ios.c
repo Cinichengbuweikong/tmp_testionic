@@ -83,6 +83,7 @@ static void shell_log(const char *fmt, ...) {
 typedef struct {
     int fd;
     int is_stderr;
+    int logged;
 } reader_arg;
 
 static void *reader_thread(void *arg) {
@@ -92,6 +93,13 @@ static void *reader_thread(void *arg) {
         ssize_t n = read(ra->fd, buf, sizeof(buf));
         if (n <= 0) {
             break;
+        }
+        /* 把 guest 的输出前 200 字节也写进 boot.log：shell 悄悄退出时这是唯一的线索 */
+        if (ra->logged < 200) {
+            int take = (int) n < (200 - ra->logged) ? (int) n : (200 - ra->logged);
+            shell_log("guest %s (%d bytes): %.*s", ra->is_stderr ? "stderr" : "stdout",
+                      (int) n, take, buf);
+            ra->logged += take;
         }
         if (g_out_cb != NULL) {
             g_out_cb(buf, (int) n, ra->is_stderr);
@@ -180,8 +188,10 @@ int capish_shell_start(void) {
     static reader_arg a1, a2;
     a1.fd = g_stdout_fd;
     a1.is_stderr = 0;
+    a1.logged = 0;
     a2.fd = g_stderr_fd;
     a2.is_stderr = 1;
+    a2.logged = 0;
     pthread_create(&t1, NULL, reader_thread, &a1);
     pthread_create(&t2, NULL, reader_thread, &a2);
     pthread_detach(t1);

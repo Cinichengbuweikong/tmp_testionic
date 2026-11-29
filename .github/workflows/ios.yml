@@ -291,6 +291,14 @@ jobs:
           fi
           echo "----- capish boot log -----"
           grep -a "capish" sim-console.log | tail -n 40 || true
+          # iSH 自己的 err()/die()/assert 消息（这些行**没有** capish 前缀，之前全被漏掉了）
+          ishmsg=$(grep -aiE 'assert|assertion|die\(|die:|fatal|unimplemented|not implemented|invalid |Abort|SIGABRT' sim-console.log \
+                     | grep -av 'capish' | tail -n 20 | tr '\n' '|' | cut -c1-900)
+          [ -n "$ishmsg" ] && echo "::error::ISHMSG|${ishmsg}" || echo "::error::ISHMSG|(没找到 iSH 的报错行)"
+          # 兜底：把最后 30 行"不是我们打的"日志也抛出来
+          other=$(grep -av -E 'capish|⚡️|To Native|TO JS|^\s*$' sim-console.log | tail -n 30 | tr '\n' '|' | cut -c1-900)
+          [ -n "$other" ] && echo "::error::OTHERLOG|${other}" || echo "::error::OTHERLOG|(空)"
+
           set +e   # 诊断段不能因为 grep 没匹配就把整步顶掉
           # GitHub 每步的 annotation 数量有限，所以把每类日志**压成一行**（最多 900 字符），
           # 这样 boot / Swift / exec 三段都能一次看到，不会被 tail 挤掉。
