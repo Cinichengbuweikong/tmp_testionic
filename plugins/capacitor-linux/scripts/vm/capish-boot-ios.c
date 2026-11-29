@@ -159,10 +159,13 @@ static void *capish_boot_thread(void *arg) {
     do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
 
     g_capish_boot_state = 2;
-    capish_log("boot ready, entering guest loop");
-    // 进入客户机循环；只有客户机整个停掉才会返回
-    task_run_current();
-    capish_fail("guest loop returned");
+    // 不要把 guest 循环跑在**我们随便挑的 pthread** 上：`task_run_current()` 会在当前
+    // 线程上建 fiber/TLB 跑 guest，实测在我们这条 boot 线程里会 SIGABRT 或挂死。
+    // 改用 `task_start(current)`——它内部 pthread_create 一个新线程去跑 init，
+    // 我们这条线程立刻返回（这也是 ISHShellExecutor 派生子进程的方式）。
+    capish_log("boot ready, starting init task on its own thread");
+    task_start(current);
+    capish_fail("task_start returned (init did not keep running)");
 
 out:
     free(root);
