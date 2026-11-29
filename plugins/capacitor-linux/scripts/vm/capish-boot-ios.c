@@ -106,6 +106,48 @@ static void capish_log(const char *fmt, ...) {
  * 这里在 become_first_process()（它会装 iSH 自己的 handler）之后覆盖成我们的，
  * 把信号号 + 回溯写进 CAPISH_LOG，方便定位 guest 线程里到底哪里炸了。
  */
+/**
+ * 创建客户机的设备节点 —— 我们这份 ish-arm64 fork 里**没有**上游的
+ * create_some_device_nodes()（那份函数是后来才加到 kernel/init.c 的），
+ * 所以这里按上游同名函数的实现照抄一份。
+ *
+ * 为什么必须有：busybox 的 sh/ash 启动时会打开 /dev/null 等节点，缺了它们
+ * 任务会**静默死掉**（实测：零输出、无退出码、管道立刻 EOF）。
+ */
+static void capish_create_device_nodes(void) {
+    static const struct {
+        const char *path;
+        int major;
+        int minor;
+    } devs[] = {
+        {"/dev/tty1", TTY_CONSOLE_MAJOR, 1},
+        {"/dev/tty2", TTY_CONSOLE_MAJOR, 2},
+        {"/dev/tty3", TTY_CONSOLE_MAJOR, 3},
+        {"/dev/tty4", TTY_CONSOLE_MAJOR, 4},
+        {"/dev/tty5", TTY_CONSOLE_MAJOR, 5},
+        {"/dev/tty6", TTY_CONSOLE_MAJOR, 6},
+        {"/dev/tty7", TTY_CONSOLE_MAJOR, 7},
+        {"/dev/tty", TTY_ALTERNATE_MAJOR, DEV_TTY_MINOR},
+        {"/dev/console", TTY_ALTERNATE_MAJOR, DEV_CONSOLE_MINOR},
+        {"/dev/ptmx", TTY_ALTERNATE_MAJOR, DEV_PTMX_MINOR},
+        {"/dev/null", MEM_MAJOR, DEV_NULL_MINOR},
+        {"/dev/zero", MEM_MAJOR, DEV_ZERO_MINOR},
+        {"/dev/full", MEM_MAJOR, DEV_FULL_MINOR},
+        {"/dev/random", MEM_MAJOR, DEV_RANDOM_MINOR},
+        {"/dev/urandom", MEM_MAJOR, DEV_URANDOM_MINOR},
+    };
+    int made = 0;
+    for (size_t i = 0; i < sizeof(devs) / sizeof(devs[0]); i++) {
+        int rc = generic_mknodat(AT_PWD, devs[i].path, S_IFCHR | 0666,
+                                 dev_make(devs[i].major, devs[i].minor));
+        if (rc == 0) {
+            made++;
+        }
+    }
+    generic_mkdirat(AT_PWD, "/dev/pts", 0755);
+    capish_log("device nodes created: %d/%zu", made, sizeof(devs) / sizeof(devs[0]));
+}
+
 static void capish_crash_handler(int sig) {
     char buf[512];
     void *frames[40];
@@ -206,8 +248,7 @@ int capish_boot_sync(const char *rootfs_root) {
     // 2) 设备节点：上游在 main() 里紧跟 xX_main_Xx 之后调用。
     //    没有 /dev/null、/dev/zero、/dev/ptmx…，busybox 的 sh 一启动就死（零输出），
     //    这正是我们之前看到的"静默消失"。
-    create_some_device_nodes();
-    capish_log("device nodes created (/dev/null,zero,tty,console,ptmx...)");
+    capish_create_device_nodes();
 
     // 3) cwd：上游会 fs_chdir 到 workdir；这里 chdir 到客户机根
     {
