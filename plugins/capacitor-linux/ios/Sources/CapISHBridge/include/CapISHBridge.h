@@ -79,6 +79,8 @@ int capish_rootfs_extracted(void);
 /* 由 libcapish.a 提供（真引擎） */
 const char *capish_engine_build_id(void);
 int capish_boot_sync(const char *rootfs_root);
+/** 复位 boot 状态（0=idle），之后可以重新 boot；stop()/restart() 用。 */
+void capish_reset(void);
 
 int capish_start_sync(const char *rootfs_root);
 const char *capish_build_id(void);
