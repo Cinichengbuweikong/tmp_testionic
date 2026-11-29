@@ -277,14 +277,9 @@ jobs:
               if [ -f "$p" ]; then
                 echo "===== $f ($(wc -l < "$p") lines) ====="
                 tail -n 40 "$p"
-                # 关键行抛成 annotation（每条最多 900 字符）
-                python3 - "$p" "$f" <<'PY' || true
-import sys
-path, name = sys.argv[1], sys.argv[2]
-lines = open(path, encoding="utf-8", errors="replace").read().splitlines()[-40:]
-chunk = " | ".join(l.strip() for l in lines)
-print("::error::%s|%s" % (name.upper().replace(".", "_"), chunk[:900]))
-PY
+                # 关键行压成一条 annotation（用 tr 而不是内层 heredoc：heredoc 会破坏 YAML 缩进）
+                tag=$(echo "$f" | tr 'a-z.' 'A-Z_')
+                echo "::error::${tag}|$(tail -n 40 "$p" | tr '\n' '|' | cut -c1-900)"
               else
                 echo "(缺 $f)"
               fi
