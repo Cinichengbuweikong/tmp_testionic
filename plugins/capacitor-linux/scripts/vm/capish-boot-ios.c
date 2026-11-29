@@ -23,8 +23,10 @@
  * scripts/fetch-ish-ios-runtime.sh 编成 .o 塞进 libcapish.a。
  */
 
+#include <execinfo.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -98,6 +100,52 @@ static void capish_log(const char *fmt, ...) {
     }
 }
 
+
+/**
+ * 崩溃处理器：iSH 默认的信号处理器会直接 die()/abort，看不到任何东西。
+ * 这里在 become_first_process()（它会装 iSH 自己的 handler）之后覆盖成我们的，
+ * 把信号号 + 回溯写进 CAPISH_LOG，方便定位 guest 线程里到底哪里炸了。
+ */
+static void capish_crash_handler(int sig) {
+    char buf[512];
+    void *frames[40];
+    int n = backtrace(frames, 40);
+
+    int len = snprintf(buf, sizeof(buf), "!!! CRASH signal=%d (%s)\n",
+                       sig, sig == SIGSEGV ? "SIGSEGV" : sig == SIGABRT ? "SIGABRT" :
+                            sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL" :
+                            sig == SIGTRAP ? "SIGTRAP" : "other");
+    const char *path = getenv("CAPISH_LOG");
+    if (path != NULL && path[0] != '\0') {
+        int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            write(fd, buf, (size_t) len);
+            backtrace_symbols_fd(frames, n, fd);
+            close(fd);
+        }
+    }
+    write(STDERR_FILENO, buf, (size_t) len);
+    backtrace_symbols_fd(frames, n, STDERR_FILENO);
+
+    // 恢复默认并重新触发，保持原本的崩溃语义
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void capish_install_crash_handlers(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = capish_crash_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_NODEFER;
+    signal(SIGSEGV, capish_crash_handler);
+    signal(SIGBUS, capish_crash_handler);
+    signal(SIGABRT, capish_crash_handler);
+    signal(SIGILL, capish_crash_handler);
+    signal(SIGTRAP, capish_crash_handler);
+    (void) sa;
+}
+
 static void capish_exit_hook(struct task *task, int code) {
     (void) task;
     capish_fail("guest init exited (code=%d)", code);
@@ -141,6 +189,10 @@ int capish_boot_sync(const char *rootfs_root) {
         capish_fail("current is NULL after become_first_process");
         return -1;
     }
+    // become_first_process() 里 establish_signal_handlers() 装了 iSH 自己的处理器，
+    // 这里覆盖成"记录信号 + 回溯再重新触发"，否则崩溃时什么都看不到。
+    capish_install_crash_handlers();
+    capish_log("crash handlers installed");
     current->thread = pthread_self();
 
     static const char init_argv[] = "/bin/sh\0-l\0";
