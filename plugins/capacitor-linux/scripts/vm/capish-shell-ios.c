@@ -209,7 +209,7 @@ int capish_shell_kill(int signal_number) {
     if (signal_number == 9) {
         atomic_store(&g_shell_alive, 0);
     }
-    /* iSH 内部：guest 的 kill() 等价物 */
-    extern int_t sys_kill(pid_t_ pid, int_t_ sig);
-    return sys_kill(pid, signal_number) == 0 ? 0 : -1;
+    /* iSH 内部：sys_kill(pid, sig)（声明在 kernel/signal.h，返回 0 表示成功） */
+    dword_t rc = sys_kill((pid_t_) pid, (dword_t) signal_number);
+    return rc == 0 ? 0 : -1;
 }
