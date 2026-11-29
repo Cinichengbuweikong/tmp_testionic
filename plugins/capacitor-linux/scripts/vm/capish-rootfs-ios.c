@@ -134,6 +134,7 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
         }
         // 去掉尾部的 '/'
         size_t rel_len = strlen(rel);
+        int dir_hint = (rel_len > 0 && rel[rel_len - 1] == '/');
         while (rel_len > 0 && rel[rel_len - 1] == '/') rel[--rel_len] = '\0';
         if (rel_len == 0) continue;
 
@@ -144,7 +145,7 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
             goto skip_data;
         }
 
-        if (type == '5') {
+        if (type == '5' || dir_hint) {
             mkdir_p(path);
             free(path);
             goto skip_data;

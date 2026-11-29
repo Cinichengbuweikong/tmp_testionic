@@ -193,7 +193,11 @@ class Tree:
             return ti
 
         for name in dirs:
-            fh.write(info(name + "/", self.nodes[name]["mode"]).tobuf())
+            # 必须显式设 DIRTYPE：否则 tarfile 默认写 REGTYPE（普通文件），
+            # 只靠名字结尾的 "/" 表示目录 —— 我们的 C 解包器会把它建成空文件。
+            ti = info(name + "/", self.nodes[name]["mode"])
+            ti.type = tarfile.DIRTYPE
+            fh.write(ti.tobuf())
             entries += 1
         for name in symlinks:
             ti = info(name, 0o777)

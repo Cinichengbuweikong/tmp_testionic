@@ -19,7 +19,7 @@ on:
   push:
     paths:
       - 'plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh'
-      - 'plugins/capacitor-linux/scripts/vm/capish-boot-ios.c'
+      - 'plugins/capacitor-linux/scripts/vm/**'
       - 'plugins/capacitor-linux/ios/Sources/CapISHBridge/**'
       - '.github/workflows/ios-ish.yml'
 
