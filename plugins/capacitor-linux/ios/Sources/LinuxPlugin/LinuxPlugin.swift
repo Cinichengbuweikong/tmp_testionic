@@ -271,6 +271,16 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         // 但 JS 侧不会无限期挂住）。
         if done.wait(timeout: .now() + .milliseconds(bootTimeoutMs)) == .timedOut {
             capishLog("BOOT_TIMEOUT after \(bootTimeoutMs)ms, state=\(capish_start_state())")
+            // 卡住时也要看到 C 侧进度：回放 boot.log
+            let bootLogPath = linuxDir.appendingPathComponent("boot.log").path
+            if let text = try? String(contentsOfFile: bootLogPath, encoding: .utf8) {
+                capishLog("timeout boot.log lines=\(text.split(separator: "\n").count)")
+                for line in text.split(separator: "\n").suffix(30) {
+                    capishLog("timeout.log| " + String(line))
+                }
+            } else {
+                capishLog("timeout: boot.log 不存在")
+            }
             state = "error"
             call.reject("BOOT_TIMEOUT: 客户机没有在 \(bootTimeoutMs)ms 内就绪（state=\(capish_start_state())）",
                         "BOOT_TIMEOUT")

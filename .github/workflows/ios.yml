@@ -283,6 +283,7 @@ jobs:
             echo "::error::autotest marker not found in simulator console"
             # 带引擎时 App 可能**启动即崩**（连 stderr 都没有）：把崩溃报告与系统日志抛出来
             echo "----- crash reports -----"
+            sleep 10   # 崩溃报告可能晚几秒才落盘
             ls -lt ~/Library/Logs/DiagnosticReports 2>/dev/null | head -n 5 || true
             newest=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -n 1 || true)
             if [ -n "$newest" ]; then

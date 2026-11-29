@@ -112,7 +112,10 @@ int capish_boot_sync(const char *rootfs_root) {
         capish_fail("empty rootfs path");
         return -1;
     }
+    capish_log("enter boot_sync (state=%d, root=%s)",
+               atomic_load(&g_capish_boot_state), rootfs_root);
     if (atomic_load(&g_capish_boot_state) == 2) {
+        capish_log("already ready, skip");
         return 0;
     }
     atomic_store(&g_capish_boot_state, 1);
