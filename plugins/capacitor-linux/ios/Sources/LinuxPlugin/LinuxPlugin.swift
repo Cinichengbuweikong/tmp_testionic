@@ -495,7 +495,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let id = execCounter
         let collector = ExecCollector(id: id)
         ShellSink.shared.begin(collector)
-        defer { ShellSink.shared.end() }
 
         // 标记 + 命令 + 退出码标记，一次性写进 shell 的 stdin。
         // stdout 与 stderr 是两条独立管道，所以 stderr 不需要标记。
@@ -510,27 +509,34 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("WRITE_FAILED: 无法写入客户机 shell", "WRITE_FAILED")
             return
         }
-        let ok = collector.wait(ms: timeoutMs)
-        let durationMs = Int(Date().timeIntervalSince(started) * 1000)
-        if !ok {
-            call.resolve([
-                "code": -3,
-                "stdout": collector.stdout,
-                "stderr": collector.stderr,
-                "durationMs": durationMs,
-                "timedOut": true,
-                "interrupted": false
-            ])
-            return
+        // ⚠️ 不能在主线程上等：Capacitor 的插件方法跑在主线程，阻塞 2 分钟会被
+        // iOS watchdog 杀掉（表现是 JS 永远拿不到结果）。放到后台队列等，完成后回主线程 resolve。
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = collector.wait(ms: timeoutMs)
+            ShellSink.shared.end()
+            let durationMs = Int(Date().timeIntervalSince(started) * 1000)
+            DispatchQueue.main.async {
+                if !ok {
+                    call.resolve([
+                        "code": -3,
+                        "stdout": collector.stdout,
+                        "stderr": collector.stderr,
+                        "durationMs": durationMs,
+                        "timedOut": true,
+                        "interrupted": false
+                    ])
+                    return
+                }
+                call.resolve([
+                    "code": collector.code,
+                    "stdout": collector.stdout,
+                    "stderr": collector.stderr,
+                    "durationMs": durationMs,
+                    "timedOut": false,
+                    "interrupted": false
+                ])
+            }
         }
-        call.resolve([
-            "code": collector.code,
-            "stdout": collector.stdout,
-            "stderr": collector.stderr,
-            "durationMs": durationMs,
-            "timedOut": false,
-            "interrupted": false
-        ])
     }
 
 }

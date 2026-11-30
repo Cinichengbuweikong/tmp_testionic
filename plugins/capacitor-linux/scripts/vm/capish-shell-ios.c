@@ -12,6 +12,7 @@
  *
  * 之后：capish_shell_write() 写 stdin，capish_shell_kill() 发信号。
  *
+ * 注意：宿主侧等输出不能阻塞主线程（Capacitor 插件方法在主线程，阻塞会被 iOS watchdog 杀掉）。
  * 注意：引擎需用 -D_FORTIFY_SOURCE=0 构建（Apple fortify 会让 sys_uname 等触发 SIGTRAP）。
  *
  * fd 归属（关键，弄错就读不到 EOF / 写不进去）：
