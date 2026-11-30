@@ -1,3 +1,47 @@
+## 进展（2026-11-30 21:30）：换引擎成功 + 崩溃已消除，卡在 JS 侧收尾
+
+### 今天解决的三件大事
+
+1. **引擎换成 `OpenMinis/ish-arm64` 并成功构建**
+   - 克隆源已切到 OpenMinis（仓库根即 guest 树）；
+   - `-fuse-ld=lld`：装 Homebrew 的 **`lld` 独立 formula** 并做 shim（`ld.lld`），vdso/arm64 目标才能用
+     `clang -target aarch64-linux-gnu` 编客户机 ELF；
+   - ninja 只构建静态库目标（跳过 `tools/`、`benchmark/` 的可执行文件）；
+   - 产物：`sim/device` 各 **93 members**，archs=arm64、class=1、kernel=3。
+
+2. **崩溃定位并修复**：拿到真正的调用栈
+   ```
+   __chk_fail_overflow -> __memccpy_chk -> sys_uname -> handle_interrupt -> task_run_current
+   ```
+   即**客户机已经在执行用户态代码**（`uname`），只是 Apple 的 `_FORTIFY_SOURCE` 让 iSH 的
+   `do_uname()` 触发 fortify 的溢出检查 → SIGTRAP。**关掉 fortify**
+   （`-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0`，引擎与 app 侧都要）后崩溃消失。
+
+3. **崩溃可见性大升级**
+   - 接管 `die_handler`（iSH 的 `die()` 会先调它再 abort）：`!!! iSH die(): ...` 写进 boot.log；
+   - 自实现 `capish_create_device_nodes()`（这份 fork 没有上游那个函数）；
+   - 崩溃栈单独注解 `CRASHSTACK`（去掉地址/长路径）；
+   - `os_log` 抓取（iSH 的 assert 走 os_log，stderr 看不到）。
+
+### 现在的状态
+
+- boot 全绿：`mount_root 0 / become_first_process 0 / device nodes / mounts / do_execve(/bin/sh -l) 0 /
+  create_piped_stdio 0 / boot DONE state=2`，`STATE startRc=0 state=2 shellPid=2 bootLogLines=16`；
+- 常驻 shell 启动成功（`capish-shell: shell started, guest pid=2`）；
+- **无崩溃**（`CRASHSTACK|(无)`）；
+- ❌ 但 autotest 仍拿不到结果：JS 侧 `PLUGIN_STEP` 打点尚未在注解里出现（STEPS 注解没打出来，
+  需要确认它被插在了失败分支的正确位置）。
+
+### 下一步（很小的一步就能看到答案）
+
+1. 修 CI：确认 `STEPS|` 注解在**失败分支**里真的执行（当前 12 条注解里没有它），
+   顺便确认 `BOOTLOG/BOOT_LOG` 的 `tail -c 900` 是否取到尾部而不是首行；
+2. 看 `PLUGIN_STEP` 序列，定位 JS 卡在 `start` / `addListener` / `exec` / `write` 哪一步；
+3. 若卡在 `exec`：`ExecCollector` 的标记协议要确认客户机确实把
+   `printf '\037B<id>\037'` 的输出送到了 stdout 管道（可用 `write()` 先发一个简单命令验证）；
+4. `device nodes created: 0/15` 仍然是 realfs 的固有限制 —— 一旦上面通了，再评估是否需要
+   真正切 fakefs（OpenMinis 的做法），但**当前客户机已能执行用户态程序**，可以先跑通功能。
+
 ## 定论（2026-11-29 22:50）：realfs 不可行 —— 必须 fakefs，且换用 OpenMinis/ish-arm64
 
 ### 决定性证据（CI run 6801645）
