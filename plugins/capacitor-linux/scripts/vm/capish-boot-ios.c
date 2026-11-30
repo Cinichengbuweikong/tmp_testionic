@@ -21,6 +21,8 @@
  *
  * 本文件不编进 SPM target（需要 iSH 内部头文件），由
  * scripts/fetch-ish-ios-runtime.sh 编成 .o 塞进 libcapish.a。
+ *
+ * building with OpenMinis engine (OpenMinis/ish-arm64) — 与 iSH 上游 main.c 的顺序保持一致。
  */
 
 #include <execinfo.h>
