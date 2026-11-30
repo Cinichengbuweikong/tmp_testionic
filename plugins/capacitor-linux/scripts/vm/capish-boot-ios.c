@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include "kernel/init.h"
+#include "kernel/log.h"
 #include "kernel/fs.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
@@ -148,6 +149,15 @@ static void capish_create_device_nodes(void) {
     capish_log("device nodes created: %d/%zu", made, sizeof(devs) / sizeof(devs[0]));
 }
 
+/**
+ * iSH 的 `die()`（kernel/log.c）会先调 `die_handler(msg)` 再 `abort()`。
+ * 默认 handler 走 printk -> os_log，我们在 stderr/文件里看不到。
+ * 接管它，把消息写进 boot.log（然后仍然 abort，保持原有语义）。
+ */
+static void capish_die_handler(const char *msg) {
+    capish_log("!!! iSH die(): %s", msg == NULL ? "(null)" : msg);
+}
+
 static void capish_crash_handler(int sig) {
     char buf[512];
     void *frames[40];
@@ -249,6 +259,14 @@ int capish_boot_sync(const char *rootfs_root) {
     //    没有 /dev/null、/dev/zero、/dev/ptmx…，busybox 的 sh 一启动就死（零输出），
     //    这正是我们之前看到的"静默消失"。
     capish_create_device_nodes();
+
+    // 接管 iSH 的 die()：默认 handler 的消息走 os_log，我们完全看不到。
+    die_handler = capish_die_handler;
+    // 控制台设备（上游 AppDelegate 也这么做）
+    set_console_device(TTY_CONSOLE_MAJOR, 1);
+    // 根目录权限修正（上游注释：Permissions on / have been broken for a while）
+    generic_setattrat(AT_PWD, "/", (struct attr) {.type = attr_mode, .mode = 0755}, false);
+    capish_log("die_handler/console/permissions ready");
 
     // 3) cwd：上游会 fs_chdir 到 workdir；这里 chdir 到客户机根
     {

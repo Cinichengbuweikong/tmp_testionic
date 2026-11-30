@@ -316,7 +316,14 @@ jobs:
           if ! grep -q "PLUGIN_AUTOTEST_RESULT" sim-console.log; then
             echo "::error::autotest marker not found in simulator console"
             # 带引擎时 App 可能**启动即崩**（连 stderr 都没有）：把崩溃报告与系统日志抛出来
-            echo "----- crash reports -----"
+            echo "----- os_log（iSH 的 assert/die 走这里，stderr 看不到）-----"
+          set +e
+          oslog=$(xcrun simctl spawn booted log show --last 5m --style compact \
+                    --predicate 'process == "App"' 2>/dev/null \
+                  | grep -aiE 'assert|Assertion|die|iSH|vdso|tlb|invalid|not found' \
+                  | grep -av 'capish' | tail -n 12 | tr '\n' '|' | cut -c1-900)
+          [ -n "$oslog" ] && echo "::error::OSLOG|${oslog}" || echo "::error::OSLOG|(空)"
+          echo "----- crash reports -----"
             sleep 10   # 崩溃报告可能晚几秒才落盘
             ls -lt ~/Library/Logs/DiagnosticReports 2>/dev/null | head -n 5 || true
             newest=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -n 1 || true)
