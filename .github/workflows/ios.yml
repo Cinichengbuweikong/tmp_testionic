@@ -315,6 +315,8 @@ jobs:
           echo "::error::BOOTLOG|$(join_lines 'boot.log|' 8)"
           if ! grep -q "PLUGIN_AUTOTEST_RESULT" sim-console.log; then
             echo "::error::autotest marker not found in simulator console"
+          steps=$(grep -ao 'PLUGIN_STEP [a-z-]*' sim-console.log | tail -n 20 | tr '\n' '|' | cut -c1-400)
+          [ -n "$steps" ] && echo "::error::STEPS|${steps}" || echo "::error::STEPS|(没有 PLUGIN_STEP)"
             # 带引擎时 App 可能**启动即崩**（连 stderr 都没有）：把崩溃报告与系统日志抛出来
             # 崩溃栈单独抛：boot.log 里 CRASH 之后的行，去掉地址
           DATA_DIR2=$(xcrun simctl get_app_container booted com.myapp.testionic data 2>/dev/null)
@@ -325,16 +327,6 @@ jobs:
             [ -n "$stack" ] && echo "::error::CRASHSTACK|${stack}" || echo "::error::CRASHSTACK|(无)"
           fi
 
-          echo "----- os_log（iSH 的 assert/die 走这里，stderr 看不到）-----"
-          set +e
-          oslog=$(xcrun simctl spawn booted log show --last 5m --style compact \
-                    --predicate 'process == "App"' 2>/dev/null \
-                  | grep -aiE 'Assertion failed|assertion|iSH:|die\(|vdso|tlb|unimplemented' \
-                  | grep -aviE 'capish|WebKit|ResourceLoading|WebContent' \
-                  | tail -n 10 | tr '\n' '|' | cut -c1-900)
-          [ -n "$oslog" ] && echo "::error::OSLOG|${oslog}" || echo "::error::OSLOG|(空)"
-          steps=$(grep -ao 'PLUGIN_STEP [a-z-]*' sim-console.log | tail -n 20 | tr '\n' '|' | cut -c1-400)
-          [ -n "$steps" ] && echo "::error::STEPS|${steps}" || echo "::error::STEPS|(没有 PLUGIN_STEP)"
           echo "----- crash reports -----"
             sleep 10   # 崩溃报告可能晚几秒才落盘
             ls -lt ~/Library/Logs/DiagnosticReports 2>/dev/null | head -n 5 || true

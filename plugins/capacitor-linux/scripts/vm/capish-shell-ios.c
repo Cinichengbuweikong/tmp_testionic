@@ -12,6 +12,7 @@
  *
  * 之后：capish_shell_write() 写 stdin，capish_shell_kill() 发信号。
  *
+ * 诊断：CI 里要把快的注解放最前面（慢命令会把 step 拖超时、导致后面注解全丢）。
  * 诊断：宿主侧用 PLUGIN_STEP 打点（见 PluginTestView 的 runLinuxOnlyProbe）。
  * 注意：宿主侧等输出不能阻塞主线程（Capacitor 插件方法在主线程，阻塞会被 iOS watchdog 杀掉）。
  * 注意：引擎需用 -D_FORTIFY_SOURCE=0 构建（Apple fortify 会让 sys_uname 等触发 SIGTRAP）。
