@@ -35,7 +35,7 @@
 #include <unistd.h>
 
 #include "kernel/init.h"
-#include "kernel/log.h"
+#include "debug.h"
 #include "kernel/fs.h"
 #include "kernel/task.h"
 #include "kernel/calls.h"
