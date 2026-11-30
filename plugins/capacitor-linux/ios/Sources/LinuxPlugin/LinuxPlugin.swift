@@ -283,6 +283,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
         // 超时保护：到点就 reject（boot 线程如果还在跑，它会自己完成/失败，
         // 但 JS 侧不会无限期挂住）。
+        // ⚠️ 不能在主线程上等：闭包里是 `DispatchQueue.main.async { call.resolve }`，
+        // 主线程一旦被 wait 堵住，那个 resolve 就永远排不上队 -> JS 永远拿不到结果。
+        DispatchQueue.global(qos: .userInitiated).async {
         if done.wait(timeout: .now() + .milliseconds(bootTimeoutMs)) == .timedOut {
             capishLog("BOOT_TIMEOUT after \(bootTimeoutMs)ms, state=\(capish_start_state())")
             // 卡住时也要看到 C 侧进度：回放 boot.log
@@ -295,9 +298,12 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             } else {
                 capishLog("timeout: boot.log 不存在")
             }
-            state = "error"
-            call.reject("BOOT_TIMEOUT: 客户机没有在 \(bootTimeoutMs)ms 内就绪（state=\(capish_start_state())）",
-                        "BOOT_TIMEOUT")
+            DispatchQueue.main.async {
+                self.state = "error"
+                call.reject("BOOT_TIMEOUT: 客户机没有在 \(bootTimeoutMs)ms 内就绪（state=\(capish_start_state())）",
+                            "BOOT_TIMEOUT")
+            }
+        }
         }
     }
 

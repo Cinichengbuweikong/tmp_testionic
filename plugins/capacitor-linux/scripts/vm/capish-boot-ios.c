@@ -22,6 +22,7 @@
  * 本文件不编进 SPM target（需要 iSH 内部头文件），由
  * scripts/fetch-ish-ios-runtime.sh 编成 .o 塞进 libcapish.a。
  *
+ * 宿主侧约束：start()/exec() 都不能阻塞主线程（闭包里的 main.async 会永远排不上队 / 被 watchdog 杀）。
  * building with OpenMinis engine (OpenMinis/ish-arm64) — 与 iSH 上游 main.c 的顺序保持一致。
  */
 
