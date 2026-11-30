@@ -12,6 +12,7 @@
  *
  * 之后：capish_shell_write() 写 stdin，capish_shell_kill() 发信号。
  *
+ * 宿主侧 exec 是事件驱动的（结束标记/超时都走回调），不要用线程 wait —— 解释器线程会饿住全局队列。
  * 诊断：CI 里要把快的注解放最前面（慢命令会把 step 拖超时、导致后面注解全丢）。
  * 诊断：宿主侧用 PLUGIN_STEP 打点（见 PluginTestView 的 runLinuxOnlyProbe）。
  * 注意：宿主侧等输出不能阻塞主线程（Capacitor 插件方法在主线程，阻塞会被 iOS watchdog 杀掉）。

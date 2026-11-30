@@ -515,33 +515,40 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("WRITE_FAILED: 无法写入客户机 shell", "WRITE_FAILED")
             return
         }
-        // ⚠️ 不能在主线程上等：Capacitor 的插件方法跑在主线程，阻塞 2 分钟会被
-        // iOS watchdog 杀掉（表现是 JS 永远拿不到结果）。放到后台队列等，完成后回主线程 resolve。
-        DispatchQueue.global(qos: .userInitiated).async {
-            let ok = collector.wait(ms: timeoutMs)
+        // 事件驱动：**不阻塞任何线程**。
+        // 之前用 DispatchQueue.global + wait，在 iSH 的纯 CPU 解释器把全局队列线程饿住时，
+        // 120s 的超时回调都跑不到（JS 卡在 exec 上）。这里改成：
+        //  - 客户机输出里出现结束标记 -> collector.onFinish(true)
+        //  - 超过 timeoutMs            -> collector.timeout()  -> onFinish(false)
+        // 两者都在主线程 resolve，只可能触发一次。
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(timeoutMs))
+        timer.setEventHandler { collector.timeout() }
+        timer.resume()
+
+        collector.onFinish = { ok in
+            timer.cancel()
             ShellSink.shared.end()
             let durationMs = Int(Date().timeIntervalSince(started) * 1000)
-            DispatchQueue.main.async {
-                if !ok {
-                    call.resolve([
-                        "code": -3,
-                        "stdout": collector.stdout,
-                        "stderr": collector.stderr,
-                        "durationMs": durationMs,
-                        "timedOut": true,
-                        "interrupted": false
-                    ])
-                    return
-                }
+            if !ok {
                 call.resolve([
-                    "code": collector.code,
+                    "code": -3,
                     "stdout": collector.stdout,
                     "stderr": collector.stderr,
                     "durationMs": durationMs,
-                    "timedOut": false,
+                    "timedOut": true,
                     "interrupted": false
                 ])
+                return
             }
+            call.resolve([
+                "code": collector.code,
+                "stdout": collector.stdout,
+                "stderr": collector.stderr,
+                "durationMs": durationMs,
+                "timedOut": false,
+                "interrupted": false
+            ])
         }
     }
 
@@ -627,6 +634,8 @@ final class ExecCollector {
     private(set) var code = -1
     private(set) var started = false
     private(set) var finished = false
+    /// 完成（找到结束标记或超时）时回调一次，参数 true=正常结束
+    var onFinish: ((Bool) -> Void)?
 
     init(id: Int) {
         beginMark = "\u{1f}B\(id)\u{1f}"
@@ -634,7 +643,8 @@ final class ExecCollector {
     }
 
     func feed(_ chunk: String, isStderr: Bool) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         if finished { return }
         buffer += chunk
         // 找结束标记
@@ -647,6 +657,9 @@ final class ExecCollector {
                 append(before, isStderr: isStderr)
                 finished = true
                 done.signal()
+                let cb = onFinish
+                lock.unlock()
+                cb?(true)
                 return
             }
         }
@@ -666,6 +679,16 @@ final class ExecCollector {
     private func append(_ text: String, isStderr: Bool) {
         if text.isEmpty { return }
         if isStderr { stderr += text } else { stdout += text }
+    }
+
+    /// 超时：标记结束并回调（只生效一次）。
+    func timeout() {
+        lock.lock()
+        if finished { lock.unlock(); return }
+        finished = true
+        let cb = onFinish
+        lock.unlock()
+        cb?(false)
     }
 
     /// 等结束（或超时）。返回 true 表示正常结束。
