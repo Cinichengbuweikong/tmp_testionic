@@ -12,6 +12,8 @@
  *
  * 之后：capish_shell_write() 写 stdin，capish_shell_kill() 发信号。
  *
+ * 注意：引擎需用 -D_FORTIFY_SOURCE=0 构建（Apple fortify 会让 sys_uname 等触发 SIGTRAP）。
+ *
  * fd 归属（关键，弄错就读不到 EOF / 写不进去）：
  *   guest 持有 in[0]（读）、out[1]（写）、err[1]（写）
  *   宿主持有 in[1]（写）、out[0]（读）、err[0]（读）

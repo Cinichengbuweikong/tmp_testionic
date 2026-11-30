@@ -281,7 +281,7 @@ jobs:
                 tail -n 40 "$p"
                 # 关键行压成一条 annotation（用 tr 而不是内层 heredoc：heredoc 会破坏 YAML 缩进）
                 tag=$(echo "$f" | tr 'a-z.' 'A-Z_')
-                echo "::error::${tag}|$(tail -n 40 "$p" | tr '\n' '|' | cut -c1-900)"
+                echo "::error::${tag}|$(tail -n 40 "$p" | tr '\n' '|' | tail -c 900)"
               else
                 echo "(缺 $f)"
               fi
