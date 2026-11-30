@@ -197,7 +197,10 @@ build_slice() {
     echo "endian = 'little'"
     echo ''
     echo '[built-in options]'
-    echo "c_args = ['-target', '$triple', '-isysroot', '$sdkpath', '-O2']"
+    # -U_FORTIFY_SOURCE：iSH 的 do_uname() 等代码在 Apple 的 fortify 下会触发
+    # __memccpy_chk -> __chk_fail_overflow（实测 SIGTRAP，栈在 sys_uname 里），
+    # 这是 vendored 代码 + -O3 + _FORTIFY_SOURCE 的经典问题，关掉即可。
+    echo "c_args = ['-target', '$triple', '-isysroot', '$sdkpath', '-O2', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0']"
     echo "c_link_args = ['-target', '$triple', '-isysroot', '$sdkpath']"
     echo ''
     echo '[properties]'
@@ -246,7 +249,7 @@ build_slice() {
   log "编译 ISHShellExecutor.m [$sdk/$arch]"
   xcrun --sdk "$sdk" clang \
     -target "$triple" -isysroot "$sdkpath" \
-    -fobjc-arc -fblocks -O2 -DGUEST_ARM64=1 \
+    -fobjc-arc -fblocks -O2 -DGUEST_ARM64=1 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
     -I"$ISH_SRC" -I"$ISH_SRC/app" -I"$ISH_SRC/deps/libarchive/libarchive" \
     -c "$ISH_SRC/app/ISHShellExecutor.m" -o "$exec_obj" >>"$LOG" 2>&1 \
     || { tail -n 30 "$LOG" >&2; die "ISHShellExecutor.m 编译失败 [$sdk/$arch]"; }
@@ -260,7 +263,7 @@ build_slice() {
   log "编译 capish-boot-ios.c [$sdk/$arch]"
   xcrun --sdk "$sdk" clang \
     -target "$triple" -isysroot "$sdkpath" \
-    -std=gnu11 -O2 -DGUEST_ARM64=1 \
+    -std=gnu11 -O2 -DGUEST_ARM64=1 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
     -I"$ISH_SRC" -I"$ISH_SRC/app" -I"$ISH_SRC/deps/libarchive/libarchive" \
     -c "$HERE/vm/capish-boot-ios.c" -o "$boot_obj" >>"$LOG" 2>&1 \
     || { grep -m 6 -E 'error:' "$LOG" | while IFS= read -r line; do echo "::error::[ish] $line" >&2; done; die "capish-boot-ios.c 编译失败 [$sdk/$arch]"; }
@@ -279,7 +282,7 @@ build_slice() {
   log "编译 capish-shell-ios.c [$sdk/$arch]"
   xcrun --sdk "$sdk" clang \
     -target "$triple" -isysroot "$sdkpath" \
-    -std=gnu11 -O2 -DGUEST_ARM64=1 \
+    -std=gnu11 -O2 -DGUEST_ARM64=1 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
     -I"$ISH_SRC" -I"$ISH_SRC/app" \
     -c "$HERE/vm/capish-shell-ios.c" -o "$shell_obj" >>"$LOG" 2>&1 \
     || { grep -m 6 -E 'error:' "$LOG" | while IFS= read -r line; do echo "::error::[ish] $line" >&2; done; die "capish-shell-ios.c 编译失败 [$sdk/$arch]"; }
