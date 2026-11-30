@@ -83,6 +83,37 @@ log "xcodebuild: $(xcodebuild -version 2>/dev/null | head -n 1)"
 
 # meson + ninja。macOS runner 的 Homebrew python 是 PEP 668（externally-managed），
 # `pip install --user` 会被拒绝，所以统一装进一个 venv 再把它的 bin 放到 PATH 前面。
+
+# iSH 的 vdso/arm64 目标要用 `clang -target aarch64-linux-gnu -fuse-ld=lld` 编一个
+# **客户机 ELF**（不是 iOS 的 mach-o），所以必须有 lld。Xcode 自带 clang 找的是 PATH 里的
+# `ld.lld`；用 Homebrew 的 llvm 提供一个 shim，不动 PATH 里的 clang 本身。
+ensure_lld() {
+  if command -v ld.lld >/dev/null 2>&1; then
+    log "lld: $(command -v ld.lld)"
+    return 0
+  fi
+  command -v brew >/dev/null 2>&1 || die "没有 brew，装不了 lld（vdso 目标需要它）"
+  local prefix
+  prefix="$(brew --prefix llvm 2>/dev/null || true)"
+  if [[ -z "$prefix" || ! -x "$prefix/bin/ld.lld" ]]; then
+    log "安装 llvm（提供 ld.lld；Homebrew 一次约 1-2 分钟）"
+    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
+      brew install llvm >>"$LOG" 2>&1 || die "brew install llvm 失败（${LOG}）"
+    prefix="$(brew --prefix llvm 2>/dev/null || true)"
+  fi
+  [[ -n "$prefix" && -x "$prefix/bin/ld.lld" ]] || die "装完 llvm 还是找不到 ld.lld"
+  mkdir -p "$BUILD/lld-shim"
+  ln -sf "$prefix/bin/ld.lld" "$BUILD/lld-shim/ld.lld"
+  # 同时把 ld64.lld 也链上，clang 在某些 triple 下会找它
+  # （用 if 而不是 &&，否则在 set -e 下条件不成立会把脚本顶掉）
+  if [[ -x "$prefix/bin/ld64.lld" ]]; then
+    ln -sf "$prefix/bin/ld64.lld" "$BUILD/lld-shim/ld64.lld"
+  fi
+  export PATH="$BUILD/lld-shim:$PATH"
+  log "lld shim: $BUILD/lld-shim/ld.lld -> $prefix/bin/ld.lld"
+}
+ensure_lld
+
 ensure_build_tools() {
   local venv="$BUILD/venv"
   local missing=0 t
@@ -174,16 +205,6 @@ build_slice() {
       --buildtype=release
   ) >>"$LOG" 2>&1 || { dump_log_annotations "meson-setup"; die "meson setup 失败 [$sdk/$arch]（${LOG}）"; }
 
-  # OpenMinis 的部分子目标带 `-fuse-ld=lld`（作者本机装了 lld），Xcode 自带的 clang
-  # 不认这个 linker 名字 -> ninja 直接失败。这里从生成的 build.ninja 里删掉，用默认 ld64。
-  if [[ -f "$build_dir/build.ninja" ]]; then
-    lld_hits=$(grep -c 'fuse-ld=lld' "$build_dir/build.ninja" 2>/dev/null || true)
-    if [[ "${lld_hits:-0}" != "0" ]]; then
-      sed -i '' 's/-fuse-ld=lld//g' "$build_dir/build.ninja" 2>/dev/null \
-        || sed -i 's/-fuse-ld=lld//g' "$build_dir/build.ninja"
-      log "已从 build.ninja 移除 -fuse-ld=lld（${lld_hits} 处）"
-    fi
-  fi
 
   log "ninja [$sdk/$arch]"
   # 只构建我们需要的静态库，不构建 OpenMinis 仓库里的可执行文件目标
