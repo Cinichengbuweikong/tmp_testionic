@@ -333,6 +333,8 @@ jobs:
                   | grep -aviE 'capish|WebKit|ResourceLoading|WebContent' \
                   | tail -n 10 | tr '\n' '|' | cut -c1-900)
           [ -n "$oslog" ] && echo "::error::OSLOG|${oslog}" || echo "::error::OSLOG|(空)"
+          steps=$(grep -ao 'PLUGIN_STEP [a-z-]*' sim-console.log | tail -n 20 | tr '\n' '|' | cut -c1-400)
+          [ -n "$steps" ] && echo "::error::STEPS|${steps}" || echo "::error::STEPS|(没有 PLUGIN_STEP)"
           echo "----- crash reports -----"
             sleep 10   # 崩溃报告可能晚几秒才落盘
             ls -lt ~/Library/Logs/DiagnosticReports 2>/dev/null | head -n 5 || true

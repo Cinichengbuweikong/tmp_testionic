@@ -450,20 +450,27 @@ async function runLinuxOnlyProbe() {
   if (!out.caps.supported) {
     return { skipped: true, reason: (out.caps.reasons || []).join('; ') };
   }
+  const step = (n) => console.log('PLUGIN_STEP ' + n);
+  step('begin');
   const t0 = Date.now();
   out.start = await Linux.start({ bootTimeoutMs: 180000 });
+  step('start-done');
   out.bootMs = Date.now() - t0;
 
   const chunks = [];
+  step('listener-begin');
   const handle = await Linux.addListener('consoleOutput', (ev) => {
     if (chunks.length < 400) chunks.push(ev.data);
   });
+  step('listener-done');
   try {
     out.exec = await Linux.exec({
       command: 'uname -m; cat /etc/alpine-release 2>/dev/null; echo IOS-$((3+4))',
       timeoutMs: 120000,
     });
+    step('exec-done');
     out.write = await Linux.write({ data: 'echo WRITE-$((5+5))\n' });
+    step('write-done');
     await new Promise((r) => setTimeout(r, 1500));
     out.sendKey = await Linux.sendKey({ key: 'ctrl+l' });
     out.share = await Linux.getShareDir();
@@ -473,6 +480,7 @@ async function runLinuxOnlyProbe() {
   } finally {
     try { await handle.remove(); } catch (e) { /* ignore */ }
   }
+  step('all-done');
   out.console = chunks.join('').slice(-3000);
   return out;
 }
