@@ -86,31 +86,41 @@ log "xcodebuild: $(xcodebuild -version 2>/dev/null | head -n 1)"
 
 # iSH 的 vdso/arm64 目标要用 `clang -target aarch64-linux-gnu -fuse-ld=lld` 编一个
 # **客户机 ELF**（不是 iOS 的 mach-o），所以必须有 lld。Xcode 自带 clang 找的是 PATH 里的
-# `ld.lld`；用 Homebrew 的 llvm 提供一个 shim，不动 PATH 里的 clang 本身。
-ensure_lld() {
-  if command -v ld.lld >/dev/null 2>&1; then
-    log "lld: $(command -v ld.lld)"
-    return 0
-  fi
-  command -v brew >/dev/null 2>&1 || die "没有 brew，装不了 lld（vdso 目标需要它）"
+# `ld.lld`；用 Homebrew 的 lld 提供一个 shim，不动 PATH 里的 clang 本身。
+find_ldlld() {
   local prefix
-  prefix="$(brew --prefix llvm 2>/dev/null || true)"
-  if [[ -z "$prefix" || ! -x "$prefix/bin/ld.lld" ]]; then
-    log "安装 llvm（提供 ld.lld；Homebrew 一次约 1-2 分钟）"
+  for prefix in "$(brew --prefix lld 2>/dev/null || true)" \
+                "$(brew --prefix llvm 2>/dev/null || true)" \
+                "/opt/homebrew/opt/lld" "/usr/local/opt/lld" \
+                "/opt/homebrew/opt/llvm" "/usr/local/opt/llvm"; do
+    if [[ -n "$prefix" && -x "$prefix/bin/ld.lld" ]]; then
+      printf '%s' "$prefix/bin/ld.lld"
+      return 0
+    fi
+  done
+  command -v ld.lld 2>/dev/null || true
+}
+
+ensure_lld() {
+  local lld
+  lld="$(find_ldlld)"
+  if [[ -z "$lld" ]]; then
+    command -v brew >/dev/null 2>&1 || die "没有 brew，装不了 lld（vdso 目标需要它）"
+    log "安装 lld（Homebrew formula: lld）"
     HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
-      brew install llvm >>"$LOG" 2>&1 || die "brew install llvm 失败（${LOG}）"
-    prefix="$(brew --prefix llvm 2>/dev/null || true)"
+      brew install lld >>"$LOG" 2>&1 || log "brew install lld 失败，继续找其它来源"
+    lld="$(find_ldlld)"
   fi
-  [[ -n "$prefix" && -x "$prefix/bin/ld.lld" ]] || die "装完 llvm 还是找不到 ld.lld"
+  [[ -n "$lld" ]] || die "找不到 ld.lld（vdso/arm64 目标必须要它）"
   mkdir -p "$BUILD/lld-shim"
-  ln -sf "$prefix/bin/ld.lld" "$BUILD/lld-shim/ld.lld"
-  # 同时把 ld64.lld 也链上，clang 在某些 triple 下会找它
-  # （用 if 而不是 &&，否则在 set -e 下条件不成立会把脚本顶掉）
-  if [[ -x "$prefix/bin/ld64.lld" ]]; then
-    ln -sf "$prefix/bin/ld64.lld" "$BUILD/lld-shim/ld64.lld"
+  ln -sf "$lld" "$BUILD/lld-shim/ld.lld"
+  local lld64
+  lld64="$(dirname "$lld")/ld64.lld"
+  if [[ -x "$lld64" ]]; then
+    ln -sf "$lld64" "$BUILD/lld-shim/ld64.lld"
   fi
   export PATH="$BUILD/lld-shim:$PATH"
-  log "lld shim: $BUILD/lld-shim/ld.lld -> $prefix/bin/ld.lld"
+  log "lld shim: $BUILD/lld-shim/ld.lld -> $lld"
 }
 ensure_lld
 
