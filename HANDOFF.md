@@ -28,7 +28,18 @@ npm ci
 
 GitHub token（拉私有库/看 CI 用）见 `.secrets/README.md` —— **token 只放本地 `.secrets/`，永不入库**。
 
-### 复刻 CI 的五步（本地命令）
+### 一键脚本（推荐）
+
+```bash
+bash plugins/capacitor-linux/scripts/dev-ios-local.sh
+# 复用已编好的引擎、跳过 3–5 分钟的引擎构建：
+bash plugins/capacitor-linux/scripts/dev-ios-local.sh --skip-engine
+```
+
+它会做：环境检查（含 Intel Mac 拦截）→ 引擎 → web → `cap sync ios` → `xcodebuild` →
+装进模拟器 → 启动并实时跟踪 `swift.log`。
+
+### 复刻 CI 的五步（本地命令，脚本内部就是这些）
 
 ```bash
 # 1) 构建 iSH-ARM64 引擎 -> ios/CapISH.xcframework（首次约 3–5 分钟）
