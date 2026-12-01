@@ -1,3 +1,53 @@
+## 🔄 在新机器上恢复上下文（2026-12-01 晚）
+
+DSH 把会话**只存在本地**（不上云）。当前会话文件：
+
+```
+~/.dsh/sessions/--D-projs-testionic--/session-153a57b7-2de5-4c14-9e36-8af4749fcad4/session.v4.jsonl.zstd
+```
+
+（Windows 上 `~` = `C:\Users\cinic`；总共 54 个文件 / 43.8 MB）
+
+### 路线 A：拷贝会话文件（可能直接可用，但不保证）
+
+```powershell
+# Windows：打包
+Compress-Archive -Path "$env:USERPROFILE\.dsh\sessions","$env:USERPROFILE\.dsh\storages" -DestinationPath "$env:USERPROFILE\Desktop\dsh-sessions.zip"
+```
+
+```bash
+# macOS：解到同一相对位置
+mkdir -p ~/.dsh
+unzip ~/Downloads/dsh-sessions.zip -d ~/.dsh/
+```
+
+⚠️ **注意一个坑**：会话是按**工作区绝对路径**分桶的（这里桶名是 `--D-projs-testionic--`）。
+Mac 上仓库路径会变成 `/Users/xxx/tmp_testionic`，桶名不同，UI 里**可能不会自动列出**这条旧会话。
+如果 DSH 有"按会话 id 打开/恢复"的入口，用 id `153a57b7-2de5-4c14-9e36-8af4749fcad4` 试；
+没有的话，走路线 B。
+
+登录凭证在 `~/.dsh/.credentials.yaml`（敏感，按需拷；新机器直接重新登录也行）。
+
+### 路线 B：把上下文写成文档（**推荐，100% 可靠**）
+
+本项目这一路的关键信息、决策、坑、下一步，都已写进 **本文件**（`HANDOFF.md`）。
+新机器上 AI 读完就能无缝接手，不需要会话历史。
+
+具体做法：把仓库 clone 到新机器，打开 DSH 后**第一句话直接粘贴**：
+
+```
+我们在继续做 plugins/capacitor-linux 这个 Capacitor 插件（Android 用 QEMU 跑 Alpine 已可用；
+iOS 用 OpenMinis/ish-arm64 引擎，boot 和常驻 shell 都已打通，卡在 exec() 结果回传）。
+请先完整读一遍 HANDOFF.md（尤其是最前面「在 Mac mini 上继续」和「进展(2026-11-30)」两节），
+然后运行 bash plugins/capacitor-linux/scripts/dev-ios-local.sh 复现一次，
+把 swift.log / boot.log 的关键行贴出来，再决定下一步修哪里。
+```
+
+### 建议：两条都做
+
+- 路线 A 的成本只有一个 zip（~44MB），顺手备份；
+- 路线 B 是真正保证连续性的手段 —— 本文件本身就是为此而写的。
+
 ## 🌅 在 Mac mini 上继续（2026-12-01 晚，本地构建替代 GitHub CI）
 
 ### 为什么换到本地
