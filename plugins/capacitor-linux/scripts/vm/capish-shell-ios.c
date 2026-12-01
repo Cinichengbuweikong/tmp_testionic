@@ -1,30 +1,27 @@
 /*
- * capish-shell-ios.c —— 在 iSH-ARM64 客户机里跑一个**常驻交互式 shell**（pipes + 读线程）。
+ * capish-shell-ios.c —— 在 iSH-ARM64 客户机里跑一个**常驻交互式 shell**（PTY 版）。
  *
- * 为什么不用 ISHShellExecutor：它只能"执行一条命令、等结束"，没有 stdin。
- * 我们需要 write()/sendKey()/长驻会话，所以照它的做法自己搭一套：
+ * 为什么从「host pipe + 读线程」改成「guest PTY + 自定义 tty driver」：
  *
- *   become_new_init_child()            // 从 init(pid 1) 派生任务
- *   pipe() ×3                          // stdin / stdout / stderr
- *   do_execve("/bin/sh", ["-i"])       // 常驻交互 shell
- *   task_start(task)                   // iSH 起线程跑 guest 代码
- *   两个 reader 线程                    // stdout/stderr 逐块回调给宿主
+ *   1. **stdio 缓冲**：busybox ash 的 stdout 是普通 pipe 时是**全缓冲**（4KB），
+ *      `printf` 之类内建命令的输出不会及时 flush，exec() 的结束标记永远等不到。
+ *      换成 tty 后 stdout 是行缓冲：每行（带 \n）都会立刻写出来。
+ *   2. **交互语义**：isatty(0) 为真，ash 进入交互模式，行编辑 / Ctrl-C(SIGINT 给前台进程组)
+ *      / job control 都由 tty 的行规程（ICANON/ISIG/ECHO）处理，write()/sendKey() 才真的可用。
+ *   3. **不需要设备节点**：用 `pty_open_fake()` 直接在 iSH 内部造一对“假” tty，
+ *      输出经 driver->ops->write 回调给宿主，输入走 `tty_input()`。
+ *      这和 iSH 自己 App 的 Terminal 完全同一条路（app/TerminalViewController.m），
+ *      所以 realfs 下 mknod 失败（/dev/null、/dev/ptmx 建不出来）也不影响。
  *
- * 之后：capish_shell_write() 写 stdin，capish_shell_kill() 发信号。
+ * 数据流：
+ *   guest shell 写 stdout/stderr -> tty driver 的 write 回调 -> g_out_cb -> Swift ShellSink
+ *   Swift write()/sendKey()      -> capish_shell_write() -> tty_input() -> 行规程 -> shell 读到
  *
- * 宿主侧 start() 的 resolve 有 3s 后台兜底（主线程被 guest 饿住时也能回 JS）。
- * RETRIGGER2 2026-12-01 22:02: 重新排队抢 runner。
- * RETRIGGER: 2026-12-01 重新触发流水线（昨晚那次是 macOS runner 容量不足，代码未验证）。
- * 宿主侧 exec 是事件驱动的（结束标记/超时都走回调），不要用线程 wait —— 解释器线程会饿住全局队列。
- * 诊断：CI 里要把快的注解放最前面（慢命令会把 step 拖超时、导致后面注解全丢）。
- * 诊断：宿主侧用 PLUGIN_STEP 打点（见 PluginTestView 的 runLinuxOnlyProbe）。
- * 注意：宿主侧等输出不能阻塞主线程（Capacitor 插件方法在主线程，阻塞会被 iOS watchdog 杀掉）。
- * 注意：引擎需用 -D_FORTIFY_SOURCE=0 构建（Apple fortify 会让 sys_uname 等触发 SIGTRAP）。
+ * 注意：
+ *   - 关掉了 ECHO：exec() 写进去的命令行不该回显到输出里；终端 UI 自己负责显示输入。
+ *   - init（pid 1）不能 exec 任何程序：它一退出 iSH 的 halt_system() 会 _exit(0) 把 App 带走。
  *
- * fd 归属（关键，弄错就读不到 EOF / 写不进去）：
- *   guest 持有 in[0]（读）、out[1]（写）、err[1]（写）
- *   宿主持有 in[1]（写）、out[0]（读）、err[0]（读）
- *   do_execve 之后，宿主必须 close 掉 guest 侧的三个端。
+ * 历史：早期版本用 pipe()x3 + 两个 reader 线程；保留这些注释是为了不再走回头路。
  */
 
 #include <errno.h>
@@ -47,14 +44,10 @@
 #include "fs/real.h"
 #include "fs/tty.h"
 
-#define CAPISH_IO_CHUNK 4096
-
 typedef void (*capish_shell_out_cb)(const char *data, int len, int is_stderr);
 
 static capish_shell_out_cb g_out_cb = NULL;
-static int g_stdin_fd = -1;
-static int g_stdout_fd = -1;
-static int g_stderr_fd = -1;
+static struct tty *g_tty = NULL;
 static _Atomic int g_shell_pid = -1;
 static _Atomic int g_shell_alive = 0;
 
@@ -88,60 +81,44 @@ static void shell_log(const char *fmt, ...) {
     }
 }
 
-/* 读线程：把管道内容逐块回调（保持 streaming，不按行缓冲） */
-typedef struct {
-    int fd;
-    int is_stderr;
-    int logged;
-} reader_arg;
+/* ---- 自定义 tty driver：guest 写 -> 宿主回调 ---- */
 
-static void *reader_thread(void *arg) {
-    reader_arg *ra = (reader_arg *) arg;
-    char buf[CAPISH_IO_CHUNK];
-    for (;;) {
-        ssize_t n = read(ra->fd, buf, sizeof(buf));
-        if (n <= 0) {
-            break;
-        }
-        /* 把 guest 的输出前 200 字节也写进 boot.log：shell 悄悄退出时这是唯一的线索 */
-        if (ra->logged < 200) {
-            int take = (int) n < (200 - ra->logged) ? (int) n : (200 - ra->logged);
-            shell_log("guest %s (%d bytes): %.*s", ra->is_stderr ? "stderr" : "stdout",
-                      (int) n, take, buf);
-            ra->logged += take;
-        }
-        if (g_out_cb != NULL) {
-            g_out_cb(buf, (int) n, ra->is_stderr);
-        }
-    }
-    shell_log("reader fd=%d EOF (shell exited?)", ra->fd);
-    if (g_out_cb != NULL) {
-        g_out_cb("", 0, ra->is_stderr);   /* EOF 通知（len=0） */
-    }
-    return NULL;
-}
-
-static int make_guest_fd(int host_fd, struct task *task, int index) {
-    struct fd *f = adhoc_fd_create(&realfs_fdops);
-    if (f == NULL) {
-        return -1;
-    }
-    f->real_fd = host_fd;
-    task->files->files[index] = f;
+static int capish_tty_init(struct tty *tty) {
+    (void) tty;
     return 0;
 }
+
+static int capish_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
+    (void) tty;
+    (void) blocking;
+    if (len > 0 && g_out_cb != NULL) {
+        g_out_cb((const char *) buf, (int) len, 0);
+    }
+    return (int) len;
+}
+
+static void capish_tty_cleanup(struct tty *tty) {
+    shell_log("tty cleanup (num=%d)", tty != NULL ? tty->num : -1);
+    if (g_tty == tty) {
+        g_tty = NULL;
+    }
+}
+
+static const struct tty_driver_ops capish_tty_ops = {
+    .init = capish_tty_init,
+    .write = capish_tty_write,
+    .cleanup = capish_tty_cleanup,
+};
+
+static struct tty_driver capish_tty_driver = {
+    .ops = &capish_tty_ops,
+};
 
 /** 在已 boot 的客户机里启动常驻 shell（幂等）。成功返回 guest pid，失败 -1。 */
 int capish_shell_start(void) {
     int existing = atomic_load(&g_shell_pid);
     if (existing > 0 && atomic_load(&g_shell_alive)) {
         return existing;
-    }
-
-    int in_pipe[2], out_pipe[2], err_pipe[2];
-    if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
-        shell_log("pipe() failed");
-        return -1;
     }
 
     struct task *saved_current = current;
@@ -153,38 +130,46 @@ int capish_shell_start(void) {
     }
     struct task *task = current;
 
-    /* ⚠️ 必须 dup：adhoc_fd 的 real_fd 就是宿主 fd 号本身（不是 dup），
-     * 后面宿主 close(in_pipe[0]) 会把客户机的 stdin 一起关掉 —— 实测表现是
-     * shell 立刻读到 EOF 退出，write() 拿到 EPIPE（WRITE_FAILED）。 */
-    if (make_guest_fd(dup(in_pipe[0]), task, 0) != 0 ||
-        make_guest_fd(dup(out_pipe[1]), task, 1) != 0 ||
-        make_guest_fd(dup(err_pipe[1]), task, 2) != 0) {
-        shell_log("adhoc_fd_create failed");
+    /* 造一个“假” tty：不需要 mknod，也不需要 devpts 里的节点真实存在；
+     * pty_open_fake() 会在 pty_slave.ttys[num] 里占位，devpts 的路径查找就能找到它。 */
+    struct tty *tty = pty_open_fake(&capish_tty_driver);
+    if (IS_ERR(tty)) {
+        shell_log("pty_open_fake failed: %ld", (long) PTR_ERR(tty));
         current = saved_current;
         return -1;
     }
 
-    /* 不要用 `-i`：交互模式需要 /dev/tty，而 realfs 下我们造不出设备节点，
-     * busybox ash 会直接退出（表现为 write() 拿 EPIPE）。非交互模式照样从 stdin 读命令。 */
-    static const char sh_argv[] = "/bin/sh\0";
-    static const char sh_envp[] =
-        "HOME=/root\0"
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
-        "TERM=xterm-256color\0";
-    err = do_execve("/bin/sh", 1, sh_argv, sh_envp);
-    shell_log("do_execve(/bin/sh) -> %d", err);
+    lock(&tty->lock);
+    tty->winsize = (struct winsize_) {.col = 80, .row = 24};
+    /* 行缓冲 + 行编辑/信号处理，但不回显（exec 的命令行不该出现在输出里）。 */
+    tty->termios.lflags &= ~ECHO_;
+    unlock(&tty->lock);
+
+    char stdio_path[32];
+    snprintf(stdio_path, sizeof(stdio_path), "/dev/pts/%d", tty->num);
+    err = create_stdio(stdio_path, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    shell_log("create_stdio(%s) -> %d", stdio_path, err);
     if (err < 0) {
         current = saved_current;
         return -1;
     }
 
-    /* 宿主侧保留：in[1] 写、out[0] 读、err[0] 读；关掉 guest 侧的三个端 */
-    g_stdin_fd = in_pipe[1];
-    g_stdout_fd = out_pipe[0];
-    g_stderr_fd = err_pipe[0];
-    close(in_pipe[0]);
-    close(out_pipe[1]);
-    close(err_pipe[1]);
+    /* 不 tty_release()：g_tty 要留着做输入通道（宿主 write/sendKey）。
+     * 多一个引用只会让 tty 在 shell 退出后仍存活，可接受。 */
+    g_tty = tty;
+
+    static const char sh_argv[] = "/bin/sh\0-i\0";
+    static const char sh_envp[] =
+        "HOME=/root\0"
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
+        "TERM=xterm-256color\0"
+        "PS1=\0";
+    err = do_execve("/bin/sh", 2, sh_argv, sh_envp);
+    shell_log("do_execve(/bin/sh -i) -> %d", err);
+    if (err < 0) {
+        current = saved_current;
+        return -1;
+    }
 
     int guest_pid = task->pid;
     atomic_store(&g_shell_pid, guest_pid);
@@ -193,38 +178,22 @@ int capish_shell_start(void) {
     task_start(task);
     current = saved_current;
 
-    pthread_t t1, t2;
-    static reader_arg a1, a2;
-    a1.fd = g_stdout_fd;
-    a1.is_stderr = 0;
-    a1.logged = 0;
-    a2.fd = g_stderr_fd;
-    a2.is_stderr = 1;
-    a2.logged = 0;
-    pthread_create(&t1, NULL, reader_thread, &a1);
-    pthread_create(&t2, NULL, reader_thread, &a2);
-    pthread_detach(t1);
-    pthread_detach(t2);
-
-    shell_log("shell started, guest pid=%d", guest_pid);
+    shell_log("shell started, guest pid=%d, tty=%s", guest_pid, stdio_path);
     return guest_pid;
 }
 
 /** 往 shell 的 stdin 写（键盘输入 / 命令行）。返回写入字节数，失败 -1。 */
 int capish_shell_write(const char *data, int len) {
-    if (g_stdin_fd < 0 || data == NULL || len <= 0) {
+    struct tty *tty = g_tty;
+    if (tty == NULL || data == NULL || len <= 0) {
         return -1;
     }
-    int total = 0;
-    while (total < len) {
-        ssize_t n = write(g_stdin_fd, data + total, (size_t) (len - total));
-        if (n <= 0) {
-            shell_log("write(fd=%d) failed: n=%ld errno=%d", g_stdin_fd, (long) n, errno);
-            return total > 0 ? total : -1;
-        }
-        total += (int) n;
+    ssize_t n = tty_input(tty, data, (size_t) len, false);
+    if (n < 0) {
+        shell_log("tty_input failed: %ld errno=%d", (long) n, errno);
+        return -1;
     }
-    return total;
+    return (int) n;
 }
 
 /** 给 shell 发信号（SIGINT=2、SIGKILL=9 等）。成功返回 0。 */

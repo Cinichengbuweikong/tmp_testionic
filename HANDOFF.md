@@ -1,3 +1,133 @@
+## ✅ 突破（2026-12-02 00:00，Mac + iOS 26.5 模拟器）：iOS 的 exec / write / sendKey 全通了
+
+一句话：**iOS 侧不再卡在 exec 结果回传**。模拟器 autotest `ok:true`，实测：
+
+```json
+"exec": {
+  "code": 0,
+  "stdout": "aarch64\r\n3.23.8\r\nIOS-7\r\n",
+  "stderr": "",
+  "timedOut": false,
+  "durationMs": 3
+}
+```
+
+`bootMs` ≈ 90ms（rootfs 已解包时）；`write({data:'echo WRITE-$((5+5))\n'})` 在 `consoleOutput`
+里收到 `WRITE-10`；`sendKey({key:'ctrl+l'})` 返回 `{written:1}`。
+
+### 三个根因（都已经修掉，别再踩）
+
+1. **init（pid 1）一退出，iSH 的 `halt_system()` 会把整个 App `_exit(0)`**
+   以前 `capish_boot_sync()` 里 `do_execve("/bin/sh -l")` + `create_piped_stdio()` + `task_start`。
+   `create_piped_stdio()` 用的是 **App 自己的 stdin/stdout**（simctl 的控制台）；控制台一断开，
+   init shell 读到 EOF 就退出，iSH 的 `do_exit` 走 `halt_system()` → `_exit(0)`。
+   SpringBoard 里的证据是 `Process exited ... <RBSProcessExitContext| voluntary>`（不是崩溃）。
+   **修法**：init 只保留“父任务”身份，不 exec、不 `task_start`；stdio 接 `/dev/null`
+   （`create_stdio` 会回退到 `dev_open` 的 mem 设备，不需要 mknod）。
+
+2. **host pipe 是全缓冲，exec 的标记永远不 flush**
+   busybox ash 的 stdout 指向普通 pipe 时是全缓冲（4KB），`printf '\037B..'` 这种不带换行的输出
+   会一直留在客户机的 stdio 缓冲里。**修法**：`capish-shell-ios.c` 从「pipe×3 + 两个读线程」
+   改成 **`pty_open_fake()` + 自定义 `tty_driver`**（和 iSH 自己 App 的 Terminal 同一条路）：
+   stdout 是 tty → 行缓冲；`isatty(0)` 为真，ICANON/ISIG/ECHO 由行规程处理
+   （行编辑、Ctrl-C 给前台进程组发 SIGINT 都免费得到）；输入走 `tty_input()`。
+   另外 exec 的标记行尾必须带 `\n`，否则行缓冲也不会 flush。
+
+3. **ExecCollector 的两处 Swift 坑**
+   - 旧的“流式 append + 保留尾部 12 字符”会把 begin 标记留在 buffer 里，下次再扫描时重复输出，
+     还会在 chunk 边界把单词截断（实测 `3\x1fB1\x1f.23.8`）。**改成收到完整结束标记后一次性解析**。
+   - Swift 里 `"\r\n"` 是**一个** Character（字素簇），`removeFirst(2)` 会把命令输出的第一个
+     字符也删掉（实测 `aarch64` → `arch64`）。**改成 `removeFirst()`**。
+
+### 改动清单（2026-12-02）
+
+| 文件 | 改了什么 |
+|---|---|
+| `plugins/capacitor-linux/scripts/vm/capish-boot-ios.c` | init 不 exec、不 task_start；stdio → `/dev/null`；boot 日志改成 `no init exec` |
+| `plugins/capacitor-linux/scripts/vm/capish-shell-ios.c` | 重写：pipe+reader 线程 → PTY（`pty_open_fake` + 自定义 tty driver），`-i` 交互 shell，关 ECHO，`write/sendKey` 走 `tty_input` |
+| `plugins/capacitor-linux/ios/Sources/LinuxPlugin/LinuxPlugin.swift` | exec 标记带换行；`ExecCollector` 一次性解析 + `removeFirst()`；注释更新 |
+| `plugins/capacitor-linux/scripts/dev-ios-local.sh` | 不再硬依赖 Homebrew（PATH 里有 `ld.lld` 即可）；sim 日志落到 `build/ios/sim-console.log`（不再写 `/tmp`） |
+| `plugins/capacitor-linux/README.md` | iOS 状态从“暂不支持”改成“模拟器实测可用”，第 7 节重写（状态/根因/下一步） |
+| `.gitignore` | 忽略 `/build/` 与 SPM 的 `xcshareddata/swiftpm/` |
+
+### 这台 Mac 的开发环境（2026-12-01 搭建；都在 `/Users/mac412/Desktop/dshScope`）
+
+- **没有 Homebrew**。工具全在 `dshScope/tools/`：
+  - Node **22.23.5** 官方 tarball（`tools/node/bin/{node,npm,npx}`）；
+  - Zig **0.17.1**：`tools/bin/ld.lld` 是一个 shim（`exec tools/zig/zig ld.lld "$@"`），
+    `fetch-ish-ios-runtime.sh` 的 `command -v ld.lld` 能找到它（Homebrew lld 的替代）；
+  - Python venv：`plugins/capacitor-linux/ios/ish-build/venv`（meson 1.11.2 + ninja）；
+- Alpine rootfs：`plugins/capacitor-linux/ios/Sources/LinuxPlugin/Resources/rootfs.tar`
+  （alpine-minirootfs-3.23.8-aarch64.tar.gz，3.8MB，magic `1f8b`）；
+- capacitor-python 的 iOS 运行时：**Node 的 `fetch` 从 GitHub Release 下载会卡死**，
+  用 `curl` 下载 `Python-3.11-iOS-support.b13.tar.gz`（sha256 校验）后按
+  `fetch-python-ios-runtime.mjs` 的步骤手动展开（xcframework + 裁剪 stdlib + 合并 headers）。
+
+### 复现（本机已验证）
+
+```bash
+export PATH=/Users/mac412/Desktop/dshScope/tools/node/bin:/Users/mac412/Desktop/dshScope/tools/bin:$PATH
+cd /Users/mac412/Desktop/dshScope/repo
+SIM_NAME="iPhone 17" bash plugins/capacitor-linux/scripts/dev-ios-local.sh --skip-engine
+# 首次没有引擎时去掉 --skip-engine；引擎构建约 3–5 分钟
+```
+
+启动后看：
+
+```bash
+DATA=$(xcrun simctl get_app_container booted com.myapp.testionic data)
+cat "$DATA/Documents/linuxvm/boot.log"    # C 侧
+cat "$DATA/Documents/linuxvm/swift.log"   # Swift 侧
+grep -a "PLUGIN_STEP\|PLUGIN_AUTOTEST_RESULT" build/ios/sim-console.log
+```
+
+### 本次实测的关键日志
+
+```
+# boot.log
+mount_root -> 0
+become_first_process -> 0
+tty driver registered
+device nodes created: 0/15
+mount /proc -> 0
+mount /dev/pts -> 0
+init stdio -> /dev/null: 0
+boot DONE (init task ready, state=2, no init exec)
+capish-shell: create_stdio(/dev/pts/0) -> 0
+capish-shell: do_execve(/bin/sh -i) -> 0
+capish-shell: shell started, guest pid=2, tty=/dev/pts/0
+guest task exited: pid=3 code=0     # uname
+guest task exited: pid=4 code=0     # cat
+```
+
+```
+# swift.log
+capish-swift: capish_start_sync returned 0, state=2
+capish-swift: shell pid=2
+capish-swift: STATE startRc=0 state=2 shellPid=2 bootLogLines=16
+capish-swift: schedule resolve (main + 3s fallback)
+```
+
+```
+# sim-console.log（JS）
+PLUGIN_STEP begin → start-done → listener-begin → listener-done
+→ exec-done → write-done → all-done
+PLUGIN_AUTOTEST_RESULT {"ok":true, ...}
+```
+
+### 下一步（按性价比）
+
+1. **真机回归**：模拟器 OK 不代表真机 OK（签名、沙盒、watchdog、mknod 行为都可能不同）。
+2. **fakefs + 设备节点**：`device nodes created: 0/15` 仍是 realfs 的硬限制
+   （iOS 沙盒不允许 mknod）。`/dev/null`、`/dev/tty` 等路径不存在，基本命令不受影响，
+   但很多程序会踩到。OpenMinis 的做法是 fakefs（`tools/fakefsify` 生成 `meta.db`）。
+3. **`restart()` 重新设计**：init 任务只创建一次，重新 boot 会复用旧 pid 1；
+   现在 stop 后 restart 的行为未验证。
+4. **bind mount 共享目录**：`getShareDir()` 目前只返回宿主 Documents。
+5. **CI**：本地已全通，GitHub 的 `ios.yml`/`ios-ish.yml` 可以保留为可选（runner 仍不稳）。
+
+---
+
 ## 🔄 在新机器上恢复上下文（2026-12-01 晚）
 
 DSH 把会话**只存在本地**（不上云）。当前会话文件：
@@ -128,6 +258,10 @@ tail -f "$DATA/Documents/linuxvm/swift.log"   # Swift 侧（start/exec/STATE 汇
 
 ### 现在 iOS 到底卡在哪（最新结论，2026-12-01）
 
+> ✅ **已解决（2026-12-02）**：根因是 init 退出触发 `halt_system()`、host pipe 全缓冲、
+> `ExecCollector` 解析；现在的做法见本文件最前面「突破（2026-12-02）」一节。
+> 下面保留原始记录，方便理解当时的症状。
+
 **已经全绿的部分**：
 
 ```
@@ -167,10 +301,10 @@ await Linux.write({ data: 'echo HI\n' });
 | 坑 | 现象 | 处理 |
 |---|---|---|
 | Apple fortify | 客户机一跑 `uname` 就 SIGTRAP，栈在 `sys_uname` → `__memccpy_chk` | 引擎与 App 侧 C 文件都要 `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0` |
-| 缺 `ld.lld` | `vdso/arm64` 目标报 `invalid linker name in argument '-fuse-ld=lld'` | `brew install lld`（**独立 formula**），并把 `ld.lld` shim 进 PATH |
+| 缺 `ld.lld` | `vdso/arm64` 目标报 `invalid linker name in argument '-fuse-ld=lld'` | `brew install lld`（**独立 formula**），并把 `ld.lld` shim 进 PATH；**没有 brew 时**用 Zig：`tools/bin/ld.lld` → `exec tools/zig/zig ld.lld "$@"`（本机 2026-12-01 实测可用） |
 | ninja 全量构建 | `tools/fakefsify`、`benchmark/*` 在 iOS 上链接失败 | 只构建 `.a` 目标（脚本已实现） |
-| init 用 `sh -l` | 早期直接把 App 带走（SIGABRT） | 现在配合设备节点 + fortify 修复后已不崩；真崩时用 `boot.log` 的 `CRASHSTACK` |
-| realfs 设备节点 | `device nodes created: 0/15`（iOS 沙盒禁止 mknod） | 客户机已能跑用户态；要彻底修必须走 **fakefs**（OpenMinis 的做法：`tools/fakefsify` 生成 `meta.db`） |
+| init 用 `sh -l` | 早期直接把 App 带走（SIGABRT）；后来即使 boot 成功，init 退出也会 `halt_system()` → `_exit(0)` | **2026-12-02 起 init 完全不 exec**（只留父任务），交互 shell 用 PTY 单独起 |
+| realfs 设备节点 | `device nodes created: 0/15`（iOS 沙盒禁止 mknod） | 基本命令不受影响（PTY 不需要 /dev/ptmx）；依赖 `/dev/null`、`/dev/tty` 的程序仍会踩到，彻底修必须走 **fakefs**（`tools/fakefsify` 生成 `meta.db`） |
 | Intel Mac | x86_64 模拟器切片编不出 | 必须 Apple Silicon |
 | `simctl launch --console-pty` | 只抓 stderr，Swift `print()` 看不到 | 日志一律写文件（`boot.log` / `swift.log`） |
 | bash 3.2 | `$var` 后紧跟中文会被当成变量名 | 脚本里用 `${var}` |

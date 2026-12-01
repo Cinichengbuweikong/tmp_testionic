@@ -297,29 +297,23 @@ int capish_boot_sync(const char *rootfs_root) {
     err = do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
     capish_log("mount /dev/pts -> %d", err);
 
-    // ---- 完全按上游顺序：exec init → piped stdio → exit_hook → task_start ----
-    // 上游 main.c: xX_main_Xx() 里 do_execve + create_piped_stdio + exit_hook，
-    // 然后 main() 里 create_some_device_nodes / mount / **task_run_current()**。
-    // 我们的 init shell 用 `-l`（登录 shell，给用户一个可交互的 sh）。
-    static const char init_argv[] = "/bin/sh\0-l\0";
-    static const char init_envp[] =
-        "HOME=/root\0"
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
-        "TERM=xterm-256color\0"
-        "PS1=capinux# \0";
-    err = do_execve("/bin/sh", 2, init_argv, init_envp);
-    capish_log("do_execve(/bin/sh -l) -> %d", err);
-    if (err < 0) {
-        capish_fail("do_execve(/bin/sh) failed: %d", err);
-        return -1;
-    }
-    err = create_piped_stdio();
-    capish_log("create_piped_stdio -> %d", err);
+    // ⚠️ 关键：**init（pid 1）不 exec、也不 task_start**。
+    //
+    // 2026-12-01 本地实测：以前这里 exec `/bin/sh -l` + create_piped_stdio() + task_start，
+    // 结果 init shell 一旦退出（stdin 是 simctl 的控制台，连接一断就 EOF），iSH 的
+    // `do_exit` 会走 `halt_system()` -> `_exit(0)`，**整个 App 立刻退出**（SpringBoard 里
+    // 看到的是 "Process exited ... voluntary"）。这正是“JS 刚拿到 start() 就没了”的根因之一。
+    //
+    // 我们真正要跑的交互 shell 由 capish_shell_start() 用 pty 单独启动（pid 2）；
+    // init 只需要作为 `become_new_init_child()` 的父任务存在，永远不运行最安全。
+    // 这里仍给它接上 /dev/null（走 dev_open 的 mem 设备，不依赖 mknod），
+    // 防止任何路径误用 App 自己的 stdin/stdout。
+    err = create_stdio("/dev/null", MEM_MAJOR, DEV_NULL_MINOR);
+    capish_log("init stdio -> /dev/null: %d", err);
     exit_hook = capish_exit_hook;
 
     atomic_store(&g_capish_boot_state, 2);
-    task_start(current);   // 上游是 task_run_current()（阻塞当前线程）；我们要返回，所以起线程
-    capish_log("boot DONE (init shell started, state=2)");
+    capish_log("boot DONE (init task ready, state=2, no init exec)");
     return 0;
 }
 

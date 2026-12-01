@@ -528,9 +528,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let collector = ExecCollector(id: id)
         ShellSink.shared.begin(collector)
 
-        // 标记 + 命令 + 退出码标记，一次性写进 shell 的 stdin。
-        // stdout 与 stderr 是两条独立管道，所以 stderr 不需要标记。
-        let wrapped = "printf '\\037B\(id)\\037'; { \(command) ; } ; printf '\\037E\(id):%s\\037' \"$?\"\n"
+        // 标记 + 命令 + 退出码标记，一次性写进 shell 的 stdin（pty）。
+        // 每个标记后面都带 \n：shell 的 stdout 现在是 tty（行缓冲），
+        // 不带换行的 printf 会留在客户机的 stdio 缓冲里，exec 永远等不到结束标记。
+        let wrapped = "printf '\\037B\(id)\\037\\n'; { \(command) ; } ; printf '\\037E\(id):%s\\037\\n' \"$?\"\n"
         let bytes = Array(wrapped.utf8)
         let written = bytes.withUnsafeBufferPointer { buf -> Int32 in
             guard let base = buf.baseAddress else { return -1 }
@@ -686,41 +687,54 @@ final class ExecCollector {
 
     func feed(_ chunk: String, isStderr: Bool) {
         lock.lock()
-        defer { lock.unlock() }
-        if finished { return }
+        if finished {
+            lock.unlock()
+            return
+        }
+        if isStderr {
+            // shell 的 stdout/stderr 现在都走同一个 tty（行规程会合并两路），
+            // 这里保留分路能力：stderr 不参与标记解析，直接收集。
+            stderr += chunk
+            lock.unlock()
+            return
+        }
         buffer += chunk
-        // 找结束标记
-        if let r = buffer.range(of: endMarkPrefix) {
-            let before = String(buffer[buffer.startIndex..<r.lowerBound])
-            let rest = String(buffer[r.upperBound...])
-            if let endR = rest.range(of: "\u{1f}") {
-                let codeStr = String(rest[rest.startIndex..<endR.lowerBound])
-                code = Int(codeStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1
-                append(before, isStderr: isStderr)
-                finished = true
-                done.signal()
-                let cb = onFinish
-                lock.unlock()
-                cb?(true)
-                return
-            }
+        // 结束标记 `\x1fE<id>:<code>\x1f` 可能被拆成多个 chunk：
+        // 只有找到前缀**并且**找到结尾的 \x1f 才算完整。
+        guard let endRange = buffer.range(of: endMarkPrefix) else {
+            lock.unlock()
+            return
         }
-        // 还没结束：如果已经开始，把安全的部分吐出来（留着可能的半个标记）
-        if let r = buffer.range(of: beginMark) {
-            started = true
-            let after = String(buffer[r.upperBound...])
-            let keep = 12   // 保留尾部，避免把标记截断
-            if after.count > keep {
-                let cut = after.index(after.endIndex, offsetBy: -keep)
-                append(String(after[after.startIndex..<cut]), isStderr: isStderr)
-                buffer = beginMark + String(after[cut...])
-            }
+        let rest = buffer[endRange.upperBound...]
+        guard let close = rest.firstIndex(of: "\u{1f}") else {
+            lock.unlock()
+            return
         }
-    }
+        let codeStr = String(rest[rest.startIndex..<close])
+        code = Int(codeStr.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1
 
-    private func append(_ text: String, isStderr: Bool) {
-        if text.isEmpty { return }
-        if isStderr { stderr += text } else { stdout += text }
+        // stdout = begin 标记与 end 标记之间的内容。
+        // 标记是独占一行写入的（printf '...\n'），所以把 begin 后那个换行去掉，
+        // 结果就是干净的命令输出；没有 begin 标记时退回“end 之前的全部内容”。
+        let beforeEnd = String(buffer[buffer.startIndex..<endRange.lowerBound])
+        if let beginRange = beforeEnd.range(of: beginMark) {
+            started = true
+            var text = String(beforeEnd[beginRange.upperBound...])
+            // ⚠️ Swift 把 "\r\n" 当成**一个** Character（字素簇），
+            // 所以这里只能 removeFirst()，不能 removeFirst(2) —— 否则会多吃掉输出的第一个字符。
+            if text.hasPrefix("\r\n") || text.hasPrefix("\n") {
+                text.removeFirst()
+            }
+            stdout = text
+        } else {
+            stdout = beforeEnd
+        }
+
+        finished = true
+        done.signal()
+        let cb = onFinish
+        lock.unlock()
+        cb?(true)
     }
 
     /// 超时：标记结束并回调（只生效一次）。

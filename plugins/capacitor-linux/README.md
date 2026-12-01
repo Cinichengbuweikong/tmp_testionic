@@ -5,11 +5,12 @@
 **启动不需要网络**；客户机是独立进程，**Linux 崩溃不会连累 App**。
 
 - Android：✅ 真机实测（Alpine 3.23.8 / kernel 6.18.65 / QEMU 11.1.3，arm64）
-- iOS：❌ 暂不支持（引擎选型已确定：iSH-ARM64，见 [iOS 路线](#ios-路线ish-arm64目前不做但方案已经明确)）
+- iOS：✅ 模拟器实测可用（iSH-ARM64 引擎：boot / 常驻 PTY shell / `exec` / `write` / `sendKey` 全部打通，见第 7 节）
 - Web：❌ 不支持（会返回明确的 `UNSUPPORTED_PLATFORM`）
 
 **最低兼容版本**：Android **7.0（API 24）+ arm64-v8a**；iOS 声明为 **15.0**（`Package.swift` 的
-`platforms: [.iOS(.v15)]`，与 Capacitor 8 一致），但功能尚未实现。
+`platforms: [.iOS(.v15)]`，与 Capacitor 8 一致）；已在 iOS 26.5 模拟器（Apple Silicon + Xcode 26.6）跑通，
+真机尚未回归。
 
 - API 24 不是拍脑袋定的：随包的 QEMU 二进制自己的 `.note.android.ident` 里写的是
   `minSdkVersion = 24`（`llvm-readelf -n` 可查），而插件里所有 `Process#isAlive()` /
@@ -48,7 +49,7 @@ await Linux.stop();
 | 3 | 能操作运行中的进程 | ✅ | 控制台是真 tty，`write()` 的字节直接进 tty；`node` / `python` / `vi` 这种交互式程序都能正常收输入、实时出输出。配套 `sendKey({key:'ctrl+c'})` 发终端控制序列（Ctrl-C 会真的给前台进程组发 SIGINT） |
 | 4 | 便于后续修改/扩展/升级 | ✅ | 版本全部固定在 `runtime.lock.json`；`scripts/fetch-linux-runtime.py` 一条命令重建运行时；`scripts/vm/init.sh` 是客户机 init（可直接改）；ELF 改名/打补丁、串口布局、QEMU 参数都在代码里有注释 |
 | 5 | Linux 崩溃不连累 App | ✅ | QEMU 是**独立进程**；客户机 kernel panic → QEMU 退出 → 插件发 `vmExited`、状态变 `crashed`，App 继续运行（真机实测：panic 后重新 `start()` 立刻恢复） |
-| 6 | Web 可以不做；Android/iOS 用原生、不要 wasm | ✅ 部分 | Android 原生（QEMU，非 wasm）；**iOS 未实现**，但引擎已经选定并验证可行（iSH-ARM64，AArch64 客户机，与 Android 用同一份 Alpine rootfs），见 [iOS 路线](#ios-路线ish-arm64目前不做但方案已经明确) |
+| 6 | Web 可以不做；Android/iOS 用原生、不要 wasm | ✅ | Android 用原生 QEMU；iOS 用原生 iSH-ARM64（AArch64 客户机，与 Android 用同一份 Alpine rootfs），两端都不需要 wasm，见第 7 节 |
 
 另外两个后续追加的能力：
 
@@ -325,10 +326,10 @@ await Linux.exec({ command: 'file --version' });                // ✅ 还在（
 | 东西 | Android | iOS |
 |---|---|---|
 | App 私有根目录 | `/data/user/0/<appId>/files`（`context.getFilesDir()`；`/data/data/<appId>/files` 是同一个地方的旧软链） | `<App 容器>/Documents`（`NSSearchPathForDirectoriesInDomains(.documentDirectory…)`，iSH 引擎的 rootfs 也在这一层） |
-| 工作目录 | `/data/user/0/<appId>/files/linuxvm` | 暂无（iOS 走 iSH 自己的目录布局） |
-| **持久化磁盘镜像** | `/data/user/0/<appId>/files/linuxvm/disk.img` | 暂无（iOS 引擎不同，见第 7 节） |
+| 工作目录 | `/data/user/0/<appId>/files/linuxvm` | `<App 容器>/Documents/linuxvm`（`boot.log` / `swift.log` / `.rootfs-ok`）；客户机根目录是 `…/linuxvm/ish-root` |
+| **持久化磁盘镜像** | `/data/user/0/<appId>/files/linuxvm/disk.img` | 无 `disk.img`：iOS 用 iSH 的 **realfs**，客户机 `/` 直接就是 `…/linuxvm/ish-root`（宿主目录，天然持久） |
 | 内核 / initramfs | `…/files/linuxvm/alpine/kernel`、`…/files/linuxvm/alpine/rootfs.cpio.gz` | — |
-| **磁盘模式的 tar 载荷**（从 APK 的 assets 里解出来的副本） | `…/files/linuxvm/alpine/rootfs.tar` | — |
+| **rootfs tar 载荷** | `…/files/linuxvm/alpine/rootfs.tar`（从 APK assets 解出） | `<App.app>/CapacitorLinux_LinuxPlugin.bundle/rootfs.tar`（SPM 资源，首次 `start()` 解到 `…/linuxvm/ish-root`） |
 | QEMU 可执行文件 | `…/files/linuxvm/alpine/qemu-system-aarch64`（外加 `…/alpine/lib*.so`） | — |
 | 共享目录（`getShareDir().hostPath`） | `/data/user/0/<appId>/files/linuxvm/share` | `<App 容器>/Documents`（目前只是把 Documents 暴露出去，尚未 bind 进客户机） |
 | 客户机里的共享挂载点 | `/mnt/host` | —（未实现） |
@@ -337,8 +338,8 @@ await Linux.exec({ command: 'file --version' });                // ✅ 还在（
 （`AssetManager` 里叫 `linux/rootfs.tar`，注意 AAPT 会去掉 `.gz` 后缀，所以文件名不带扩展名），
 运行时才解到上表的 `files/linuxvm/alpine/` 下；源码里的位置是
 `plugins/capacitor-linux/runtime/android/assets/linux/`（构建产物，gitignore）。
-iOS 侧目前没有 `disk.img` / `rootfs.tar`：那边是 iSH-ARM64 用自己的 fakefs 布局，
-把 `rootfs.tar` 解到 iSH 的 root 目录这件事还没做（见第 7 节"还没做"）。
+iOS 侧没有 `disk.img`：`rootfs.tar` 由 `capish_extract_rootfs()`（zlib + 手写 tar 解析）直接解到
+`Documents/linuxvm/ish-root`，然后用 iSH 的 realfs 把该目录当客户机 `/`（见第 7 节）。
 
 实测（Redmi K30S）：首次启动 **~61s**（含 mkfs + 解包 15.7MB），之后 **~36–48s**；
 `df -h /` → `/dev/vda 1.9G ... /`；重启后 `apk add file` 装的 `file-5.46`、手写的
@@ -406,7 +407,13 @@ plugins/capacitor-linux/
 ├─ android/src/main/java/com/testionic/linux/
 │  ├─ LinuxPlugin.java             ← Capacitor 方法/事件、线程调度（exec/start 走串行 worker，write/stop 走 I/O worker）
 │  └─ LinuxVm.java                 ← QEMU 进程、双串口、exec 协议、资产解压、崩溃检测
-├─ ios/Sources/LinuxPlugin/LinuxPlugin.swift  ← 目前只返回 UNSUPPORTED_PLATFORM
+├─ ios/Sources/LinuxPlugin/LinuxPlugin.swift  ← iOS 插件（与 Android 同一套 JS API）
+├─ ios/Sources/CapISHBridge/                  ← iSH 引擎的 C 桥（有引擎/无引擎两路编译）
+├─ scripts/fetch-ish-ios-runtime.sh           ← macOS 上编 iSH-ARM64 → CapISH.xcframework
+├─ scripts/dev-ios-local.sh                   ← 本地一键：引擎→web→cap sync→xcodebuild→模拟器
+├─ scripts/vm/capish-boot-ios.c               ← 客户机 boot（mount_root/become_first_process/init）
+├─ scripts/vm/capish-shell-ios.c              ← 常驻 PTY shell（pty_open_fake + 自定义 tty driver）
+├─ scripts/vm/capish-rootfs-ios.c             ← rootfs.tar 解包（zlib + tar 解析）
 └─ src/{definitions.ts,index.ts,web.ts}       ← TS 类型与 web 桩
 ```
 
@@ -485,50 +492,58 @@ Asbestos 线程码解释器（不生成机器码）+ **AArch64
 | 部分 | 状态 |
 |---|---|
 | 引擎桥 `ios/Sources/CapISHBridge/` | ✅ C 接口（`capish_exec` / `capish_kill` / `capish_available`），用 `__has_include("ISHShellExecutor.h")` **两路编译**：有引擎调 `ISHShellExecutor`，没有就编成桩 → **没引擎也能编译**，iOS CI 不会红 |
-| `LinuxPlugin.swift` | ✅ `getCapabilities`（`engine: ish-arm64`、`isolation: none`）、`start/stop/restart`、`exec`（逐行 streaming + stdout/stderr 分流 + 退出码）、`getShareDir`（暂时返回宿主 Documents） |
+| `LinuxPlugin.swift` | ✅ `getCapabilities`（`engine: ish-arm64`、`isolation: none`）、`start/stop/restart`、`exec`（标记协议 + 退出码 + 超时）、`write/sendKey`（走 PTY 行规程）、`getShareDir`（暂时返回宿主 Documents） |
 | `scripts/fetch-ish-ios-runtime.sh` | ✅ **只能在 macOS 上跑**：sparse clone 固定 commit → 用 **meson**（iSH 自己的构建方式，`default_library=static`）分别编 iphoneos / iphonesimulator 的 `libish.a`+`libish_emu.a`+`libfakefs.a` → 再单独编 `app/ISHShellExecutor.m` → `libtool` 合并 → `xcodebuild -create-xcframework` 产出 `ios/CapISH.xcframework`。失败会把关键行抛成 `::error::` annotation |
 | `.github/workflows/ios-ish.yml` | ✅ **workflow_dispatch 手动触发**（90 分钟上限）：跑上面的脚本，把 xcframework 当 artifact 传上来 |
 
-### 现在的状态（CI 已证明的部分）
+### 现在的状态（2026-12-02，Mac / iOS 26.5 模拟器实测）
 
-- ✅ **引擎能编出来**：`.github/workflows/ios-ish.yml`（手动触发，~3 分钟）用 meson 编出
-  `CapISH.xcframework`：device/arm64 + simulator/arm64，各 87 个成员、~1 MB，
-  含 `ISHShellExecutor` 类和 `do_execve`/`task_start`/`become_new_init_child` 符号。
-  **没有 x86_64 模拟器切片**——iSH-ARM64 的 gadget 后端只有 aarch64 宿主的汇编
-  （`meson.build` 要 `asbestos/guest-arm64/gadgets-x86_64/entry.S`，上游没这个目录），
-  所以 Intel Mac 的 x86_64 模拟器不支持；宿主工程请设 `ARCHS=arm64` / `EXCLUDED_ARCHS=x86_64`。
-- ✅ **引擎能链进 App**：`Package.swift` 用 `#filePath` 探测 `ios/CapISH.xcframework` 是否存在，
-  存在就加 `binaryTarget` 并把 `CapISHBridge` 依赖它；`ios.yml` 会自动从最近一次
-  `ios-ish` 工件下载并接进来。真机/模拟器的 `Build app` 已经在 CI 里**链接成功**。
-- ✅ `exec` 语义：逐行 streaming、stdout/stderr 分流、退出码、**超时看门狗**
-  （`timedOut: true` + SIGKILL，和 Android 一致）。
+- ✅ **引擎能编出来**（Apple Silicon + Xcode 26.6 + meson）：device/arm64 + simulator/arm64，
+  各 93 个成员、~2.2 MB，含 `ISHShellExecutor` 类与 `do_execve` / `task_start` /
+  `become_new_init_child` 符号。**没有 x86_64 模拟器切片**——iSH-ARM64 的 gadget 后端只有
+  aarch64 宿主的汇编，所以宿主工程必须 `ARCHS=arm64 EXCLUDED_ARCHS=x86_64`（Intel Mac 不支持）。
+- ✅ **boot 稳定**：`mount_root 0 → become_first_process 0 → tty driver → mount proc,devpts →
+  boot DONE state=2`；rootfs 已解包时 `bootMs` ≈ **80–90 ms**。
+- ✅ **常驻 shell（PTY）**：`create_stdio(/dev/pts/0) 0 → do_execve(/bin/sh -i) 0 →
+  shell started, guest pid=2`。
+- ✅ **`exec` / `write` / `sendKey` 全部打通**（模拟器 autotest `ok:true`）：
+  `exec('uname -m; cat /etc/alpine-release; echo IOS-$((3+4))')` 返回
+  `{"code":0,"stdout":"aarch64\r\n3.23.8\r\nIOS-7\r\n","timedOut":false,"durationMs":3}`；
+  `write('echo WRITE-$((5+5))\n')` 后在 `consoleOutput` 里收到 `WRITE-10`；
+  `sendKey('ctrl+l')` 返回 `{written:1}`。
+- ✅ **一键脚本**：`scripts/dev-ios-local.sh`（Apple Silicon）完成 引擎 → web → `cap sync` →
+  `xcodebuild` → 模拟器安装/启动 → 实时日志。`--skip-engine` 复用已编好的 xcframework。
 
-### 代码审查后的已知问题（2026-11-29）
+### 2026-12-01 打通的三个根因（都别再踩）
 
-- iOS 侧 write() / sendKey() 仍返回 UNSUPPORTED_ON_IOS（需要接 real tty）；
-- iOS 的 stop() 只能杀客户机进程 + 复位 boot 状态（iSH 没有关机），
-estart() 会重新 boot；
-- iOS 的 memoryMb / cpus / diskSizeMb 参数被忽略（iSH 是进程内模拟，没有独立内存/CPU 配置）；
-- rootfs 解包有完成标记 <Documents>/linuxvm/.rootfs-ok（记录 archive 路径），
-  解到一半不会再被误认为完成；
-- start() 用 ootTimeoutMs 做真实超时（sync boot 本身没有超时），并拒绝并发 start（ALREADY_RUNNING）。
+1. **init（pid 1）不能跑任何程序**：以前 `capish_boot_sync()` 里 `do_execve("/bin/sh -l")` +
+   `task_start`，init shell 一旦退出（它的 stdin 是 simctl 的控制台，连接一断就 EOF），
+   iSH 的 `do_exit` 会走 `halt_system()` → `_exit(0)`，**整个 App 直接退出**（SpringBoard
+   日志里是 `Process exited ... voluntary`）。这正是“JS 拿到 start() 后 App 就没了”的根因。
+   现在 init 只作为“父任务”存在：不 exec、不 `task_start`，stdio 接 `/dev/null`
+   （`create_stdio` 会回退到 `dev_open` 的 mem 设备，不依赖 mknod）。
+2. **host pipe 是全缓冲**：busybox ash 的 stdout 指向普通 pipe 时是全缓冲（4KB），
+   `printf` 写的 exec 标记不会 flush，exec 永远等不到结束标记。现在改用
+   `pty_open_fake()` + 自定义 `tty_driver`（和 iSH 自己 App 的 Terminal 同一条路）：
+   stdout 是 tty → 行缓冲，`isatty()` 为真，ICANON/ISIG/ECHO 由行规程处理，
+   `write()` / `sendKey()` 才有真实交互语义。标记行尾必须带 `
+`。
+3. **ExecCollector 的两处 Swift 坑**：旧的“流式 append + 保留尾部 12 字符”会把 begin 标记
+   留在 buffer 里、导致输出被截断/混入标记；另外 `"\r\n"` 在 Swift 里是**一个** Character
+   （字素簇），`removeFirst(2)` 会多删一个字符。现在改成“收到完整结束标记后一次性解析”，
+   并且只用 `removeFirst()` 去掉 begin 行后的第一个换行。
 
-### 还没做（iOS 真正跑起来的关键一步）
+### 还没做
 
-1. **启动客户机内核**。`ISHShellExecutor` 只负责"在已经 boot 好的 iSH 内核里 exec"，
-   它自己不 boot（`become_new_init_child` / `do_execve` / `task_start` 都假设 `current` 任务已存在）。
-   iSH 的 boot 逻辑在 `ish-arm64/xX_main_Xx.h`（`static inline xX_main_Xx()`，只被 `main.c`
-   用到，而 `main.c` 只编进 CLI 的 `ish` 可执行文件）。所以要：
-   - 把 `xX_main_Xx` 那段搬进插件（或编 `main.c` 成对象塞进 archive），
-   - 去掉两处 `exit()`/`_exit()`（CLI 语义，App 里不能有），
-   - 从我们离线打包的 `rootfs.tar`（Alpine aarch64，构建期已产出）解包到 iSH 的 fakefs 根目录，
-     再用它 boot。
-2. 之后才有：`write()`/`sendKey()`（要接 iSH 的 real tty）、bind mount 版 `getShareDir()`。
-3. 隔离弱于 Android：客户机在 App 进程内，客户机段错误可能带走 App。
-
-在此之前，iOS 上的表现是：`getCapabilities().supported === true`（引擎已链接），
-`exec()` 会返回 `timedOut: true`（客户机没启动），`write()/sendKey()` 返回 `UNSUPPORTED_ON_IOS`。
-autotest 的 iOS 分支会把这段结果记进 `linuxIos`，不会让 CI 变红。
+1. **设备节点仍是 0/15**（realfs + iOS 沙盒禁止 mknod）：`/dev/null`、`/dev/tty`、`/dev/ptmx`
+   等路径不存在。`uname` / `cat` / `echo` / 内建命令不受影响，但依赖这些节点的程序可能报错。
+   要彻底解决必须走 fakefs（`meta.db` + `tools/fakefsify`），这是下一步最大的工程。
+2. **`restart()` 目前不可靠**：init 任务只创建一次，重新 boot 会复用旧 pid 1；需要单独的
+   “reboot”设计（或把 boot 状态机做成一次性）。
+3. bind mount 版 `getShareDir()`（现在只返回宿主 Documents 目录）。
+4. 真机（非模拟器）回归：代码签名、沙盒限制、看门狗行为都可能不同。
+5. 低端机的解释器 CPU 占用 / 内存观察（iSH 是进程内解释执行，和 Android QEMU 的
+   “独立进程 + 崩溃隔离”不同，客户机崩溃仍可能带走 App）。
 
 ## 8. 已知限制
 
@@ -541,7 +556,7 @@ autotest 的 iOS 分支会把这段结果记进 `linuxIos`，不会让 CI 变红
 | **包体积** | QEMU 二进制 29.5MB + 依赖库 37.8MB + kernel 10.4MB + rootfs 6.3MB ≈ **85MB**（APK 压缩后增加约 60MB） | 见 [6.4](#可能想加的东西按性价比) 的裁剪方案 |
 | **网络** | 客户机只有 SLIRP：能出网（NAT）、能 DNS；**外部不能直连客户机端口**（要 `hostfwd`，暂未暴露 API） | 需要就加 `-netdev user,hostfwd=...` 参数（在 `LinuxVm.start()` 里） |
 | **没有 GPU / X11** | 只能跑命令行程序 | 要图形得加 virtio-gpu + 远端桌面，工作量大 |
-| **iOS** | 引擎桥 + 构建脚本 + CI 任务已就绪，但**还没在 macOS 上编译过**，`write()/sendKey()` 未实现（iSH 没有长驻 shell stdin） | 见第 7 节；先跑 `ios-ish.yml` 产出 xcframework |
+| **iOS** | 模拟器已跑通 `start/exec/write/sendKey`；但设备节点仍是 0/15（realfs + 沙盒禁止 mknod），`restart()` 不可靠，真机未回归，客户机与 App 同进程（崩溃可能带走 App） | 见第 7 节；真机验证前先在模拟器回归 |
 | **Web** | 不支持（返回明确原因） | 需要 wasm 版 QEMU/v86，不在本插件范围 |
 | **API 24/25 未真机验证** | minSdk 是 24、相关 API 26+ 方法都换成了兼容实现，但手头只有 Android 10 的机器 | 需要一台 7.x 机器跑一次 autotest；CI 里没有 Android 设备 |
 | **PID 1 不回收孤儿子进程** | `/init` 用 `wait` 只等直接子进程；客户机里 daemonize 出来的进程退出后会留僵尸 | 长期跑 daemon 的场景需要 `init` 换成 openrc/tini |

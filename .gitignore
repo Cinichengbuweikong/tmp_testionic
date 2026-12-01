@@ -53,3 +53,8 @@ android/key
 # local secrets (never commit)
 .secrets/
 *.token
+
+# 本地 iOS 构建产物（dev-ios-local.sh 的 -derivedDataPath build/ios）
+/build/
+# Xcode / SwiftPM 在本机的解析状态（xcodebuild 自动生成）
+ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/

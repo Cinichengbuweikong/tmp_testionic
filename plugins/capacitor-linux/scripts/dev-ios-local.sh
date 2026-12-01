@@ -31,8 +31,13 @@ die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 [[ "$(uname -m)" == "arm64" ]] || die "必须是 Apple Silicon（Intel Mac 没有 x86_64 模拟器切片）"
 command -v xcodebuild >/dev/null || die "缺 Xcode"
 command -v node >/dev/null || die "缺 node"
-command -v brew >/dev/null || die "缺 Homebrew（要装 lld）"
-brew list lld >/dev/null 2>&1 || die "缺 lld：brew install lld（iSH 的 vdso/arm64 目标需要）"
+# lld：iSH 的 vdso/arm64 目标要用 `clang -fuse-ld=lld` 链接客户机 ELF。
+# Homebrew 的 lld 不是唯一来源：任何能在 PATH 里提供 `ld.lld` 的都行
+# （例如 Zig 自带 LLD：`zig ld.lld` 包一层 shim 即可，见 HANDOFF）。
+if ! command -v ld.lld >/dev/null 2>&1; then
+  command -v brew >/dev/null || die "缺 ld.lld：装 Homebrew 后 brew install lld，或把 Zig 的 ld.lld shim 进 PATH"
+  brew list lld >/dev/null 2>&1 || die "缺 lld：brew install lld（iSH 的 vdso/arm64 目标需要）"
+fi
 
 cd "$ROOT"
 
@@ -72,8 +77,10 @@ xcrun simctl install booted "$APP"
 log "启动 App（日志会实时打出来；Ctrl-C 结束查看）"
 DATA="$(xcrun simctl get_app_container booted "$BUNDLE_ID" data 2>/dev/null || true)"
 mkdir -p "$DATA/Documents/linuxvm" 2>/dev/null || true
+mkdir -p "$ROOT/build/ios" 2>/dev/null || true
+SIM_LOG="$ROOT/build/ios/sim-console.log"
 
-xcrun simctl launch --console-pty booted "$BUNDLE_ID" > /tmp/capinux-sim.log 2>&1 &
+xcrun simctl launch --console-pty booted "$BUNDLE_ID" > "$SIM_LOG" 2>&1 &
 LAUNCH_PID=$!
 sleep 3
 
@@ -87,5 +94,5 @@ touch "$DATA/Documents/linuxvm/swift.log" 2>/dev/null || true
 tail -n +1 -f "$DATA/Documents/linuxvm/swift.log" &
 TAIL_PID=$!
 
-trap 'kill "$LAUNCH_PID" "$TAIL_PID" 2>/dev/null || true; echo; echo "已停止。完整 sim 日志：/tmp/capinux-sim.log"' INT TERM
+trap 'kill "$LAUNCH_PID" "$TAIL_PID" 2>/dev/null || true; echo; echo "已停止。完整 sim 日志：$SIM_LOG"' INT TERM
 wait "$TAIL_PID" 2>/dev/null || true
