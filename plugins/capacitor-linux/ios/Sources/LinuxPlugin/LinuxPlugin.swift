@@ -52,6 +52,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     private var runningPids: Set<Int32> = []
     private var counter = 0
     private var execCounter = 0
+    /// 是否剥掉 ANSI 控制字符（默认 true；start({ ansiStrip:false }) 可看原始字节）。
+    private var ansiStrip = true
 
 
     /// 找到打进 App 的 `rootfs.tar`。
@@ -169,6 +171,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
+        ansiStrip = call.getBool("ansiStrip", true)
         let bootTimeoutMs = max(5000, call.getInt("bootTimeoutMs", 120000))
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let linuxDir = docs.appendingPathComponent("linuxvm")
@@ -511,7 +514,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     /// 把客户机输出转发成 `consoleOutput` 事件（终端 UI 用）。
     fileprivate func emitConsole(data: String, isStderr: Bool) {
         notifyListeners("consoleOutput", data: [
-            "data": data,
+            "data": ansiStrip ? capishStripAnsi(data) : data,
             "stream": isStderr ? "stderr" : "stdout"
         ])
     }
@@ -558,15 +561,18 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         timer.setEventHandler { collector.timeout() }
         timer.resume()
 
-        collector.onFinish = { ok in
+        collector.onFinish = { [weak self] ok in
             timer.cancel()
             ShellSink.shared.end()
             let durationMs = Int(Date().timeIntervalSince(started) * 1000)
+            let strip = self?.ansiStrip ?? true
+            let outText = strip ? capishStripAnsi(collector.stdout) : collector.stdout
+            let errText = strip ? capishStripAnsi(collector.stderr) : collector.stderr
             if !ok {
                 call.resolve([
                     "code": -3,
-                    "stdout": collector.stdout,
-                    "stderr": collector.stderr,
+                    "stdout": outText,
+                    "stderr": errText,
                     "durationMs": durationMs,
                     "timedOut": true,
                     "interrupted": false
@@ -575,8 +581,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             call.resolve([
                 "code": collector.code,
-                "stdout": collector.stdout,
-                "stderr": collector.stderr,
+                "stdout": outText,
+                "stderr": errText,
                 "durationMs": durationMs,
                 "timedOut": false,
                 "interrupted": false
@@ -586,6 +592,74 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
 }
 
+
+/// 剥掉终端控制字符（与 Android 的 `stripAnsi` 同一套规则）：
+/// CSI（ESC [ … 颜色/清屏）、OSC（ESC ] … BEL）、`\r`、退格、BEL 以及其它控制字符
+/// （包括 exec 协议的 0x1f 标记）；只保留 `\n` 和 `\t`。
+/// `start({ ansiStrip:false })` 可以关掉，拿原始字节。
+func capishStripAnsi(_ input: String) -> String {
+    if input.isEmpty { return input }
+    var out = String()
+    out.reserveCapacity(input.count)
+    let chars = Array(input.unicodeScalars)
+    var i = 0
+    while i < chars.count {
+        let c = chars[i]
+        if c.value == 0x1b {
+            if i + 1 >= chars.count { break }
+            let next = chars[i + 1]
+            if next == "[" {
+                i += 2
+                while i < chars.count {
+                    let cc = chars[i].value
+                    i += 1
+                    if cc >= 0x40 && cc <= 0x7e { break }
+                }
+                continue
+            }
+            if next == "]" {
+                i += 2
+                while i < chars.count {
+                    let ch = chars[i]
+                    if ch.value == 0x07 { i += 1; break }
+                    if ch.value == 0x1b && i + 1 < chars.count && chars[i + 1] == "\\" {
+                        i += 2
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+            i += 2
+            continue
+        }
+        // exec 协议标记：0x1f ... 0x1f（内部是 B<id> / E<id>:<code>）。
+        // 整段跳过，避免终端里看到 "B1" / "E1:0" 这种残渣。
+        if c.value == 0x1f {
+            i += 1
+            while i < chars.count {
+                let cc = chars[i]
+                i += 1
+                if cc.value == 0x1f { break }
+            }
+            continue
+        }
+        if c.value == 0x0d || c.value == 0x07 { i += 1; continue }
+        if c.value == 0x08 {
+            if !out.isEmpty { out.removeLast() }
+            i += 1
+            continue
+        }
+        // 其余控制字符（BEL、其它不可见字节）一律不进展示：只保留 \n 和 \t。
+        if c.value < 0x20 && c.value != 0x0a && c.value != 0x09 {
+            i += 1
+            continue
+        }
+        out.unicodeScalars.append(c)
+        i += 1
+    }
+    return out
+}
 
 /// 打诊断日志到 **stderr**：`simctl launch --console-pty` 只把 stderr 收进
 /// sim-console.log（Swift 的 print() 走 stdout，抓不到），CI 才能看到。

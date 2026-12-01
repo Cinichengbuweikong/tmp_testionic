@@ -516,6 +516,10 @@ Asbestos 线程码解释器（不生成机器码）+ **AArch64
   **默认构建正常包**（手动点按钮测试），要自动跑探针加 `--autotest`。
 - ✅ **`stop()` 不崩、可重新 `start()`**：stop 只杀客户机 shell/进程（不再复位 boot 状态），
   再次 start 会重新拉起 shell（实测新 shell pid 变化、`exec` 正常）。
+- ✅ **可见提示符**：shell 启动后输出 `root@alpine:/#`（`PS1=root@alpine:\w# `），作为“就绪”标志。
+- ✅ **`ansiStrip`（与 Android 对齐）**：`consoleOutput` 与 `exec` 的 stdout/stderr 默认剥掉
+  ANSI/控制字符（CSI、OSC、`\r`、退格、BEL、exec 标记的 `0x1f`），只留 `\n`/`\t`；
+  `start({ ansiStrip:false })` 可关闭。
 
 ### 2026-12-01 打通的三个根因（都别再踩）
 

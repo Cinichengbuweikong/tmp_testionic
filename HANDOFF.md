@@ -58,6 +58,19 @@
   （`shellPid:5`、`tty=/dev/pts/1`）；`exec('echo RESTART-$((2+3))')` → `RESTART-5`；
   App 全程不退出。
 
+### 追加修复（2026-12-02 00:45）：看得到提示符 + 剥掉 ANSI 控制字符
+
+- **App 里看不到 `root@... #` 提示符**：之前 `capish_shell_start()` 里把 `PS1` 设成了空串
+  （为了 exec 标记少点噪声）。现在改成 `PS1=root@alpine:\w# `、`PS2=> `，启动成功就能看到
+  `root@alpine:/#`，也顺便成为“VM 就绪”的可见标志。
+- **输出里的 `[1m` / 控制字符**：iOS 之前**没有实现** `ansiStrip`（Android 有）。
+  现在 Swift 侧补了 `capishStripAnsi()`：剥 CSI（`ESC[`…）、OSC（`ESC]`…）、`\r`、退格、BEL
+  以及其它控制字符（包括 exec 协议用的 `0x1f` 标记），只保留 `\n`/`\t`；
+  `consoleOutput` 事件与 `exec().stdout/stderr` 都过这个函数。
+  默认开启，`start({ ansiStrip:false })` 可拿原始字节（与 Android 语义一致）。
+- 实测：console 里 `has ESC: false / has CR: false`，提示符 `root@alpine:/# ` 正常出现；
+  exec stdout 变成干净的 `aarch64\n3.23.8\nIOS-7\n`。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

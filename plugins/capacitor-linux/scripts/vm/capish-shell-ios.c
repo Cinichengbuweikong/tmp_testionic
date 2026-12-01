@@ -169,7 +169,10 @@ int capish_shell_start(void) {
         "HOME=/root\0"
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\0"
         "TERM=xterm-256color\0"
-        "PS1=\0";
+        /* 给用户一个可见的 shell 提示符（之前是空的，App 里看不到“就绪”）。
+         * literal "root@alpine:<cwd># "，ash 会展开 \w。 */
+        "PS1=root@alpine:\\w# \0"
+        "PS2=> \0";
     err = do_execve("/bin/sh", 2, sh_argv, sh_envp);
     shell_log("do_execve(/bin/sh -i) -> %d", err);
     if (err < 0) {
