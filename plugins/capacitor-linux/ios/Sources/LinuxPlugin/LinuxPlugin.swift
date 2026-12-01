@@ -547,7 +547,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         //  - 客户机输出里出现结束标记 -> collector.onFinish(true)
         //  - 超过 timeoutMs            -> collector.timeout()  -> onFinish(false)
         // 两者都在主线程 resolve，只可能触发一次。
-        let timer = DispatchSource.makeTimerSource(queue: .main)
+        // 定时器放**后台队列**：主线程可能被 guest 的输出/解释器饿住，用 .main 会永远不触发。
+        let execQueue = DispatchQueue(label: "com.testionic.capinux.exec")
+        let timer = DispatchSource.makeTimerSource(queue: execQueue)
         timer.schedule(deadline: .now() + .milliseconds(timeoutMs))
         timer.setEventHandler { collector.timeout() }
         timer.resume()
