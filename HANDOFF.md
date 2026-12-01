@@ -1,3 +1,152 @@
+## 🌅 在 Mac mini 上继续（2026-12-01 晚，本地构建替代 GitHub CI）
+
+### 为什么换到本地
+
+GitHub 的 macOS runner **容量极不稳定**：同一份代码有时 `Queued` 20+ 分钟，
+有时直接 `The job was not acquired by Runner of type hosted`。
+而 iOS 这一环每次都要重编引擎（3–5 分钟）+ 建 App（1–2 分钟）+ 跑模拟器（2–4 分钟），
+在 CI 上排队等待的时间远超实际构建时间。**租一台 Apple Silicon Mac mini 自己跑，是最省时的方案**。
+
+### 硬件 / 系统要求（重要）
+
+- **必须是 Apple Silicon（M1/M2/M3/M4）**——我们只构建 `arm64` 切片，
+  上游 `asbestos/guest-arm64/gadgets-x86_64/` 不存在，**Intel Mac 编不出模拟器用的 x86_64 切片**；
+- macOS 13 以上；Xcode 16.x（Command Line Tools 也要）；
+- 磁盘 ≥ 20GB（引擎构建中间产物 ~2GB）；
+- 内存 8GB 够用，16GB 更稳（模拟器 + 解释器）。
+
+### 一次性准备
+
+```bash
+xcode-select --install                 # 若没装 CLT
+brew install node python@3.12 lld      # lld 是 iSH vdso/arm64 交叉链接必须的
+
+git clone https://github.com/Cinichengbuweikong/tmp_testionic.git
+cd tmp_testionic
+npm ci
+```
+
+GitHub token（拉私有库/看 CI 用）见 `.secrets/README.md` —— **token 只放本地 `.secrets/`，永不入库**。
+
+### 复刻 CI 的五步（本地命令）
+
+```bash
+# 1) 构建 iSH-ARM64 引擎 -> ios/CapISH.xcframework（首次约 3–5 分钟）
+bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
+
+# 2) rootfs（iOS 用 Alpine minirootfs，脚本会自动下；也可手动）
+bash plugins/capacitor-linux/scripts/fetch-linux-runtime.py   # Android 用（QEMU/内核/rootfs）
+# iOS 的 rootfs.tar：CI 是 curl 下来的，见 .github/workflows/ios.yml 的 "Fetch Alpine rootfs for iOS"
+
+# 3) web 资产（带 autotest 开关）
+VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=linux npm run build
+
+# 4) 同步原生工程
+npx cap sync ios
+
+# 5) 构建 + 装到模拟器
+xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+  -destination 'platform=iOS Simulator,name=iPhone 16' \
+  ARCHS=arm64 ONLY_ACTIVE_ARCH=NO EXCLUDED_ARCHS=x86_64 \
+  -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build
+```
+
+跑起来并抓日志：
+
+```bash
+xcrun simctl boot "iPhone 16" 2>/dev/null || true
+open -a Simulator
+APP=$(ls -d build/ios/Build/Products/Debug-iphonesimulator/App.app)
+xcrun simctl install booted "$APP"
+xcrun simctl launch --console-pty booted com.myapp.testionic &
+# 关键：App 自己的日志落在容器里，比 stderr 可靠
+DATA=$(xcrun simctl get_app_container booted com.myapp.testionic data)
+tail -f "$DATA/Documents/linuxvm/boot.log"    # C 侧（boot 全程 + 崩溃栈 + guest 输出前 200 字节）
+tail -f "$DATA/Documents/linuxvm/swift.log"   # Swift 侧（start/exec/STATE 汇总）
+```
+
+### 现在 iOS 到底卡在哪（最新结论，2026-12-01）
+
+**已经全绿的部分**：
+
+```
+mount_root 0 / become_first_process 0 / tty driver / 设备节点 / chdir / mount proc,devpts
+do_execve(/bin/sh -l) 0 / create_piped_stdio 0 / boot DONE state=2
+capish-shell: shell started, guest pid=2        ← 常驻交互 shell 起来了
+CRASHSTACK|(无)                                  ← 零崩溃
+```
+
+**唯一没通的一环**：`exec()` 的结果回不到 JS。
+证据：`STEPS|PLUGIN_STEP begin|`（JS 停在 `await Linux.start()` 之后没再前进），
+而同一轮 `BOOT_LOG` 显示 boot 已完成、shell 已启动 —— 说明是**结果回传**问题，不是 boot 问题。
+注意它在 `9eb3c38` 那轮**是通的**（`begin → start-done → listener-begin → listener-done`），
+所以这属于**主线程被 guest 拖住导致的时序问题**，不是逻辑错误。
+
+已做的两处加固（**尚未在 CI 上验证**，因为 runner 抢不到）：
+
+- `5268043`：`start()` 的 resolve 加 **3 秒后台兜底**（`ResolveOnce` 闸门，主线程没发出就从后台发）；
+- `8e84ea7`：`exec()` 的超时定时器从 `.main` 挪到**专用后台队列**（主线程被饿住时 `.main` 定时器永不触发）。
+
+**到 Mac mini 上第一件要做的**：本地跑一次（上面五步），看
+`swift.log` 里是否出现 `schedule resolve (main + 3s fallback)` 和
+`!!! 主线程 3s 内没发出 start() 结果 -> 从后台兜底 resolve`。若出现后者，
+说明主线程确实被 guest 占死，接下来要查 iSH 的解释器线程为什么会占满主线程。
+
+**如果 `start-done` 出现了但 `exec` 超时**（`STEPS` 里有 `exec-done`、`LINUXIOS` 里 `timedOut:true`）：
+说明管道方向没问题、只是客户机没回标记，下一步验：
+
+```js
+// 在模拟器里用 CDP 或改探针：先 write 一条简单命令
+await Linux.write({ data: 'echo HI\n' });
+// 看 consoleOutput 事件里有没有 "HI"
+```
+
+### 已知坑（都踩过，别再踩）
+
+| 坑 | 现象 | 处理 |
+|---|---|---|
+| Apple fortify | 客户机一跑 `uname` 就 SIGTRAP，栈在 `sys_uname` → `__memccpy_chk` | 引擎与 App 侧 C 文件都要 `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0` |
+| 缺 `ld.lld` | `vdso/arm64` 目标报 `invalid linker name in argument '-fuse-ld=lld'` | `brew install lld`（**独立 formula**），并把 `ld.lld` shim 进 PATH |
+| ninja 全量构建 | `tools/fakefsify`、`benchmark/*` 在 iOS 上链接失败 | 只构建 `.a` 目标（脚本已实现） |
+| init 用 `sh -l` | 早期直接把 App 带走（SIGABRT） | 现在配合设备节点 + fortify 修复后已不崩；真崩时用 `boot.log` 的 `CRASHSTACK` |
+| realfs 设备节点 | `device nodes created: 0/15`（iOS 沙盒禁止 mknod） | 客户机已能跑用户态；要彻底修必须走 **fakefs**（OpenMinis 的做法：`tools/fakefsify` 生成 `meta.db`） |
+| Intel Mac | x86_64 模拟器切片编不出 | 必须 Apple Silicon |
+| `simctl launch --console-pty` | 只抓 stderr，Swift `print()` 看不到 | 日志一律写文件（`boot.log` / `swift.log`） |
+| bash 3.2 | `$var` 后紧跟中文会被当成变量名 | 脚本里用 `${var}` |
+| GitHub runner | `The job was not acquired by Runner of type hosted` | 这就是要换本地的原因 |
+
+### 需要打包带走的（其实很少）
+
+**必须**：
+
+1. **仓库本身**（`git clone` 即可，所有代码与文档都已推送；`main` = `8e84ea7`）；
+2. `.secrets/github-token.txt`（自己写，git 已忽略）；
+3. 你自己的 `.env` / 签名文件之类（本插件不需要）。
+
+**不需要带**（脚本会自动下载/生成，别浪费时间拷贝）：
+
+- `plugins/capacitor-linux/ios/ish-vendor/`（OpenMinis 源码，脚本 `git clone`）；
+- `plugins/capacitor-linux/ios/ish-build/`（构建中间产物，2GB）；
+- `plugins/capacitor-linux/ios/CapISH.xcframework`（脚本生成，约 2MB；想省 3 分钟也可以手动拷过去）；
+- Alpine minirootfs / kernel / QEMU（`fetch-linux-runtime.py` 与 CI 脚本自动下）；
+- Pyodide 运行时（`fetch-python-runtime.mjs` 自动下）；
+- `node_modules`（`npm ci` 重建）。
+
+**可选带走（省时间）**：`plugins/capacitor-linux/ios/CapISH.xcframework`、
+以及 `plugins/capacitor-linux/ios/Sources/LinuxPlugin/Resources/rootfs.tar`（约 4MB）。
+
+### Android 侧（已完成，随时可回归验证）
+
+```bash
+# 构建 APK（需要 JDK 21 + Android SDK）
+cd android && ./gradlew assembleDebug
+# 真机验证：设备 32e93a6d（Redmi K30S / Android 10 / arm64）
+./gradlew installDebug && adb shell am start -n com.myapp.testionic/.MainActivity
+```
+
+功能状态见本文档更下面「Android 已完成」那张表（Alpine + QEMU、流式 IO、sendKey、
+持久化 `disk.img`、`forwardPorts`、`reset()`、`ansiStrip` 全部可用）。
+
 ## 进展（2026-11-30 21:30）：换引擎成功 + 崩溃已消除，卡在 JS 侧收尾
 
 ### 今天解决的三件大事
