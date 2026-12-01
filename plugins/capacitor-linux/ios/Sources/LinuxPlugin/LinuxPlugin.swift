@@ -260,7 +260,12 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             let bootLines = (try? String(contentsOfFile: bootLog, encoding: .utf8))?
                 .split(separator: "\n").count ?? 0
             capishLog("STATE startRc=\(startRc) state=\(capish_start_state()) shellPid=\(shellPid) bootLogLines=\(bootLines)")
+            // 主线程可能被 guest 的输出/解释器饿住（实测出现过 JS 拿不到结果）。
+            // 这里加一个"只生效一次"的闸门：主线程 3 秒内没发出结果，就从后台直接 resolve。
+            let once = ResolveOnce()
+            capishLog("schedule resolve (main + 3s fallback)")
             DispatchQueue.main.async {
+                guard once.claim() else { return }
                 self.engineReady = true
                 self.state = "running"
                 self.startedAt = Date()
@@ -278,6 +283,27 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                     "shellPid": Int(shellPid),
                     "booted": true
                 ])
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3.0) {
+                if once.claim() {
+                    capishLog("!!! 主线程 3s 内没发出 start() 结果 -> 从后台兜底 resolve")
+                    self.engineReady = true
+                    self.state = "running"
+                    self.startedAt = Date()
+                    call.resolve([
+                        "state": "running",
+                        "running": true,
+                        "memoryMb": 0,
+                        "cpus": 0,
+                        "consoleTty": "",
+                        "stderrTty": "",
+                        "persistence": "disk",
+                        "rootfsMode": "disk",
+                        "rootfsDir": rootDir,
+                        "shellPid": Int(shellPid),
+                        "booted": true
+                    ])
+                }
             }
         }
 
@@ -588,6 +614,20 @@ private func capishLog(_ message: String) {
 /// C 侧的回调是全局 C 函数指针（不能捕获上下文），所以经这个单例转发：
 /// - 平时 → `consoleOutput` 事件（给终端 UI 用）
 /// - `exec()` 期间 → 同时喂给当前收集器（按标记切分 stdout / 退出码）
+
+/// 只让第一个调用者通过的闸门（主线程 resolve 与后台兜底 resolve 竞争时用）。
+final class ResolveOnce {
+    private let lock = NSLock()
+    private var done = false
+
+    func claim() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
+    }
+}
+
 final class ShellSink {
     static let shared = ShellSink()
 

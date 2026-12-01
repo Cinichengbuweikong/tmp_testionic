@@ -12,6 +12,7 @@
  *
  * 之后：capish_shell_write() 写 stdin，capish_shell_kill() 发信号。
  *
+ * 宿主侧 start() 的 resolve 有 3s 后台兜底（主线程被 guest 饿住时也能回 JS）。
  * RETRIGGER: 2026-12-01 重新触发流水线（昨晚那次是 macOS runner 容量不足，代码未验证）。
  * 宿主侧 exec 是事件驱动的（结束标记/超时都走回调），不要用线程 wait —— 解释器线程会饿住全局队列。
  * 诊断：CI 里要把快的注解放最前面（慢命令会把 step 拖超时、导致后面注解全丢）。
