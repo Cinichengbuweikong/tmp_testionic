@@ -512,7 +512,10 @@ Asbestos 线程码解释器（不生成机器码）+ **AArch64
   `write('echo WRITE-$((5+5))\n')` 后在 `consoleOutput` 里收到 `WRITE-10`；
   `sendKey('ctrl+l')` 返回 `{written:1}`。
 - ✅ **一键脚本**：`scripts/dev-ios-local.sh`（Apple Silicon）完成 引擎 → web → `cap sync` →
-  `xcodebuild` → 模拟器安装/启动 → 实时日志。`--skip-engine` 复用已编好的 xcframework。
+  `xcodebuild` → 模拟器安装/启动 → 实时日志。`--skip-engine` 复用已编好的 xcframework；
+  **默认构建正常包**（手动点按钮测试），要自动跑探针加 `--autotest`。
+- ✅ **`stop()` 不崩、可重新 `start()`**：stop 只杀客户机 shell/进程（不再复位 boot 状态），
+  再次 start 会重新拉起 shell（实测新 shell pid 变化、`exec` 正常）。
 
 ### 2026-12-01 打通的三个根因（都别再踩）
 
@@ -538,8 +541,9 @@ Asbestos 线程码解释器（不生成机器码）+ **AArch64
 1. **设备节点仍是 0/15**（realfs + iOS 沙盒禁止 mknod）：`/dev/null`、`/dev/tty`、`/dev/ptmx`
    等路径不存在。`uname` / `cat` / `echo` / 内建命令不受影响，但依赖这些节点的程序可能报错。
    要彻底解决必须走 fakefs（`meta.db` + `tools/fakefsify`），这是下一步最大的工程。
-2. **`restart()` 目前不可靠**：init 任务只创建一次，重新 boot 会复用旧 pid 1；需要单独的
-   “reboot”设计（或把 boot 状态机做成一次性）。
+2. **进程内“重新 boot VM”仍不支持**：`stop()` 只杀客户机 shell/进程，`start()` 只重启 shell；
+   真正的 VM 重建（重新 `mount_root` / `become_first_process`）需要杀掉 App 重开。
+   `reset({deleteRootfs:true})` 之后同理，建议重启 App。
 3. bind mount 版 `getShareDir()`（现在只返回宿主 Documents 目录）。
 4. 真机（非模拟器）回归：代码签名、沙盒限制、看门狗行为都可能不同。
 5. 低端机的解释器 CPU 占用 / 内存观察（iSH 是进程内解释执行，和 Android QEMU 的

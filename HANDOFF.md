@@ -39,6 +39,25 @@
    - Swift 里 `"\r\n"` 是**一个** Character（字素簇），`removeFirst(2)` 会把命令输出的第一个
      字符也删掉（实测 `aarch64` → `arch64`）。**改成 `removeFirst()`**。
 
+### 追加修复（2026-12-02 00:20）：点“关闭”闪退 + 手动测试
+
+- **现象**：`dev-ios-local.sh` 装出来的包（`VITE_AUTOTEST=1`）启动时**自动跑探针并 `start()`**，
+  用户回到 UI 点“启动”只会得到 `ALREADY_RUNNING`；点“关闭”则 **App 闪退**。
+- **闪退根因**：`stop()` → `capish_shell_kill()` → `sys_kill()` → `kill_task()` 会解引用
+  线程局部变量 `current->uid` 做权限检查；Capacitor 的插件方法跑在 GCD 的 bridge 队列线程上，
+  那里 `current == NULL` → 空指针 SIGSEGV。
+- **修法**：
+  1. `capish_shell_kill()` 临时把 `current` 指向 boot 时保存的 init（pid 1、uid 0 = superuser），
+     调用完立即还原；
+  2. `stop()/restart()` 不再 `capish_reset_state()`：iSH 的 boot（mount_root /
+     become_first_process）是**进程级一次性初始化**，复位后重新 boot 未验证。
+     保留 boot 状态，`start()` 时 `capish_boot_sync()` 看到 `state=2` 直接跳过，
+     `capish_shell_start()` 重新拉起 shell；
+  3. `dev-ios-local.sh` 默认构建**正常包**（不自动跑探针），要 CI 式验证加 `--autotest`。
+- **实测**：`stop → {"state":"stopped","running":false}`；`start` 重启 shell
+  （`shellPid:5`、`tty=/dev/pts/1`）；`exec('echo RESTART-$((2+3))')` → `RESTART-5`；
+  App 全程不退出。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |
@@ -121,8 +140,8 @@ PLUGIN_AUTOTEST_RESULT {"ok":true, ...}
 2. **fakefs + 设备节点**：`device nodes created: 0/15` 仍是 realfs 的硬限制
    （iOS 沙盒不允许 mknod）。`/dev/null`、`/dev/tty` 等路径不存在，基本命令不受影响，
    但很多程序会踩到。OpenMinis 的做法是 fakefs（`tools/fakefsify` 生成 `meta.db`）。
-3. **`restart()` 重新设计**：init 任务只创建一次，重新 boot 会复用旧 pid 1；
-   现在 stop 后 restart 的行为未验证。
+3. **进程内重新 boot 仍不支持**：`stop()` 只杀 shell/进程，`start()` 只重启 shell；
+   真正的 VM 重建（重新 mount_root / become_first_process）需要杀掉 App 重开。
 4. **bind mount 共享目录**：`getShareDir()` 目前只返回宿主 Documents。
 5. **CI**：本地已全通，GitHub 的 `ios.yml`/`ios-ish.yml` 可以保留为可选（runner 仍不稳）。
 

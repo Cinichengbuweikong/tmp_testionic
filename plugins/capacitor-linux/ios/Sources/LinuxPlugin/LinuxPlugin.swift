@@ -334,14 +334,16 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func stop(_ call: CAPPluginCall) {
-        // iOS 没有"关机"：iSH 是进程内模拟，只能杀掉还活着的客户机进程，
-        // 并把 boot 状态复位，这样下次 start() 会重新 boot。
+        // iOS 没有"关机"：iSH 是进程内模拟，只能杀掉客户机 shell/进程。
+        // ⚠️ 不要 capish_reset_state()：iSH 的 boot（mount_root/become_first_process）
+        // 是**进程级的一次性初始化**，复位后重新 boot 未经验证，容易把 App 带走。
+        // 保留 boot 状态；再次 start() 时 capish_start_sync() 看到 state=2 会直接跳过，
+        // 只重新拉起常驻 shell（capish_shell_start 支持幂等/重启）。
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
         runningPids.removeAll()
         _ = capish_shell_kill_wrapper(9)
-        capish_reset_state()
         engineReady = false
         state = "stopped"
         startedAt = nil
@@ -402,15 +404,16 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func restart(_ call: CAPPluginCall) {
+        // 只重启客户机 shell；boot 状态保留（原因见 stop() 的注释）。
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
         runningPids.removeAll()
-        capish_reset_state()
+        _ = capish_shell_kill_wrapper(9)
         engineReady = false
         state = "stopped"
         startedAt = nil
-        // restart 语义：复位后重新走 start()，保持与 Android 一致
+        // start() 会走 capish_start_sync()（state=2 时直接跳过）→ 重新拉 shell
         start(call)
     }
 

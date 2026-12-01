@@ -48,6 +48,9 @@ typedef void (*capish_shell_out_cb)(const char *data, int len, int is_stderr);
 
 static capish_shell_out_cb g_out_cb = NULL;
 static struct tty *g_tty = NULL;
+/* boot 时那条线程上的 init 任务（pid 1）；Capacitor 的插件线程没有 current，
+ * kill 时需要它来做权限检查（见 capish_shell_kill）。 */
+static struct task *g_init_task = NULL;
 static _Atomic int g_shell_pid = -1;
 static _Atomic int g_shell_alive = 0;
 
@@ -122,6 +125,9 @@ int capish_shell_start(void) {
     }
 
     struct task *saved_current = current;
+    if (g_init_task == NULL) {
+        g_init_task = saved_current;
+    }
     int err = become_new_init_child();
     if (err < 0) {
         shell_log("become_new_init_child failed: %d", err);
@@ -205,7 +211,26 @@ int capish_shell_kill(int signal_number) {
     if (signal_number == 9) {
         atomic_store(&g_shell_alive, 0);
     }
-    /* iSH 内部：sys_kill(pid, sig)（声明在 kernel/signal.h，返回 0 表示成功） */
-    dword_t rc = sys_kill((pid_t_) pid, (dword_t) signal_number);
+
+    /* ⚠️ iSH 的 sys_kill -> kill_task() 会解引用线程局部变量 `current->uid` 做权限检查。
+     * Capacitor 的插件方法跑在 GCD 的 bridge 队列线程上，那里 `current` 是 NULL ——
+     * 直接在 Swift 的 stop() 里调用会 SIGSEGV，表现就是“点关闭 App 闪退”。
+     * 这里临时把 current 指向 init（pid 1，uid 0 = superuser），调用完立刻还原。
+     * 只读 current 的权限字段，不跑任何 guest 代码，安全。 */
+    struct task *saved_current = current;
+    if (current == NULL) {
+        current = g_init_task;
+    }
+    dword_t rc = _ENOSYS;
+    if (current != NULL) {
+        rc = sys_kill((pid_t_) pid, (dword_t) signal_number);
+    } else {
+        shell_log("kill(%d) skipped: no init task context", pid);
+    }
+    current = saved_current;
+
+    if (signal_number == 9) {
+        atomic_store(&g_shell_pid, -1);
+    }
     return rc == 0 ? 0 : -1;
 }

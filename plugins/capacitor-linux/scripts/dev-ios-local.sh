@@ -21,7 +21,16 @@ ROOT="$(cd "$PLUGIN_DIR/../.." && pwd)"
 SIM_NAME="${SIM_NAME:-iPhone 16}"
 BUNDLE_ID="com.myapp.testionic"
 SKIP_ENGINE=0
-[ "${1:-}" = "--skip-engine" ] && SKIP_ENGINE=1
+AUTOTEST=0
+# 用法：--skip-engine 复用已编好的 xcframework；--autotest 构建 CI 式自动探针
+# （默认不自动跑：App 启动后停在插件测试页，由人点“启动/关闭”验证 UI）
+for arg in "$@"; do
+  case "$arg" in
+    --skip-engine) SKIP_ENGINE=1 ;;
+    --autotest) AUTOTEST=1 ;;
+    *) echo "未知参数：$arg（可用：--skip-engine / --autotest）" >&2; exit 2 ;;
+  esac
+done
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -50,9 +59,14 @@ else
   [ -d "$PLUGIN_DIR/ios/CapISH.xcframework" ] || die "没有现成的 CapISH.xcframework，去掉 --skip-engine"
 fi
 
-# ---- 2) web 资产（带 autotest 开关，只跑 Linux 探针）----
-log "2/5 构建 web 资产"
-VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=linux npm run build
+# ---- 2) web 资产 ----
+if [ "$AUTOTEST" -eq 1 ]; then
+  log "2/5 构建 web 资产（autotest：启动后自动跑 Linux 探针）"
+  VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=linux npm run build
+else
+  log "2/5 构建 web 资产（正常构建，手动点按钮测试）"
+  npm run build
+fi
 
 # ---- 3) 同步原生工程 ----
 log "3/5 cap sync ios"
