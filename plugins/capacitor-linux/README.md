@@ -520,6 +520,9 @@ Asbestos 线程码解释器（不生成机器码）+ **AArch64
 - ✅ **`ansiStrip`（与 Android 对齐）**：`consoleOutput` 与 `exec` 的 stdout/stderr 默认剥掉
   ANSI/控制字符（CSI、OSC、`\r`、退格、BEL、exec 标记的 `0x1f`），只留 `\n`/`\t`；
   `start({ ansiStrip:false })` 可关闭。
+- ✅ **Ctrl-D / EOF**：修了 vendored iSH 的 `sendfile`（对 tty 返回 `EINVAL`，与 Linux 一致）。
+  之前 busybox `cat` 的 sendfile 循环会把 Ctrl-D 的 EOF 吞在一次“有数据”的返回里，
+  `cat` 永远不退出；补丁在 `scripts/patches/ish-sendfile-tty-einval.patch`，构建脚本自动 apply。
 - ✅ **网络 + apk**：客户机 socket 走宿主；启动时自动补 `/etc/resolv.conf`。
   实测全新安装后 `apk add --no-cache python3` 成功（Python 3.12.16，REPL/`input()` 都正常），
   `apk add file` 也能用。
@@ -545,6 +548,29 @@ Asbestos 线程码解释器（不生成机器码）+ **AArch64
    留在 buffer 里、导致输出被截断/混入标记；另外 `"\r\n"` 在 Swift 里是**一个** Character
    （字素簇），`removeFirst(2)` 会多删一个字符。现在改成“收到完整结束标记后一次性解析”，
    并且只用 `removeFirst()` 去掉 begin 行后的第一个换行。
+
+### 客户机网络与 DNS（`apk add` 为什么一开始会失败）
+
+iSH 客户机的 socket 是**直接走宿主**的（TCP/UDP/DNS/HTTPS 都通），但 musl 做 DNS 解析时只读
+`/etc/resolv.conf`。**Alpine minirootfs 里这个文件是空文件**，所以第一次 `apk add` 会报：
+
+```
+WARNING: fetching ...: DNS: transient error (try again later)
+ERROR: unable to select packages
+```
+
+插件现在的处理：`LinuxPlugin.ensureGuestResolvConf()` 在 rootfs 解包完成后检查
+`<Documents>/linuxvm/ish-root/etc/resolv.conf`，**为空才写**默认值，用户自己改过就不覆盖：
+
+```
+nameserver 223.5.5.5
+nameserver 119.29.29.29
+nameserver 1.1.1.1
+```
+
+想换 DNS 就直接改这个文件（realfs，宿主上就是普通文件），下次 `start()` 不会覆盖它。
+实测（模拟器、全新安装）：`apk add --no-cache python3` 成功，`python3` REPL、`input()`、
+`apk add file` 都正常。
 
 ### 还没做
 

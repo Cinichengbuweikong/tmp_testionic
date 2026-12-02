@@ -168,6 +168,21 @@ ISH_SRC="$VENDOR"
 [[ -f "$ISH_SRC/meson.build" ]] || die "源码里没有 meson.build"
 [[ -f "$ISH_SRC/app/ISHShellExecutor.h" ]] || die "源码里没有 app/ISHShellExecutor.h"
 
+# ---- 本地补丁（vendored iSH 的 bug 修复）----
+# 目前只有一条：sendfile 对 tty 返回 EINVAL（Linux 行为），修 busybox cat 的 Ctrl-D EOF。
+PATCH_DIR="$HERE/patches"
+if [ -d "$PATCH_DIR" ]; then
+  for p in "$PATCH_DIR"/*.patch; do
+    [ -f "$p" ] || continue
+    if git -C "$VENDOR" apply --check "$p" >>"$LOG" 2>&1; then
+      git -C "$VENDOR" apply "$p" >>"$LOG" 2>&1 || die "apply 补丁失败：$(basename "$p")"
+      log "已应用补丁：$(basename "$p")"
+    else
+      log "补丁已应用或不可用（跳过）：$(basename "$p")"
+    fi
+  done
+fi
+
 mkdir -p "$HEADERS"
 cp "$ISH_SRC/app/ISHShellExecutor.h" "$HEADERS/" || die "复制 ISHShellExecutor.h 失败"
 BRIDGE_INCLUDE="$PLUGIN_DIR/ios/Sources/CapISHBridge/include"

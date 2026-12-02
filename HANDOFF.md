@@ -102,14 +102,27 @@
   - `python3 -c "print(6*7)"` → `42`；`sys.stdin.isatty()` → `True`
   - 交互式 `python3` REPL：`>>> print(6*7)` → `42`，`exit()` 正常退出
   - `read x` + `write('hello-stdin\n')` → `GOT-hello-stdin`（shell 内建也能读 stdin）
-  - `cat` + `write('line-ABC\n')` → 回显 + 输出（**注意**：`cat` 里 Ctrl-D 偶尔不结束；
-    `read` 的 Ctrl-D 正常，见下）
+  - `cat` + `write('line-ABC\n')` → 回显 + 输出（**注意**：`cat` 的 Ctrl-D 当时不结束，后已修，见 10:05 一节）
   - `apk add file` → `file-5.46`，`file --version` 正常
 - **tty 状态实测**（跑子进程时 `stty -a`）：`isig icanon iexten echo ...`
   —— ash 的行编辑器在子进程运行时会恢复 canonical 模式，所以 Ctrl-C / Ctrl-D / 行规程都有效。
-  （`cat` 的 Ctrl-D 偶发问题还需要单独看，可能是 iSH tty_read 的 EOF 时序。）
+  （`cat` 的 Ctrl-D 曾因 sendfile 吞 EOF，已用 vendored 补丁修掉，见 10:05 一节。）
 - 未做：apk 安装出来的 **绝对符号链接**在 realfs 下目前能正确解析（python3 可用），
   但如果遇到某个包的链接指到宿主路径，需要后续在 rootfs 解包/安装后做一次 `make_link_relative`。
+
+### 追加修复（2026-12-02 10:05）：Ctrl-D / EOF（vendored sendfile 补丁）
+
+- **现象**：`cat` 里按 Ctrl-D 不退出，后续输入全被 cat 吃掉；但 shell 内建 `read` 的 Ctrl-D 正常。
+- **根因**：busybox `cat` 优先走 `sendfile(dst=1, src=0, 16MB)`。iSH 的 `sys_sendfile64` 允许
+  in_fd 是 tty，内部循环先读到 `line-ABC`（9 字节）再阻塞；Ctrl-D 让**这次** sendfile 以
+  “已复制 9 字节”返回，cat 以为还能继续读，下一次 sendfile 又阻塞 —— EOF 就这样被吞掉了。
+  Linux 上 `sendfile()` 对 tty 返回 `EINVAL`，busybox 会退回 `read()` 循环，EOF 正常。
+- **修法**：给 vendored iSH 打补丁（`scripts/patches/ish-sendfile-tty-einval.patch`）：
+  - `fs/tty.c` 加 `bool fd_is_tty(struct fd *)`（比较 `fd->ops == &tty_dev.fd`）；
+  - `kernel/fs.c` 的 `sys_sendfile64()` 在 in_fd 是 tty 时返回 `_EINVAL`；
+  - `fetch-ish-ios-runtime.sh` 在 clone/复用源码后自动 `git apply`（已应用则跳过）。
+- **实测**：`cat` → `line-ABC` → `Ctrl-D` → 回到 `root@alpine:/#`，接着 `echo AFTER-CAT1`
+  正常执行；`read` 的 EOF、python3 REPL 都不受影响。
 
 ### 改动清单（2026-12-02）
 

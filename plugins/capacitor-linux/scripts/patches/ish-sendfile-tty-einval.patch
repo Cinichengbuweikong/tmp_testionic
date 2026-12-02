@@ -1,0 +1,33 @@
+diff --git a/fs/tty.c b/fs/tty.c
+index b289a74..140987d 100644
+--- a/fs/tty.c
++++ b/fs/tty.c
+@@ -831,3 +831,8 @@ struct dev_ops tty_dev = {
+     .fd.ioctl_size = tty_ioctl_size,
+     .fd.ioctl = tty_ioctl,
+ };
++
++/* 判断一个 fd 是不是 tty：用来让 sendfile 对 tty 返回 EINVAL（Linux 行为） */
++bool fd_is_tty(struct fd *fd) {
++    return fd != NULL && fd->ops == &tty_dev.fd;
++}
+diff --git a/kernel/fs.c b/kernel/fs.c
+index 554d822..1b967bf 100644
+--- a/kernel/fs.c
++++ b/kernel/fs.c
+@@ -1326,6 +1326,15 @@ dword_t sys_sendfile64(fd_t out_fd, fd_t in_fd, addr_t offset_addr, dword_t coun
+     if (!out->ops->write)
+         return _EINVAL;
+ 
++    /* Linux 的 sendfile() 只支持 in_fd 是普通文件；tty/pipe 会返回 EINVAL。
++     * iSH 之前允许 tty，导致 busybox cat 的 sendfile 循环把 Ctrl-D 的 EOF
++     * 吞在“有数据”的那次返回里（cat 永远不退出）。 */
++    {
++        extern bool fd_is_tty(struct fd *fd);
++        if (fd_is_tty(in))
++            return _EINVAL;
++    }
++
+     off_t_ offset = -1;
+     if (offset_addr != 0) {
+         if (user_get(offset_addr, offset))
