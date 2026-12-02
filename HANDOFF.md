@@ -251,6 +251,18 @@ iOS：
   本轮未修，已记录在 README 第 13 节（13.1 现象、13.3 #9）。
 - README 新增第 13 节：Android 稳定性审计（13.1 ANSI、13.2 本轮已修、13.3 仍存在、13.4 验证状态）。
 
+### 追加（2026-12-02 11:50）：第二轮 iOS 状态机 / 部分写
+
+- **shell 被客户机 `kill -9`**：C 的 `capish_shell_pid()` 每次取 pid 都查 `pid_get_task()`，
+  死 pid 直接清成 -1；tty cleanup 也清 `alive/pid`。Swift `start()` 允许
+  `state=running && pid<=0` 重新拉 shell，`getStatus()` 回落 stopped。
+- **已 boot 后换 rootfs 路径/删目录**：`start()` 检测到 `needExtract && bootState==2`
+  直接 `RESTART_APP_REQUIRED`，不再删 `ish-root`（避免破坏正在用的 mount/fd）。
+- **部分写入**：`write()` / `exec()` 的包装行若没写完整，返回 `WRITE_PARTIAL`
+  而不是静默丢尾部（C 层已循环写 0.5s，通常不会触发）。
+- 实测：`kill -9 $$` → `getStatus` = stopped/pid -1 → `start()` 新 shell pid=3 →
+  `ALIVE-2`；`start({rootfsArchivePath:'/tmp/...missing'})` 被拒；再 start → `FINAL-4`。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

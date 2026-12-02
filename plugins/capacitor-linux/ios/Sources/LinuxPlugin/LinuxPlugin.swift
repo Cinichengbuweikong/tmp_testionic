@@ -168,11 +168,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     /// getStatus()/stop() 共用的状态结构，保证两边返回同一套字段。
     private func statusPayload() -> [String: Any] {
         // shell 可能已经被外部杀掉（guest 崩溃/进程退出），不要还报 running。
-        var effectiveState = state
         let shellPid = capish_shell_pid_wrapper()
-        if effectiveState == "running" && shellPid <= 0 {
-            effectiveState = "stopped"
+        if state == "running" && shellPid <= 0 {
+            state = "stopped"
         }
+        var effectiveState = state
         var payload: [String: Any] = [
             "state": effectiveState,
             "running": shellPid > 0,
@@ -206,9 +206,19 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         // 并发 start 的保护：boot 在串行队列上跑，重复调用必须早退，
         // 否则第二个 call 会覆盖状态、并把 boot.log 清掉。
-        if state == "starting" || state == "running" {
+        if state == "starting" {
             call.reject("ALREADY_RUNNING: state=\(state)", "ALREADY_RUNNING")
             return
+        }
+        if state == "running" && capish_shell_pid_wrapper() > 0 {
+            call.reject("ALREADY_RUNNING: state=\(state)", "ALREADY_RUNNING")
+            return
+        }
+        if state == "running" {
+            // shell 被外部杀了（guest 崩溃/kill -9），进程还在但 state 还是 running；
+            // 允许 start() 重新拉起常驻 shell，而不是永远 ALREADY_RUNNING。
+            capishLog("start(): state=running but shell pid<=0, restarting shell")
+            state = "stopped"
         }
         // iSH 的 boot 是进程级一次性初始化：
         //  - 正在 boot（1）不能再进；
@@ -258,11 +268,24 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             // 1) 首次启动：解包 rootfs。用 marker 文件判断，避免"解到一半也认为完成"。
             let marker = linuxDir.appendingPathComponent(".rootfs-ok").path
             let needExtract: Bool = {
+                // rootfs 目录被手动删掉、但 marker 还在时也要重新解包。
+                guard FileManager.default.fileExists(atPath: rootDir) else { return true }
                 guard FileManager.default.fileExists(atPath: marker) else { return true }
                 // 注意别叫 done：外层有个 DispatchGroup 同名，容易遮蔽出错
                 let recorded = (try? String(contentsOfFile: marker, encoding: .utf8)) ?? ""
                 return recorded.trimmingCharacters(in: .whitespacesAndNewlines) != archivePath
             }()
+            if needExtract && capish_start_state() == 2 {
+                // iSH 已经 boot 过：此时删 ish-root 再解包会破坏正在使用的 mount/fd，
+                // 只能重启 App 后重新解包。
+                guard settle.claim() else { return }
+                DispatchQueue.main.async {
+                    self.state = "stopped"
+                    call.reject("RESTART_APP_REQUIRED: 已 boot 的进程内 VM 不能替换/重新解包 rootfs；"
+                                + "请重启 App 后再 start()", "RESTART_APP_REQUIRED")
+                }
+                return
+            }
             if needExtract {
                 guard FileManager.default.fileExists(atPath: archivePath) else {
                     guard settle.claim() else { return }
@@ -561,8 +584,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let base = buf.baseAddress else { return -1 }
             return capish_shell_write_wrapper(base, Int32(buf.count))
         }
-        if written < 0 {
-            call.reject("WRITE_FAILED", "WRITE_FAILED")
+        if written < 0 || Int(written) < bytes.count {
+            call.reject("WRITE_PARTIAL: 只写入 \(written)/\(bytes.count) 字节（客户机没及时消费 pty）",
+                        "WRITE_PARTIAL")
             return
         }
         if bytes.count == 1 && (bytes[0] == 0x03 || bytes[0] == 0x1c) {
@@ -713,11 +737,12 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return capish_shell_write_quiet_wrapper(base, Int32(buf.count))
         }
         let started = Date()
-        if written < 0 {
+        if written < 0 || Int(written) < bytes.count {
             // 一定要把收集器释放掉，否则后续所有 exec 都会一直 BUSY。
             ShellSink.shared.end()
             ShellSink.shared.clearEcho()
-            call.reject("WRITE_FAILED: 无法写入客户机 shell", "WRITE_FAILED")
+            call.reject("WRITE_FAILED: 无法完整写入客户机 shell (\(written)/\(bytes.count) bytes)",
+                        "WRITE_FAILED")
             return
         }
         // 事件驱动：**不阻塞任何线程**。

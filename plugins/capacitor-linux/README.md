@@ -619,11 +619,12 @@ nameserver 1.1.1.1
 | `consoleOutput` 的 stream | stdout/stderr 两条独立串口 | PTY 合并，`stream` 恒为 `stdout`；`exec().stderr` 恒空 |
 | `vmState` / `vmExited` / `engineLog` | 有 | **不发**（监听器不会触发） |
 | `exec` 超时 | 超时先发 Ctrl-C，必要时杀进程 | 超时先发 Ctrl-C，能继续用；`timedOut:true`、`code=-3`；`sendKey('ctrl+c')`/`break` 返回 `code:130,interrupted:true` |
-| `write({ encoding:'base64' })` | 支持 | 只支持 UTF-8 文本 |
+| `write({ encoding:'base64' })` | 支持 | ✅ 支持 UTF-8 / base64 |
 | `getShareDir()` | 9p 双向 `/mnt/host` | ✅ realfs 把 `<Documents>/linuxvm/share` 挂到 `/mnt/host`（双向实时；无 `hostEntries`） |
 | `memoryMb` / `cpus` / `diskSizeMb` / `rootfsMode` / `forwardPorts` | 支持 | **忽略**（进程内模拟，固定 realfs） |
 | rootfs 持久化 | ram/disk 可选，`disk.img` | `Documents/linuxvm/ish-root` 天然持久，但**重装 App 会重新解包**；没有 `disk.img` |
 | `reset()` | 重建 VM | 只删文件 + 杀 shell；**已 boot 时 `deleteRootfs:true` 会被拒绝**（RESTART_APP_REQUIRED），需重启 App |
+| `start({rootfsArchivePath})` | 可换 rootfs 重启 | 已 boot 后换路径/目录被删会拒绝（RESTART_APP_REQUIRED），避免破坏正在用的 mount/fd |
 | 崩溃隔离 | QEMU 独立进程 | 客户机在 App 进程内（`isolation:none`）：**客户机用户态程序崩溃**通常只杀该 guest 任务（iSH 会模拟信号），App 还活着；但 **guest 内核级 panic / iSH 的 `die()`·assert / 解释器 bug** 等价于宿主 abort，App 会一起挂；guest 吃满内存则可能被 iOS jetsam 杀掉 |
 | `exec` 并发 | 单 worker 串行排队 | 第二个 `exec()` 立即 `BUSY` reject（不会排队） |
 | 设备节点 | init 创建 | **0/15**（iSH realfs + iOS 禁 mknod），`/dev/null` 等缺失 |

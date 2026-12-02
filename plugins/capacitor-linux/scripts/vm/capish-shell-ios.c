@@ -59,11 +59,19 @@ void capish_shell_set_output_cb(capish_shell_out_cb cb) {
 }
 
 int capish_shell_pid(void) {
-    return atomic_load(&g_shell_pid);
+    int pid = atomic_load(&g_shell_pid);
+    // shell 可能在客户机里被 kill -9；tty cleanup 不一定已经跑过。
+    // 每次取 pid 都查一下任务表，死 pid 直接清成 -1，避免 Swift 侧误判 ALREADY_RUNNING。
+    if (pid > 0 && pid_get_task((dword_t) pid) == NULL) {
+        atomic_store(&g_shell_alive, 0);
+        atomic_store(&g_shell_pid, -1);
+        return -1;
+    }
+    return pid;
 }
 
 int capish_shell_alive(void) {
-    return atomic_load(&g_shell_alive);
+    return capish_shell_pid() > 0 && atomic_load(&g_shell_alive);
 }
 
 static void shell_log(const char *fmt, ...) {
@@ -104,6 +112,10 @@ static void capish_tty_cleanup(struct tty *tty) {
     shell_log("tty cleanup (num=%d)", tty != NULL ? tty->num : -1);
     if (g_tty == tty) {
         g_tty = NULL;
+        /* shell 退出后 tty 引用归零：把 alive/pid 清掉，
+         * 否则下一次 capish_shell_start() 会把已死的 pid 当活的返回。 */
+        atomic_store(&g_shell_alive, 0);
+        atomic_store(&g_shell_pid, -1);
     }
 }
 
@@ -121,7 +133,13 @@ static struct tty_driver capish_tty_driver = {
 int capish_shell_start(void) {
     int existing = atomic_load(&g_shell_pid);
     if (existing > 0 && atomic_load(&g_shell_alive)) {
-        return existing;
+        // 客户机里 kill -9 shell 时，tty cleanup 可能还没跑；直接查任务表，
+        // 确认 pid 仍然活着，避免把死 pid 当常驻 shell 返回给 Swift。
+        if (pid_get_task((dword_t) existing) != NULL) {
+            return existing;
+        }
+        atomic_store(&g_shell_alive, 0);
+        atomic_store(&g_shell_pid, -1);
     }
 
     struct task *saved_current = current;
