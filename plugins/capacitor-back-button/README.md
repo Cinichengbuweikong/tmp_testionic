@@ -1,7 +1,8 @@
 # capacitor-back-button
 
-Capacitor 返回键插件：**接管 Android 硬件返回键**，把它变成 JS 事件，让前端（Vue Router / React Router 等）决定"回上一级路由"还是"退出 / 最小化"。
-作用等价于 Flutter 的 `PopScope`。
+Capacitor 返回键插件：**接管 Android 硬件返回键，以及 iOS 的左边缘侧滑手势**，把它们变成
+同一个 JS `backButton` 事件，让前端（Vue Router / React Router 等）决定"回上一级路由"还是
+"退出 / 最小化"。作用等价于 Flutter 的 `PopScope`。
 
 > 默认**不拦截**（保持系统行为：返回键直接退出 App）。调用 `enable()` 后才接管。
 
@@ -10,6 +11,11 @@ Capacitor 返回键插件：**接管 Android 硬件返回键**，把它变成 JS
 Capacitor 的 WebView 在 Android 上默认不处理返回键：按返回键会**直接退出 App**，
 而不是像浏览器那样回退前端路由。对于多级页面的 App（商城、设置页、详情页），
 这会直接导致"按返回，应用没了"。
+
+iOS 没有硬件返回键，但用户会习惯性地从屏幕左边缘右滑返回。WKWebView 自带的
+`allowsBackForwardNavigationGestures` 只对整页历史有效，Vue Router 这类 SPA 的
+`pushState` 路由不会触发；本插件用一个 native 边缘手势 + JS 兜底，把侧滑统一变成
+`backButton` 事件，**不替 JS 自动导航**。
 
 ## 安装
 
@@ -56,7 +62,7 @@ await handle.remove();
 | `goBack()` | `{ wentBack: boolean }` | 让 WebView 回退一页 |
 | `exitApp()` | `void` | 退出 App（**iOS 会 reject**） |
 | `minimizeApp()` | `void` | 退到后台（Android `moveTaskToBack`；iOS 不做任何动作） |
-| `setSwipeBackEnabled({ enabled })` | `{ enabled }` | **iOS**：开关 WKWebView 侧滑返回手势（Android 固定 false） |
+| `setSwipeBackEnabled({ enabled })` | `{ enabled }` | **iOS**：开关左边缘侧滑手势（只派发 `backButton`，Android 固定 false） |
 | `getSwipeBackEnabled()` | `{ enabled }` | 读取侧滑手势开关（Android 恒 false） |
 | `addListener('backButton', cb)` | `PluginListenerHandle` | 监听返回键；载荷 `{ canGoBack }` |
 | `removeAllListeners()` | `void` | 移除所有监听 |
@@ -69,7 +75,8 @@ await handle.remove();
 - **返回**：
   - `enabled`：操作完成后是否处于拦截状态。
     - Android：`true` 表示已接管返回键（返回键只会派发 `backButton` 事件，不再退出/回退）；
-    - iOS：仅表示插件内部状态，同时会**自动开启**侧滑返回手势；
+    - iOS：插件内部状态，同时会**自动开启**左边缘侧滑手势；手势只派发 `backButton` 事件，
+      **不会自动导航**；
     - Web：只记录状态（无法真正拦截浏览器后退）。
 
 ```ts
@@ -134,7 +141,8 @@ const { enabled } = await BackButton.enable(); // true
 
 - **返回**：
   - `enabled`：实际生效的开关状态。
-    - iOS：返回你设置的值（并立即作用到 WKWebView 的 `allowsBackForwardNavigationGestures`）；
+    - iOS：返回你设置的值，并立即安装/移除 `UIScreenEdgePanGestureRecognizer`（以及 JS 兜底）；
+      识别到滑动只派发 `backButton` 事件，不自动导航；
     - Android：**恒为 `false`**（Android 没有这个手势，调用无效果）。
 
 ```ts
@@ -177,7 +185,8 @@ const handle = await BackButton.addListener('backButton', (event) => {
 ```
 
 > 只有在 `enable()` 之后才会收到事件；可以注册多个监听器，都会收到同一事件。
-> iOS / Web 上不会触发该事件（iOS 没有硬件返回键）。
+> iOS 没有硬件返回键，但 `enable()` 后**左边缘侧滑会派发同一个 `backButton` 事件**；
+> Web 端不会触发该事件。
 
 ### `removeAllListeners()` → `Promise<void>`
 
@@ -200,7 +209,7 @@ const handle = await BackButton.addListener('backButton', (event) => {
 | 能力 | Android | iOS | Web |
 | --- | --- | --- | --- |
 | 拦截硬件返回键 | ✅ `OnBackPressedCallback` | ❌（系统没有硬件返回键） | ❌（无法拦截浏览器后退） |
-| `backButton` 事件 | ✅ | ❌ | ❌ |
+| `backButton` 事件 | ✅ | ✅（`enable()` 后左边缘侧滑） | ❌ |
 | `canGoBack / goBack` | ✅ WebView 历史 | ✅ WKWebView 历史 | ✅ `history` |
 | `exitApp` | ✅ `finish()` | ❌ reject（Apple 不允许） | `window.close()`（通常被拦） |
 | `minimizeApp` | ✅ `moveTaskToBack(true)` | 不做任何动作 | 不做任何动作 |
@@ -243,6 +252,31 @@ BackButton.addListener('backButton', (event) => {
 3. Android 没有这个手势（系统返回手势由系统自己处理，`enable()` 的拦截逻辑已经覆盖）；
 4. 左上角返回按钮仍需页面自己画，点击时调 `router.back()` 或 `BackButton.goBack()`。
 
+### 实际效果与注意事项（iOS）
+
+**你会看到的效果：**
+
+- 从屏幕左边缘向右滑，插件只派发 `backButton` 事件，**页面不会自己动**；
+- 只有监听器里执行了 `router.back()` / `window.history.back()` / `BackButton.goBack()`，
+  才会回到上一级路由；
+- 如果没注册监听器，或者监听器里不处理，侧滑**看起来没有任何效果**（但事件已经发出）；
+- 触发条件：起点距左边缘 ≤ 24pt，水平位移 > 60pt（或速度 > 500pt/s），垂直位移 < 80pt；
+- native 手势与 JS 兜底在 400ms 内去重，一次滑动只发一次事件。
+
+**注意事项：**
+
+1. **不自动导航**：这是刻意设计，和 Android 的 `backButton` 事件保持一致；
+2. **不是 Safari 动画**：这是"松手后发事件"，没有跟手转场动画；WKWebView 没暴露进度 API；
+3. **页面整页 reload 后**：native 手势仍在，但注入的 JS 兜底会丢；重新调用一次
+   `enable()` / `setSwipeBackEnabled({enabled:true})` 即可重装（可重复调用，幂等）；
+4. **水平滑动组件冲突**：轮播图/横向列表在左边缘滑动时可能和手势冲突，可在这些页面
+   `setSwipeBackEnabled({enabled:false})`，离开时再打开；
+5. **`canGoBack` 的含义**：它是 WKWebView 的整页历史，不是 Vue Router 的路由栈；
+   SPA 里通常为 `false`，所以监听器里用 `window.history.length > 1` / 自己的路由状态判断更可靠；
+6. **不要同时开系统手势**：插件会把 `allowsBackForwardNavigationGestures` 设为 `false`，
+   避免系统手势和自定义手势各退一次；
+7. **iOS 上 `goBack()` 仍只操作 WebView 历史**；SPA 路由请在自己的监听器里 `router.back()`。
+
 ## 工作方式
 
 - Android：插件在 `load()` 里向 Activity 的 `OnBackPressedDispatcher` 注册一个
@@ -270,5 +304,6 @@ BackButton.addListener('backButton', (event) => {
 | 真机：路由回退 | `#/about` 按返回 → `#/`，事件 1 次、`canGoBack:true`、App 存活 ✅ |
 | 真机：首页最小化 | 监听里调 `minimizeApp()`，按返回 → 回到桌面、进程存活 ✅ |
 | 真机：关闭拦截 | `disable()` 后按返回 → Activity 退出、回到桌面 ✅ |
+| iOS 侧滑 | `enable()` 后左边缘右滑 → 派发 `backButton`；监听器 `router.back()` → 回上一级 ✅ |
 | 真机：完整 autotest | `ok: true`（首次偶发 data-channel 超时，重跑通过） |
 | iOS 侧滑返回 | 模拟器实测：`enable()` 后左边缘侧滑派发 `backButton`，JS 监听器执行路由后退 |
