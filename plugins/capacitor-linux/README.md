@@ -634,6 +634,45 @@ Android 侧没有本机环境，改动均为静态修复；需要 Android SDK/�
 
 ---
 
+## 7.x Android 网络（2026-12-02 修复，真机验证）
+
+**症状**：客户机里 `apk add` 报 `DNS: transient error`，`nslookup` 报
+`Network unreachable`；`listPortForwards()` 显示 `active:true` 但数据面不通。
+
+**根因**（两层）：
+
+1. QEMU 给的是 **virtio-mmio** 网卡，而 `virtio_mmio.ko` 原先只在
+   `--disk-modules` 里（磁盘模式才加载）。**ram 模式**下没有驱动 → 客户机只有 `lo`，
+   没有 `10.0.2.15`、没有默认路由 → DNS 与端口转发全部失效。
+   修法：`fetch-linux-runtime.py` 的 `--background-modules` 过滤加上 `virtio_mmio`，
+   任何模式启动都会 insmod。
+2. `resolv.conf` 里把公网 DNS 放在前面。QEMU SLIRP 的 DNS 代理固定是 **10.0.2.3**，
+   1.1.1.1 走 SLIRP 的 UDP 53 常被丢，busybox 解析器会逐个等超时。
+   修法：`scripts/vm/init.sh` 写成
+   `nameserver 10.0.2.3` → `1.1.1.1` → `8.8.8.8`，并加 `options timeout:1 attempts:1`。
+
+**真机验证**（Pixel/Redmi 均适用）：
+
+```sh
+# 客户机网络
+adb -s <serial> shell am start -n com.myapp.testionic/.MainActivity
+# App 里跑一次 Linux 探针，或直接看客户机输出：
+#   ip -o addr   -> 2: eth0 inet 10.0.2.15/24
+#   ip route     -> default via 10.0.2.2 dev eth0
+#   apk update   -> OK: 27450 distinct packages available
+
+# 端口转发数据面（这条最关键：WebView 里 fetch 会被混合内容拦，必须从电脑侧验）
+adb -s <serial> forward tcp:28080 tcp:28080
+curl -s http://127.0.0.1:28080/      # -> PORT_FWD_OK
+adb -s <serial> forward --remove tcp:28080
+```
+
+> **为什么 WebView 里 `fetch('http://127.0.0.1:28080')` 会失败**：Capacitor 页面在
+> `https://localhost`，向 `http://` 发请求属于混合内容，会被 WebView 拦掉
+> （`network_security_config` 只解决明文传输策略，不管混合内容）。
+> 需要验证或使用端口转发时，用**电脑侧**（`adb forward` + `curl`）、
+> 或宿主原生 HTTP，不要用页面里的 `fetch`。
+
 ## 8. 已知限制（跨平台）
 
 | 限制 | 说明 |

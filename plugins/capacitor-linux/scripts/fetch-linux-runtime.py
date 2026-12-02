@@ -613,7 +613,7 @@ def main() -> int:
                                        "virtio_mmio", "virtio_blk"))),
            "--background-modules", " ".join(
                os.path.basename(m) for m in al["modules"]
-               if any(k in m for k in ("/9p/", "/netfs", "virtio_net", "failover"))),
+               if any(k in m for k in ("/9p/", "/netfs", "virtio_net", "failover", "virtio_mmio"))),
            "--version", al["version"], "--kernel", al["kernel"]["release"]]
     subprocess.run(cmd, check=True)
     ios_tar = os.path.join(ios_res, "rootfs.tar")

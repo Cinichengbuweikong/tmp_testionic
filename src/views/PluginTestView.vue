@@ -506,6 +506,21 @@ async function runLinuxOnlyProbe() {
       timeoutMs: 60000,
     });
     out.netdiag = nd.stdout;
+    // logcat 单行有长度上限（~4KB），结果 JSON 会被截断 -> 单独打一行
+    console.log('PLUGIN_NETDIAG ' + (nd.stdout || '').replace(/\s+/g, ' ').slice(0, 1500));
+    // DNS / 出网验证：nslookup + apk update（超时放宽，单独打一行避免被截断）
+    try {
+      const dns = await Linux.exec({
+        command: 'echo "--- resolv ---"; head -2 /etc/resolv.conf; ' +
+                 'echo "--- nslookup ---"; nslookup dl-cdn.alpinelinux.org 2>&1 | head -4; ' +
+                 'echo "--- apk update ---"; apk update 2>&1 | tail -3',
+        timeoutMs: 240000,
+      });
+      console.log('PLUGIN_DNS ' + JSON.stringify({ code: dns.code, out: (dns.stdout || '').replace(/\s+/g, ' ').slice(0, 600) }));
+    } catch (err) {
+      console.log('PLUGIN_DNS ERR ' + String((err && err.message) || err).slice(0, 200));
+    }
+    console.log('PLUGIN_NET_ADDR ' + ((nd.stdout || '').match(/=== addr ===([\s\S]*?)=== route ===/) || ['',''])[1].trim().replace(/\s+/g, ' ').slice(0, 400));
   } catch (err) {
     out.netdiag = 'ERR ' + String((err && err.message) || err);
   }
@@ -582,6 +597,12 @@ async function runLinuxOnlyProbe() {
         });
         out.apkDns.install = (inst.stdout || '').slice(-400);
         out.apkDns.installCode = inst.code;
+        console.log('PLUGIN_APK ' + JSON.stringify({
+          updateCode: out.apkDns.updateCode,
+          update: (out.apkDns.update || '').slice(0, 160),
+          installCode: out.apkDns.installCode,
+          install: (out.apkDns.install || '').slice(0, 220),
+        }));
       } catch (err) {
         out.apkDns.installError = String((err && err.message) || err);
       }
@@ -595,6 +616,13 @@ async function runLinuxOnlyProbe() {
         out.portForward.afterDisable = 'blocked';
       }
       out.portForward.removed = await Linux.removePortForward({ hostPort });
+    console.log('PLUGIN_PF ' + JSON.stringify({
+      httpStatus: out.portForward.httpStatus, body: out.portForward.body,
+      fetchError: out.portForward.fetchError,
+      afterDisable: out.portForward.afterDisable,
+      afterRemove: out.portForward.afterRemove,
+      rule: out.portForward.rule,
+    }));
       out.portForward.afterRemove = (await Linux.listPortForwards()).forwards.length;
       await Linux.exec({ command: `pkill -f 'nc -l -p ${guestPort}' 2>/dev/null; true`, timeoutMs: 15000 });
     } catch (err) {

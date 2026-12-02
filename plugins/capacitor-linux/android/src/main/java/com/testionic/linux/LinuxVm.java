@@ -798,6 +798,9 @@ public class LinuxVm {
         cmd.add("-netdev");
         cmd.add(netDevSpec());
         cmd.add("-device");
+        // mmio 变体：实测 virtio-net-pci 会让这台机器上的 QEMU 直接退出，
+        // 所以用 virtio-net-device；它需要客户机加载 virtio_mmio.ko
+        // （已加进 background-modules，ram 模式也会加载）。
         cmd.add("virtio-net-device,netdev=net0");
         // Host <-> guest file share. The guest mounts this at /mnt/host
         // (see scripts/vm/init.sh); security_model=none maps all guest access
