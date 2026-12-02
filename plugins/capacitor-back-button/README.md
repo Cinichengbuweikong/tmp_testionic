@@ -204,37 +204,34 @@ const handle = await BackButton.addListener('backButton', (event) => {
 | `canGoBack / goBack` | ✅ WebView 历史 | ✅ WKWebView 历史 | ✅ `history` |
 | `exitApp` | ✅ `finish()` | ❌ reject（Apple 不允许） | `window.close()`（通常被拦） |
 | `minimizeApp` | ✅ `moveTaskToBack(true)` | 不做任何动作 | 不做任何动作 |
-| 侧滑返回手势 | —（系统返回手势由系统处理） | ✅ `allowsBackForwardNavigationGestures`（`enable()` 时自动开） | — |
+| 侧滑返回手势 | —（系统返回手势由系统处理） | ✅ 自定义左边缘手势：整页历史 / SPA `history.back()` | — |
 
 > iOS 上 `enable()/disable()` 只记录状态，并会**自动开启/关闭侧滑返回手势**（见下）。
 
-## iOS 侧滑返回（Safari 风格）
+## iOS 侧滑返回
 
-iOS 没有硬件返回键，原生应用一般靠 "左上角返回按钮 + 左边缘侧滑" (实测 Safari 的页面切换规则是 从左到右滑动返回上一页 从右到左滑动返回下一页 我想或许是 iOS 上系统为 webview 组件内实现了三个实际的展示内容的组件(或许这三个展示内容的组件同时使用一个 webview runtime?)  一个展示上一页 一个展示当前页 一个展示之前来到的下一页  iOS 内部就识别手势并在这几个内容组件之间来回切换展示  实测 iOS 是在页面彻底划出屏幕的一瞬间完成当前 webview 的路由切换的)。Capacitor 默认两者都没有（它是单个 `CAPBridgeViewController`，没有 `UINavigationController`，也没开 WKWebView 的手势）。
+iOS 没有硬件返回键，原生应用一般靠"左上角返回按钮 + 左边缘侧滑"。Capacitor 是单个
+`CAPBridgeViewController`，没有 `UINavigationController`，默认也没有边缘手势。
 
-本插件在 `enable()` 时会设置：
+`enable()` / `setSwipeBackEnabled({ enabled: true })` 会在 WKWebView 左边缘安装一个
+`UIScreenEdgePanGestureRecognizer`：
 
-```swift
-webView.allowsBackForwardNavigationGestures = true
-```
-
-于是 iOS 上可以**从左边缘向右滑**，像 Safari 一样在 WebView 历史里后退。
-对 hash 路由的 SPA（Vue Router / React Router），效果等同于 `router.back()`（会触发 `popstate`）。
-
-也可以单独控制：
-
-```ts
-await BackButton.setSwipeBackEnabled({ enabled: true });
-const { enabled } = await BackButton.getSwipeBackEnabled();
-```
+1. WebView 有整页历史 → `webView.goBack()`；
+2. 没有整页历史（Vue Router / React Router 等 SPA）→ 执行 `window.history.back()`，
+   让前端路由处理（会触发 `popstate`）；
+3. 阈值：水平位移 > 60pt 或速度 > 500pt/s。
 
 **注意**：
 
-1. 手势依赖 **WebView 历史栈**：在首页（没有历史）时滑不出上一页，这是正常的；
-2. 如果页面内部有水平滑动组件（轮播图），边缘手势可能和它冲突——可以按页面
+1. 这是"识别到侧滑后返回"，不是 Safari 那种可交互的转场动画；WKWebView 没有暴露转场进度 API；
+2. 插件会把 `allowsBackForwardNavigationGestures` 设为 `false`，避免系统手势和自定义手势
+   同时触发导致一次侧滑退两页；
+3. 在首页（没有历史）时滑不出上一页，这是正常的；
+4. 页面内部有水平滑动组件（轮播图）时，边缘手势可能冲突，可按页面
    `setSwipeBackEnabled({ enabled: false })` 临时关掉；
-3. Android 没有这个手势（系统返回手势由系统自己处理，`enable()` 的拦截逻辑已经覆盖）；
-4. 左上角返回按钮仍然需要你自己在页面里画（Capacitor 不提供原生导航栏），点击时调 `router.back()`。
+5. Android 没有这个手势（系统返回手势由系统自己处理，`enable()` 的拦截逻辑已经覆盖）；
+6. 左上角返回按钮仍需页面自己画，点击时调 `router.back()` 或 `BackButton.goBack()`。
+
 ## 工作方式
 
 - Android：插件在 `load()` 里向 Activity 的 `OnBackPressedDispatcher` 注册一个
@@ -263,4 +260,4 @@ const { enabled } = await BackButton.getSwipeBackEnabled();
 | 真机：首页最小化 | 监听里调 `minimizeApp()`，按返回 → 回到桌面、进程存活 ✅ |
 | 真机：关闭拦截 | `disable()` 后按返回 → Activity 退出、回到桌面 ✅ |
 | 真机：完整 autotest | `ok: true`（首次偶发 data-channel 超时，重跑通过） |
-| iOS 侧滑返回 | CI 编译通过；真实手感仍需 iOS 真机确认（无 Mac） |
+| iOS 侧滑返回 | 模拟器编译通过；自定义边缘手势（非交互式动画），真机手感待确认 |

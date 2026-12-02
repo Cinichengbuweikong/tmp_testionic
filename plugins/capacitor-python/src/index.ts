@@ -404,16 +404,20 @@ class PythonFacade {
       // 用 pending 里累积的 stdout/stderr 拼出本次执行结果，并补发事件给监听方。
       void PythonNative.exec({ sessionId, code })
         .then((result) => {
-          const pending = this.current.get(sessionId);
-          if (!pending) return;
-          this.current.delete(sessionId);
-          pending.resolve({ result: result.result ?? null, stdout: pending.stdout, stderr: pending.stderr });
-          this.nativeEmit('sessionDone', {
-            sessionId,
-            executionId: pending.executionId,
-            result: result.result ?? null,
-          });
-          this.nativeEmit('sessionState', { sessionId, state: 'idle' });
+          // 原生 exec 一返回，最后几块 sessionOutput 可能还在 Capacitor 的事件队列里；
+          // 立刻 resolve 会丢掉 print() 的尾部输出。等一小拍把事件排空再 settle。
+          setTimeout(() => {
+            const pending = this.current.get(sessionId);
+            if (!pending) return;
+            this.current.delete(sessionId);
+            pending.resolve({ result: result.result ?? null, stdout: pending.stdout, stderr: pending.stderr });
+            this.nativeEmit('sessionDone', {
+              sessionId,
+              executionId: pending.executionId,
+              result: result.result ?? null,
+            });
+            this.nativeEmit('sessionState', { sessionId, state: 'idle' });
+          }, 80);
         })
         .catch(
           (error: Error & { data?: { traceback?: string } }) => {

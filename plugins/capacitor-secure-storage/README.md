@@ -430,8 +430,9 @@ Face ID 门控的弹窗路径需要 iOS 真机（模拟器需手动 `Features > 
 
 ## ⚠️ 已知限制（只能文档化，代码无法消除）
 
-1. **iOS 的 `set()` 是"先删后加"**：Keychain 条目的 ACL（是否需要生物识别）只能在创建时指定，
-   `SecItemUpdate` 改不了，所以覆盖写入必须 `SecItemDelete` + `SecItemAdd`。
+1. **iOS 的 `set()` 对"需要生物识别/ACL 变化"的条目仍是"先删后加"**：ACL 只能在创建时指定，
+   `SecItemUpdate` 改不了，所以这类覆盖写入必须 `SecItemDelete` + `SecItemAdd`；
+   普通条目（无 ACL）已改为 `SecItemUpdate`，是原子的。
    - 风险：两步之间如果进程被杀/磁盘满/Keychain 报错，**旧值会丢**（新值也没写进去）。
    - 建议：不要把唯一副本只存在这里；需要"更新不能丢"的场景，用**应用层双键**方案
      （写 `key.new` → 读回校验 → 删 `key` → 把 `key.new` 改名/复制为 `key`，读取时两个都查）。

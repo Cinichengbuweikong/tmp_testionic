@@ -730,7 +730,12 @@ public class NativeFilesPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
             }
             return try body(url)
         }
-        return try body(url)
+        // 沙盒外又没有 bookmark：不要"尽力执行"后返回 Operation not permitted，
+        // 明确告诉调用方是缺 security scope（picker 保存 bookmark 失败时会出现）。
+        throw NSError(domain: "NativeFiles", code: 1, userInfo: [
+            NSLocalizedDescriptionKey:
+                "SECURITY_SCOPE_MISSING: \(url.path) 在沙盒外且没有可用的 security-scoped bookmark"
+        ])
     }
 
     // ================================================================ 工具

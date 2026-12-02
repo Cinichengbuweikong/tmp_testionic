@@ -415,12 +415,20 @@ public class PermissionsPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func requestBluetooth(_ completion: @escaping (String, String) -> Void) {
-        // 实例化 CBCentralManager 会触发系统蓝牙授权框；iOS 不提供 completion，只能等一小会儿再读状态
+        // 实例化 CBCentralManager 会触发系统蓝牙授权框；iOS 没有 completion。
+        // 轮询到用户作答（authorization 不再是 notDetermined）或 15s 超时，别固定等 1.5s 就返回 prompt。
         ensureMain {
             _ = BluetoothPermissionRequester.shared
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                completion(self.mapBluetooth(CBManager.authorization), "CBManager.authorization（授权框已弹出）")
+            let deadline = Date().addingTimeInterval(15)
+            func poll() {
+                let status = CBManager.authorization
+                if status != .notDetermined || Date() >= deadline {
+                    completion(self.mapBluetooth(status), "CBManager.authorization = \(status.rawValue)")
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { poll() }
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { poll() }
         }
     }
 

@@ -82,6 +82,12 @@ public class RotationPlugin: CAPPlugin, CAPBridgedPlugin {
             if self.originalSupportedOrientations == nil {
                 self.originalSupportedOrientations = vc.supportedOrientations
             }
+            // iOS 16+ 的 requestGeometryUpdate 必须有 windowScene；没有时静默 no-op
+            // 会返回 locked:true 但屏幕不动，这里明确拒绝。
+            if #available(iOS 16.0, *), vc.view.window?.windowScene == nil {
+                call.reject("ROTATION_UNAVAILABLE: viewController 尚未挂到 windowScene", "ROTATION_UNAVAILABLE")
+                return
+            }
             switch requested {
             case "landscape":
                 vc.supportedOrientations = [
@@ -156,8 +162,12 @@ public class RotationPlugin: CAPPlugin, CAPBridgedPlugin {
         if #available(iOS 16.0, *) {
             vc.setNeedsUpdateOfSupportedInterfaceOrientations()
             if let scene = vc.view.window?.windowScene {
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { [weak self] error in
                     CAPLog.print("[Rotation] requestGeometryUpdate failed: \(error)")
+                    // 请求失败时回滚锁定状态，避免 UI 显示 locked 但实际没转。
+                    DispatchQueue.main.async {
+                        self?.lockedOrientation = "auto"
+                    }
                 }
             }
         } else {

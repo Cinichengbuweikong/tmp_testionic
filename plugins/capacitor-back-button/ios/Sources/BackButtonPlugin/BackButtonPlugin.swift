@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Capacitor
 
 /**
@@ -27,6 +28,7 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private var enabled = false
     private var swipeBackEnabled = false
+    private var edgePan: UIScreenEdgePanGestureRecognizer?
 
     @objc public func enable(_ call: CAPPluginCall) {
         enabled = true
@@ -50,11 +52,60 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve(["enabled": swipeBackEnabled])
     }
 
-    /// 开启/关闭 WKWebView 的侧滑返回（Safari 风格边缘手势）。
+    /// 开启/关闭侧滑返回。
+    ///
+    /// `allowsBackForwardNavigationGestures` 只对 WKWebView 的**整页历史**生效；
+    /// 本项目是 Vue Router SPA（`capacitor://localhost`），路由切换不产生 WebView 历史，
+    /// 所以只开这个属性时用户看不到任何侧滑效果。
+    ///
+    /// 这里额外装一个左边缘 `UIScreenEdgePanGestureRecognizer`：松手时如果 WebView 有历史
+    /// 就 `goBack()`，否则执行 `window.history.back()` 交给前端路由处理。
+    /// 代价是手势不是 Safari 那种可交互的转场动画（WebView 没有暴露对应进度 API）。
     private func setSwipeBack(_ value: Bool) {
         swipeBackEnabled = value
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let webView = self.bridge?.webView else { return }
+            // 不让系统原生手势和自定义边缘手势同时触发，避免一次侧滑退两页。
+            webView.allowsBackForwardNavigationGestures = false
+            if value {
+                if self.edgePan == nil {
+                    let gesture = UIScreenEdgePanGestureRecognizer(
+                        target: self,
+                        action: #selector(self.handleEdgePan(_:))
+                    )
+                    gesture.edges = .left
+                    gesture.maximumNumberOfTouches = 1
+                    gesture.cancelsTouchesInView = false
+                    gesture.delegate = self
+                    webView.addGestureRecognizer(gesture)
+                    self.edgePan = gesture
+                }
+                self.edgePan?.isEnabled = true
+            } else {
+                if let gesture = self.edgePan {
+                    webView.removeGestureRecognizer(gesture)
+                }
+                self.edgePan = nil
+            }
+        }
+    }
+
+    @objc private func handleEdgePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        let translation = gesture.translation(in: gesture.view).x
+        let velocity = gesture.velocity(in: gesture.view).x
+        guard translation > 60 || velocity > 500 else { return }
+        guard let webView = bridge?.webView else { return }
         DispatchQueue.main.async {
-            self.bridge?.webView?.allowsBackForwardNavigationGestures = value
+            if webView.canGoBack {
+                webView.goBack()
+            } else {
+                // SPA 路由：让前端 history 处理；没有可退历史时什么也不做。
+                webView.evaluateJavaScript(
+                    "if (window.history.length > 1) { window.history.back(); }",
+                    completionHandler: nil
+                )
+            }
         }
     }
 
@@ -86,5 +137,15 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc public func minimizeApp(_ call: CAPPluginCall) {
         call.resolve()
+    }
+}
+
+
+extension BackButtonPlugin: UIGestureRecognizerDelegate {
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 }

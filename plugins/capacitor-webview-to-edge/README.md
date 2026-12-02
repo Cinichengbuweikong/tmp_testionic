@@ -205,3 +205,40 @@ padding-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
 关闭 `webview-to-edge` 后色块会自动恢复。若确实想要"半透明色块盖在内容上"，调用
 `NativeStatusBar.setBackgroundColor({ color: '#80000000', overlayInEdgeToEdge: true })`。
 细节见 `capacitor-native-statusbar` README 的「与 capacitor-webview-to-edge 配合」一节。
+
+### iOS 上的 enable/disable 语义
+
+Capacitor 的 WKWebView 默认就是 `.never` 铺满，单纯切
+`contentInsetAdjustmentBehavior` 看不出变化。本插件在 iOS 上改为：
+
+- `enable()`：`contentInset = .zero`（内容贴边）；
+- `disable()`：把顶部/底部安全区显式加进 `contentInset`（内容让出状态栏/Home Indicator）；
+- 第一次调用前保持 App 初始布局不变；旋转时如果处于关闭状态会重新计算。
+
+它仍然**不会隐藏系统栏**；要隐藏状态栏/导航栏请用 `capacitor-fullscreen`。
+
+### 和 NativeStatusBar 一起用时“看起来没生效”
+
+这是最常见的误判：
+
+- `WebViewToEdge` 只负责把 **WebView 内容**铺到状态栏/Home Indicator 下面；
+- 它**不会**让状态栏变透明，也不会隐藏状态栏；
+- 如果同时用了 `NativeStatusBar.setBackgroundColor({ color: '#FF5722' })`，插件会在最上层画一条
+  **不透明**色块，把铺上去的内容遮住。此时 `WebViewToEdge.enable()` 实际已经生效，
+  但视觉上顶部仍然是一条纯色，看起来像没生效。
+
+想看真实效果，任选其一：
+
+```ts
+// 1) 状态栏透明，内容透出来
+await NativeStatusBar.setBackgroundColor({ color: 'transparent' });
+
+// 2) 隐藏状态栏（真正的全屏）
+await Fullscreen.enable();
+
+// 3) 页面自己不要给 body/#app 加固定 padding，顶部改用安全区变量
+// padding-top: var(--safe-area-inset-top);
+```
+
+另外，演示页的 `#app { padding: 2rem }` 也会让内容看起来没到边；插件只改 WebView 的
+`contentInset`，不会改页面自己的 CSS。

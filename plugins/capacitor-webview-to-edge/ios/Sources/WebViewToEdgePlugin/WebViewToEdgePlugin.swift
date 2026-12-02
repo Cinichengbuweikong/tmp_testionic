@@ -50,6 +50,8 @@ public class WebViewToEdgePlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// 是否开启"内容延伸到屏幕边缘"，默认关闭。
     private var enabled = false
+    /// 是否至少调用过一次 enable/disable；没调用前保持 App 的初始布局不变。
+    private var hasToggled = false
 
     /// 上次派发过的安全区，用于去重。
     private var lastInsets = UIEdgeInsets.zero
@@ -119,6 +121,7 @@ public class WebViewToEdgePlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             self.enabled = value
+            self.hasToggled = true
             self.applyContentInsetBehavior()
             self.updateInsets()
             call.resolve([
@@ -129,16 +132,26 @@ public class WebViewToEdgePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /**
-     * `contentInsetAdjustmentBehavior`：
-     * - `.never`       → 内容贴边（延伸进安全区），对应 enable
-     * - `.automatic`   → 系统按安全区调整内容，对应 disable
+     * iOS 上 Capacitor 默认就是 `.never`（WebView 本身铺满整屏），所以 enable/disable
+     * 不能只切 `contentInsetAdjustmentBehavior`，否则两者看起来都没变化。
+     *
+     * - enable：内容贴边，`contentInset = .zero`；
+     * - disable：显式把顶部/底部安全区加回 `contentInset`，让内容"让出"状态栏/Home Indicator，
+     *   与 Android 的关闭语义一致（而不是依赖 `.automatic` 在 WKWebView 上的不确定行为）。
+     *
+     * `contentInsetAdjustmentBehavior` 始终是 `.never`，避免系统再叠加一份 safeArea。
      */
     private func applyContentInsetBehavior() {
         guard let webView = bridge?.webView else {
             return
         }
-        webView.scrollView.contentInsetAdjustmentBehavior = enabled ? .never : .automatic
-        webView.scrollView.contentInset = .zero
+        let insets = currentSafeAreaInsets()
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        let contentInset = enabled
+            ? .zero
+            : UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
+        webView.scrollView.contentInset = contentInset
+        webView.scrollView.scrollIndicatorInsets = contentInset
     }
 
     private func currentSafeAreaInsets() -> UIEdgeInsets {
@@ -148,6 +161,10 @@ public class WebViewToEdgePlugin: CAPPlugin, CAPBridgedPlugin {
     /// 重新读取安全区：变化时注入 CSS 变量并派发 insetsChanged。
     private func updateInsets() {
         let insets = currentSafeAreaInsets()
+        // 关闭状态下旋转/安全区变化时，contentInset 也要跟着更新。
+        if hasToggled && !enabled {
+            applyContentInsetBehavior()
+        }
         injectCssVariables(insets)
 
         let changed =

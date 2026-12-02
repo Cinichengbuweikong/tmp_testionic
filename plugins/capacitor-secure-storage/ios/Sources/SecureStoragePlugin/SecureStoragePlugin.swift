@@ -152,9 +152,6 @@ public class SecureStoragePlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
 
-        // 先删掉旧条目：ACL 变更时 SecItemUpdate 不会更新 ACL，必须重建
-        SecItemDelete(baseQuery(key) as CFDictionary)
-
         var attributes = baseQuery(key)
         attributes[kSecValueData as String] = data
         if requireBiometric {
@@ -167,6 +164,31 @@ public class SecureStoragePlugin: CAPPlugin, CAPBridgedPlugin {
             attributes[kSecAttrAccessControl as String] = control
         } else {
             attributes[kSecAttrAccessible as String] = accessibility(call.getString("accessibility"))
+        }
+
+        // 普通条目的覆盖更新优先用 SecItemUpdate（原子，不会先删旧值丢数据）；
+        // 带生物识别的条目 ACL 可能变化，仍走“删旧 + Add”，失败时旧值会丢（README 已注明）。
+        let existingBio = readIndex()[key]
+        if !requireBiometric, existingBio != true {
+            let updateAttributes: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: accessibility(call.getString("accessibility"))
+            ]
+            let updateStatus = SecItemUpdate(baseQuery(key) as CFDictionary, updateAttributes as CFDictionary)
+            if updateStatus == errSecSuccess {
+                setIndexFlag(key, bio: false)
+                call.resolve(["key": key, "requireBiometric": false])
+                return
+            }
+            if updateStatus != errSecItemNotFound {
+                let message = keychainErrorMessage(updateStatus) ?? "KEYCHAIN_ERROR(\(updateStatus))"
+                let code = message.split(separator: ":").first.map(String.init) ?? "KEYCHAIN_ERROR"
+                call.reject(message, code)
+                return
+            }
+        } else {
+            // ACL 变更/生物识别条目：必须重建，先删旧条目。
+            SecItemDelete(baseQuery(key) as CFDictionary)
         }
 
         let status = SecItemAdd(attributes as CFDictionary, nil)

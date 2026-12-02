@@ -238,3 +238,9 @@ await NativeStatusBar.setBackgroundColor({ color: '#80000000', overlayInEdgeToEd
 | Android | 自绘色块（+ `window.setStatusBarColor` 兜底） | `setAppearanceLightStatusBars` |
 | iOS | 自绘 UIView，高度 = `safeAreaInsets.top` | `.lightContent` / `.darkContent` / `.default` |
 | Web | 固定定位的色带（高度取 `env(safe-area-inset-top)`），仅用于开发预览 | 仅记录状态 |
+
+
+## 已知限制
+
+iOS 的 `overlayInEdgeToEdge` 只记录/返回，不改变色块绘制（系统状态栏是透明层）。
+内容铺满用 `capacitor-webview-to-edge`，隐藏状态栏用 `capacitor-fullscreen`。
