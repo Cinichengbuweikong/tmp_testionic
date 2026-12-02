@@ -5,7 +5,7 @@
 **启动不需要网络**；客户机是独立进程，**Linux 崩溃不会连累 App**。
 
 - Android：✅ 真机实测（Alpine 3.23.8 / kernel 6.18.65 / QEMU 11.1.3，arm64）
-- iOS：✅ 模拟器实测可用（iSH-ARM64 引擎：boot / 常驻 PTY shell / `exec` / `write` / `sendKey` 全部打通，见第 7 节）
+- iOS：✅ 模拟器实测可用（iSH-ARM64 引擎：boot / 常驻 PTY shell / `exec` / `write` / `sendKey` 全部打通；**是 Android 的功能子集**，差异见第 7 节）
 - Web：❌ 不支持（会返回明确的 `UNSUPPORTED_PLATFORM`）
 
 **最低兼容版本**：Android **7.0（API 24）+ arm64-v8a**；iOS 声明为 **15.0**（`Package.swift` 的
@@ -378,6 +378,16 @@ QEMU 通过 virtio-blk 提供；宿主目录那条路是 9p（见 [`getShareDir(
 | `vmExited` | `{ code, uptimeMs, requested, reason }` | 进程退出；`requested:false` 即异常退出（含 kernel panic） |
 | `engineLog` | `{ line }` | QEMU 自己的 stderr（排错用），同时打进 logcat（tag `CapacitorLinux`） |
 
+> **演示 App 的终端预览不是 xterm.js**：`src/views/PluginTestView.vue` 里就是一个
+> `<pre class="py-output">{{ linOutput }}</pre>`，把 `consoleOutput` 的 `data` 直接字符串追加，
+> 所以没有光标定位、颜色、清屏、TUI 这些能力；这也是原生侧 `ansiStrip` 默认开、
+> 先把 ANSI/控制字符剥掉的原因。
+>
+> iSH 源码里确实带 xterm.js（`app/Terminal.m` 加载的 `term.html`，iSH 自己的 App 界面用），
+> 但我们只用它的 headless shell + PTY，**没有编译/使用那层 UI**。
+> 想要真终端体验可以在演示页接 xterm.js：`term.write(ev.data)` + `term.onData(d => Linux.write({data:d}))`，
+> 并 `start({ ansiStrip:false })` 拿原始字节。
+
 ### 4.9 `getInfo()` / `getStatus()`
 
 `getInfo()` 返回发行版/内核/QEMU 版本、各文件字节数、可执行文件路径与存在性、是否已解压；
@@ -581,6 +591,28 @@ nameserver 1.1.1.1
 想换 DNS 就直接改这个文件（realfs，宿主上就是普通文件），下次 `start()` 不会覆盖它。
 实测（模拟器、全新安装）：`apk add --no-cache python3` 成功，`python3` REPL、`input()`、
 `apk add file` 都正常。
+
+### iOS 与 Android 的能力差异（截至 2026-12-02）
+
+方法/事件名两端都齐全，但 iOS 是**进程内 iSH 引擎**，不少语义与 Android 不同：
+
+| 能力 | Android | iOS（当前） |
+|---|---|---|
+| 启动/停止/重启 | 真 VM 进程（QEMU），可关机/重启 | 只启停/重启**客户机 shell**；boot 是进程级一次性初始化，真正重建 VM 需杀 App |
+| `consoleOutput` 的 stream | stdout/stderr 两条独立串口 | PTY 合并，`stream` 恒为 `stdout`；`exec().stderr` 恒空 |
+| `vmState` / `vmExited` / `engineLog` | 有 | **不发**（监听器不会触发） |
+| `exec` 超时 | 超时先发 Ctrl-C，必要时杀进程 | 只 resolve `timedOut:true`，**不杀进程**；`code=-3`；`interrupted` 恒 `false` |
+| `write({ encoding:'base64' })` | 支持 | 只支持 UTF-8 文本 |
+| `getShareDir()` | 9p 双向 `/mnt/host` | 只返回宿主 `Documents`，`guestPath` 为空（realfs 下可直接读写 `…/ish-root`） |
+| `memoryMb` / `cpus` / `diskSizeMb` / `rootfsMode` / `forwardPorts` | 支持 | **忽略**（进程内模拟，固定 realfs） |
+| rootfs 持久化 | ram/disk 可选，`disk.img` | `Documents/linuxvm/ish-root` 天然持久，但**重装 App 会重新解包**；没有 `disk.img` |
+| `reset()` | 重建 VM | 只删文件 + 复位 boot 状态；**之后再次 start 未验证**，建议重启 App |
+| 崩溃隔离 | QEMU 独立进程 | 客户机在 App 进程内，`isolation:none`，guest 崩溃可能带走 App |
+| 设备节点 | init 创建 | **0/15**（iSH realfs + iOS 禁 mknod），`/dev/null` 等缺失 |
+
+对照上面「1. 六个需求」：iOS 满足 **1 / 3 / 4 / 6**；**2 只有 stdout 流式（stderr 合并）**；
+**5 崩溃隔离不满足**。另外两个追加能力：**共享目录未实现**；
+**rootfs 持久化只是 realfs 的副作用**（重装 App 会丢）。
 
 ### 还没做
 
