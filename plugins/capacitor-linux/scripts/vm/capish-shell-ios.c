@@ -146,9 +146,14 @@ int capish_shell_start(void) {
     }
 
     lock(&tty->lock);
-    tty->winsize = (struct winsize_) {.col = 80, .row = 24};
-    /* 行缓冲 + 行编辑/信号处理，但不回显（exec 的命令行不该出现在输出里）。 */
-    tty->termios.lflags &= ~ECHO_;
+    /* 列宽给大：busybox 的行编辑器会在输入超过 winsize.col 时**插入换行回显**，
+     * 导致 exec 的包装命令行回显被截断、过滤不掉。4096 列对终端显示没有副作用
+     * （WebView 里是 <pre> 自动换行），但能让回显保持一行。 */
+    tty->winsize = (struct winsize_) {.col = 4096, .row = 24};
+    /* 行缓冲 + 行编辑/信号处理 + **回显**：用户在 App 的 stdin 里敲的字要能看见。
+     * exec() 包装命令行的回显由 Swift 的 ShellSink 过滤（busybox 行编辑器自己回显、
+     * 不看 tty 的 ECHO 位，所以这里保留 ECHO 让普通输入能显示）。 */
+    tty->termios.lflags |= ECHO_;
     unlock(&tty->lock);
 
     char stdio_path[32];
@@ -191,18 +196,41 @@ int capish_shell_start(void) {
     return guest_pid;
 }
 
-/** 往 shell 的 stdin 写（键盘输入 / 命令行）。返回写入字节数，失败 -1。 */
-int capish_shell_write(const char *data, int len) {
+/** 写 tty 的公共实现；echo=false 时临时关掉 ECHO（只影响本次 tty_input）。 */
+static int capish_shell_write_impl(const char *data, int len, bool echo) {
     struct tty *tty = g_tty;
     if (tty == NULL || data == NULL || len <= 0) {
         return -1;
     }
+    dword_t saved_lflags = 0;
+    if (!echo) {
+        lock(&tty->lock);
+        saved_lflags = tty->termios.lflags;
+        tty->termios.lflags &= ~ECHO_;
+        unlock(&tty->lock);
+    }
     ssize_t n = tty_input(tty, data, (size_t) len, false);
+    if (!echo) {
+        lock(&tty->lock);
+        tty->termios.lflags = saved_lflags;
+        unlock(&tty->lock);
+    }
     if (n < 0) {
         shell_log("tty_input failed: %ld errno=%d", (long) n, errno);
         return -1;
     }
     return (int) n;
+}
+
+/** 往 shell 的 stdin 写（键盘输入 / 命令行），**回显**。返回写入字节数，失败 -1。 */
+int capish_shell_write(const char *data, int len) {
+    return capish_shell_write_impl(data, len, true);
+}
+
+/** 静默写入：临时关掉 tty 的 ECHO（注意 busybox 交互式 ash 自带行编辑器，
+ * 它自己回显输入、不看 ECHO；真正的“不回显”由 Swift 的 ShellSink 过滤实现）。 */
+int capish_shell_write_quiet(const char *data, int len) {
+    return capish_shell_write_impl(data, len, false);
 }
 
 /** 给 shell 发信号（SIGINT=2、SIGKILL=9 等）。成功返回 0。 */

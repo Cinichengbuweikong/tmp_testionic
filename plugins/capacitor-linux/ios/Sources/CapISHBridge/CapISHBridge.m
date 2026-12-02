@@ -247,6 +247,15 @@ int capish_shell_write_wrapper(const char *data, int len) {
 #endif
 }
 
+int capish_shell_write_quiet_wrapper(const char *data, int len) {
+#if CAPISH_HAS_ENGINE
+    return capish_shell_write_quiet(data, len);
+#else
+    (void) data; (void) len;
+    return -1;
+#endif
+}
+
 int capish_shell_pid_wrapper(void) {
 #if CAPISH_HAS_ENGINE
     return capish_shell_pid();

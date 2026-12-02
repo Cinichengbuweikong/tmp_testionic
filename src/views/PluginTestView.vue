@@ -3824,6 +3824,9 @@ export default {
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
+  /* 客户机输出里可能有 \t，固定 8 列制表位，避免不同浏览器表现不一致 */
+  tab-size: 8;
+  -moz-tab-size: 8;
   text-align: left;
 }
 

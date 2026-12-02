@@ -539,12 +539,16 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         // 不带换行的 printf 会留在客户机的 stdio 缓冲里，exec 永远等不到结束标记。
         let wrapped = "printf '\\037B\(id)\\037\\n'; { \(command) ; } ; printf '\\037E\(id):%s\\037\\n' \"$?\"\n"
         let bytes = Array(wrapped.utf8)
+        // exec 的包装命令行会被 shell 的行编辑器回显：先登记，让 ShellSink 把它从终端输出里吞掉。
+        // （用户自己 write()/sendKey 的输入不登记，所以照常回显。）
+        ShellSink.shared.expectEcho(wrapped)
         let written = bytes.withUnsafeBufferPointer { buf -> Int32 in
             guard let base = buf.baseAddress else { return -1 }
-            return capish_shell_write_wrapper(base, Int32(buf.count))
+            return capish_shell_write_quiet_wrapper(base, Int32(buf.count))
         }
         let started = Date()
         if written < 0 {
+            ShellSink.shared.clearEcho()
             call.reject("WRITE_FAILED: 无法写入客户机 shell", "WRITE_FAILED")
             return
         }
@@ -564,6 +568,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         collector.onFinish = { [weak self] ok in
             timer.cancel()
             ShellSink.shared.end()
+            ShellSink.shared.clearEcho()
             let durationMs = Int(Date().timeIntervalSince(started) * 1000)
             let strip = self?.ansiStrip ?? true
             let outText = strip ? capishStripAnsi(collector.stdout) : collector.stdout
@@ -714,10 +719,65 @@ final class ShellSink {
     private let lock = NSLock()
     private var collector: ExecCollector?
     private weak var plugin: LinuxPlugin?
+    /// 等待从终端输出里吞掉的“输入回显”（exec 的包装命令行）。
+    private var pendingEcho = ""
 
     func attach(plugin: LinuxPlugin) {
         lock.lock(); defer { lock.unlock() }
         self.plugin = plugin
+    }
+
+    /// exec 写包装命令行**之前**调用。
+    /// busybox 的交互式 ash 自带行编辑器：它把 termios 切成 raw 模式并**自己逐字回显**输入
+    /// （不看 ECHO 位），所以这段回显只能在这里过滤。
+    /// 回显里可能夹着行编辑器/终端插入的换行，所以这里只记“可见字符”序列，
+    /// 匹配时忽略 \r/\n（见 consumeEcho）。
+    func expectEcho(_ text: String) {
+        lock.lock(); defer { lock.unlock() }
+        pendingEcho = text.hasSuffix("\n") ? String(text.dropLast()) : text
+    }
+
+    /// 从 payload 里吃掉 pendingEcho 对应的回显；返回剩下的真实输出。
+    private func consumeEcho(_ payload: String) -> String {
+        let chars = Array(payload)
+        let expected = Array(pendingEcho)
+        var i = 0
+        var j = 0
+        while i < chars.count {
+            if j < expected.count {
+                let ch = chars[i]
+                if ch == "\r" || ch == "\n" {
+                    // 行编辑器折行 / 回车：属于回显的一部分，吞掉
+                    i += 1
+                    continue
+                }
+                if ch == expected[j] {
+                    i += 1
+                    j += 1
+                    continue
+                }
+            }
+            break
+        }
+        if j == expected.count {
+            // 整个回显吃完；同一 chunk 里后面的内容是真正的输出
+            pendingEcho = ""
+            return String(chars[i...])
+        }
+        if i == chars.count {
+            // 这个 chunk 全是回显的一部分；等下一个 chunk
+            pendingEcho = String(expected[j...])
+            return ""
+        }
+        // 对不上（比如用户同时也在输入）：放弃过滤，把剩下的原样放行
+        pendingEcho = ""
+        return String(chars[i...])
+    }
+
+    /// exec 结束（成功/超时/写失败）时清掉还没吃完的回显，避免影响后续输出。
+    func clearEcho() {
+        lock.lock(); defer { lock.unlock() }
+        pendingEcho = ""
     }
 
     func begin(_ c: ExecCollector) {
@@ -731,14 +791,23 @@ final class ShellSink {
     }
 
     func handle(_ data: String, isStderr: Bool) {
-        guard let plugin = plugin else { return }
-        DispatchQueue.main.async {
-            plugin.emitConsole(data: data, isStderr: isStderr)
-        }
+        var payload = data
+
         lock.lock()
+        if !pendingEcho.isEmpty {
+            payload = consumeEcho(payload)
+        }
+        let plugin = self.plugin
         let c = collector
         lock.unlock()
-        c?.feed(data, isStderr: isStderr)
+
+        if payload.isEmpty { return }
+        if let plugin = plugin {
+            DispatchQueue.main.async {
+                plugin.emitConsole(data: payload, isStderr: isStderr)
+            }
+        }
+        c?.feed(payload, isStderr: isStderr)
     }
 }
 

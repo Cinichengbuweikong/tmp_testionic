@@ -71,6 +71,26 @@
 - 实测：console 里 `has ESC: false / has CR: false`，提示符 `root@alpine:/# ` 正常出现；
   exec stdout 变成干净的 `aarch64\n3.23.8\nIOS-7\n`。
 
+### 追加修复（2026-12-02 09:20）：stdin 回显 + 换行/Tab 显示
+
+- **现象**：App 的 stdin 里输入 `ls`，命令执行了但输入本身不在输出里；反过来 exec 的包装命令行
+  却被回显出来了。
+- **根因**：Alpine 的 busybox ash 是**带行编辑器的交互式 shell**（FEATURE_EDITING）。它启动后
+  把 tty 切成 raw 模式（实测 lflags `0x8230`：没有 ICANON/ECHO/ISIG），并**自己逐字回显输入**——
+  tty 的 ECHO 位和 `tty_input()` 的 echo 都不起作用。所以之前关 ECHO 只是白关，包装命令行照旧回显。
+- **修法**：
+  1. exec 写包装命令行之前 `ShellSink.expectEcho(wrapped)`；ShellSink 在 consoleOutput 里把这段
+     回显吞掉（按“只比较可见字符、忽略行编辑器插入的 `\r\n`”匹配，支持跨 chunk）。
+     用户自己 `write()`/`sendKey()` 的输入**不登记**，所以正常回显。
+  2. pty 的 `winsize.col` 设成 **4096**：行编辑器在 80 列处会插换行，导致回显对不上；
+     给大列宽后回显保持一行（WebView 里 `<pre>` 自动换行，无副作用）。
+  3. 换行/Tab：PTY 输出保留 `\n`/`\t`；`capishStripAnsi` 只剥 `\r`/其它控制字符，不动它们；
+     UI 的 `<pre class="py-output">` 补了 `tab-size: 8`。
+- **实测**：
+  - console 里 `root@alpine:/# echo ECHO-TEST` + `ECHO-TEST` 都有（stdin 回显 OK）；
+  - exec 的 `printf '\037B…'` 不再出现；
+  - `exec("printf 'A\tB\nC\n'")` → `stdout = "A\tB\nC\n"`。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

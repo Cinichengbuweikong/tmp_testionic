@@ -90,8 +90,10 @@ typedef void (*capish_shell_out_cb)(const char *data, int len, int is_stderr);
 int capish_shell_start(void);
 /** 注册输出回调（全局，只有一个）。 */
 void capish_shell_set_output_cb(capish_shell_out_cb cb);
-/** 往 shell 的 stdin 写（键盘输入/命令行）。返回写入字节数。 */
+/** 往 shell 的 stdin 写（键盘输入/命令行），会回显。返回写入字节数。 */
 int capish_shell_write(const char *data, int len);
+/** 静默写入（不回显）：exec() 的内部命令行用。返回写入字节数。 */
+int capish_shell_write_quiet(const char *data, int len);
 /** 当前 shell 的 guest pid（无则 -1）。 */
 int capish_shell_pid(void);
 /** shell 是否还活着。 */
@@ -119,5 +121,6 @@ const char *capish_unavailable_reason(void);
 int capish_shell_start_wrapper(void);
 void capish_shell_set_output_wrapper(capish_shell_out_cb cb);
 int capish_shell_write_wrapper(const char *data, int len);
+int capish_shell_write_quiet_wrapper(const char *data, int len);
 int capish_shell_pid_wrapper(void);
 int capish_shell_kill_wrapper(int sig);
