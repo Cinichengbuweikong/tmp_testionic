@@ -226,7 +226,8 @@ iOS 没有硬件返回键，原生应用一般靠"左上角返回按钮 + 左边
 1. 这是"识别到侧滑后返回"，不是 Safari 那种可交互的转场动画；WKWebView 没有暴露转场进度 API；
 2. 插件会把 `allowsBackForwardNavigationGestures` 设为 `false`，避免系统手势和自定义手势
    同时触发导致一次侧滑退两页；
-3. 在首页（没有历史）时滑不出上一页，这是正常的；
+3. 插件同时注入了一份极小的 JS 左边缘滑动兜底（`touchstart/touchend`），
+   防止 WKWebView 内部 pan 手势吞掉边缘触摸；native 手势和 JS 兜底用时间戳去重，只后退一次；
 4. 页面内部有水平滑动组件（轮播图）时，边缘手势可能冲突，可按页面
    `setSwipeBackEnabled({ enabled: false })` 临时关掉；
 5. Android 没有这个手势（系统返回手势由系统自己处理，`enable()` 的拦截逻辑已经覆盖）；

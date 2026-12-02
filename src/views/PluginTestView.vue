@@ -221,7 +221,7 @@
       </div>
       <p class="hint">
         开启后按 Android 返回键不会退出，而是触发 backButton 事件（已触发 {{ backButtonEvents }} 次）；
-        关闭后恢复系统行为。iOS 无硬件返回键，只提供 canGoBack/goBack。
+        关闭后恢复系统行为。iOS 无硬件返回键，但开启后支持左边缘侧滑返回（SPA 走 history.back）。
       </p>
     </section>
 

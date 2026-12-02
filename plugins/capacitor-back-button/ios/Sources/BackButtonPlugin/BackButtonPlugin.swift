@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import WebKit
 import Capacitor
 
 /**
@@ -67,6 +68,7 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let self, let webView = self.bridge?.webView else { return }
             // 不让系统原生手势和自定义边缘手势同时触发，避免一次侧滑退两页。
             webView.allowsBackForwardNavigationGestures = false
+            let host = webView.scrollView
             if value {
                 if self.edgePan == nil {
                     let gesture = UIScreenEdgePanGestureRecognizer(
@@ -77,17 +79,58 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
                     gesture.maximumNumberOfTouches = 1
                     gesture.cancelsTouchesInView = false
                     gesture.delegate = self
-                    webView.addGestureRecognizer(gesture)
+                    // 触摸实际落在 scrollView 上；装在 webView 上时会被内部的
+                    // panGestureRecognizer 抢走，模拟器/真机都收不到 .ended。
+                    host.addGestureRecognizer(gesture)
                     self.edgePan = gesture
+                    CAPLog.print("[BackButton] edge swipe installed on scrollView")
                 }
                 self.edgePan?.isEnabled = true
+                self.installJsFallback(webView)
             } else {
                 if let gesture = self.edgePan {
-                    webView.removeGestureRecognizer(gesture)
+                    host.removeGestureRecognizer(gesture)
                 }
                 self.edgePan = nil
+                webView.evaluateJavaScript(
+                    "window.__capBackSwipeEnabled = false;",
+                    completionHandler: nil
+                )
             }
         }
+    }
+
+    /// WebView 内部手势偶尔会吞掉边缘触摸；再加一层纯 JS 的左边缘滑动兜底。
+    /// 两个都触发时用 `__capBackSwipeNative` 去重，保证只后退一次。
+    private func installJsFallback(_ webView: WKWebView) {
+        let js = """
+        (function () {
+          window.__capBackSwipeEnabled = true;
+          if (window.__capBackSwipeInstalled) { return; }
+          window.__capBackSwipeInstalled = true;
+          var x0 = 0, y0 = 0, t0 = 0, active = false;
+          document.addEventListener('touchstart', function (e) {
+            if (!window.__capBackSwipeEnabled || e.touches.length !== 1) { return; }
+            var t = e.touches[0];
+            if (t.clientX <= 24) {
+              active = true; x0 = t.clientX; y0 = t.clientY; t0 = Date.now();
+            }
+          }, { passive: true, capture: true });
+          document.addEventListener('touchend', function (e) {
+            if (!active) { return; }
+            active = false;
+            if (!window.__capBackSwipeEnabled) { return; }
+            var t = e.changedTouches[0];
+            var dx = t.clientX - x0;
+            var dy = Math.abs(t.clientY - y0);
+            if (dx > 60 && dy < 80 && Date.now() - t0 < 800) {
+              if (Date.now() - (window.__capBackSwipeNative || 0) < 600) { return; }
+              if (window.history.length > 1) { window.history.back(); }
+            }
+          }, { passive: true, capture: true });
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     @objc private func handleEdgePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
@@ -96,7 +139,13 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
         let velocity = gesture.velocity(in: gesture.view).x
         guard translation > 60 || velocity > 500 else { return }
         guard let webView = bridge?.webView else { return }
+        CAPLog.print("[BackButton] edge pan ended, translation=\(translation)")
         DispatchQueue.main.async {
+            // 给 JS fallback 留标记，避免 native + JS 同时退两页。
+            webView.evaluateJavaScript(
+                "window.__capBackSwipeNative = Date.now();",
+                completionHandler: nil
+            )
             if webView.canGoBack {
                 webView.goBack()
             } else {
