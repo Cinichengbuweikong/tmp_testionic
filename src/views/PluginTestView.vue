@@ -2802,6 +2802,8 @@ export default {
         this.backButtonHandle = await BackButton.addListener('backButton', (event) => {
           this.backButtonEvents += 1;
           this.print('backButton 事件', { canGoBack: event.canGoBack, total: this.backButtonEvents });
+          // 事件只负责通知；路由后退由 JS 自己决定
+          if (window.history.length > 1) this.$router.back();
         });
       }
       const state = await BackButton.isEnabled();

@@ -18,16 +18,16 @@ import type { PluginListenerHandle } from '@capacitor/core';
  *
  * 平台差异：
  * - **Android**：真正拦截硬件/手势返回键（`OnBackPressedCallback`）；
- * - **iOS**：系统没有硬件返回键，`enable/disable` 只记录状态；`canGoBack/goBack`
- *   基于 WKWebView 历史可用；`exitApp` 会 reject（Apple 不允许 App 主动退出）；
+ * - **iOS**：系统没有硬件返回键，但 `enable()` 后左边缘侧滑会派发 `backButton`
+ *   事件（不自动导航）；`canGoBack/goBack` 基于 WKWebView 历史；`exitApp` 会 reject。
  * - **Web**：用 `history.back()` 模拟，`enable/disable` 无实际作用。
  */
 export interface BackButtonPlugin {
   /**
    * 开启返回键拦截。
    *
-   * 开启后，Android 上的返回键**不会**再触发默认行为（回退 WebView / 退出 App），
-   * 而是派发 `backButton` 事件；事件处理函数必须自己决定后续动作
+   * 开启后，Android 硬件返回键与 iOS 左边缘侧滑都**不会**自动导航，而是派发
+   * `backButton` 事件；事件处理函数必须自己决定后续动作
    * （`goBack()` / `minimizeApp()` / `exitApp()` / 路由跳转）。
    *
    * @since 0.1.0
@@ -89,8 +89,8 @@ export interface BackButtonPlugin {
   /**
    * 开启/关闭 iOS 的侧滑返回手势（WKWebView 的 `allowsBackForwardNavigationGestures`）。
    *
-   * - **iOS**：从屏幕左边缘向右滑，会像 Safari 一样在 WebView 历史中后退；
-   *   对 hash 路由的 SPA，效果等同于 `router.back()`（触发 `popstate`）。
+   * - **iOS**：从屏幕左边缘向右滑，派发 `backButton` 事件；
+   *   **不会自动后退**，需要在监听器里自己 `router.back()` / `goBack()`。
    * - **Android**：没有这个手势，调用无效果，返回 `{ enabled: false }`。
    *
    * `enable()` 在 iOS 上会自动开启它；`disable()` 会自动关闭。

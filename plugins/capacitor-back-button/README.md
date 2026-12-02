@@ -193,7 +193,7 @@ const handle = await BackButton.addListener('backButton', (event) => {
 | `goBack()` 时没有历史 | `{ wentBack: false }`，不报错、页面不变 |
 | 开启拦截但没注册监听 | 返回键被消费但无人处理 → 表现为"按返回没反应" |
 | 在 Android 调 `setSwipeBackEnabled({ enabled: true })` | 返回 `{ enabled: false }`（无此手势） |
-| 在 iOS 期望 `backButton` 事件 | 不会触发（改为使用侧滑手势或自绘返回按钮） |
+| 在 iOS 期望 `backButton` 事件 | ✅ `enable()` 后左边缘侧滑会派发（与 Android 同一事件） |
 | `addListener` 之后忘记 `remove` | 监听器会一直存在，页面重复挂载时会重复处理 |
 ## 平台差异
 
@@ -204,9 +204,10 @@ const handle = await BackButton.addListener('backButton', (event) => {
 | `canGoBack / goBack` | ✅ WebView 历史 | ✅ WKWebView 历史 | ✅ `history` |
 | `exitApp` | ✅ `finish()` | ❌ reject（Apple 不允许） | `window.close()`（通常被拦） |
 | `minimizeApp` | ✅ `moveTaskToBack(true)` | 不做任何动作 | 不做任何动作 |
-| 侧滑返回手势 | —（系统返回手势由系统处理） | ✅ 自定义左边缘手势：整页历史 / SPA `history.back()` | — |
+| 侧滑返回手势 | —（系统返回手势由系统处理） | ✅ 自定义左边缘手势，只派发 `backButton` 事件 | — |
 
-> iOS 上 `enable()/disable()` 只记录状态，并会**自动开启/关闭侧滑返回手势**（见下）。
+> iOS 上 `enable()/disable()` 还会自动开启/关闭左边缘侧滑手势；手势**只派发 `backButton` 事件**，
+> 不会自动导航，路由后退由 JS 监听器决定（见下）。
 
 ## iOS 侧滑返回
 
@@ -214,24 +215,33 @@ iOS 没有硬件返回键，原生应用一般靠"左上角返回按钮 + 左边
 `CAPBridgeViewController`，没有 `UINavigationController`，默认也没有边缘手势。
 
 `enable()` / `setSwipeBackEnabled({ enabled: true })` 会在 WKWebView 左边缘安装一个
-`UIScreenEdgePanGestureRecognizer`：
+`UIScreenEdgePanGestureRecognizer`，并注入一份 JS `touchstart/touchend` 兜底。
+**识别到滑动后只派发 `backButton` 事件，不会自动后退**（与 Android 的语义一致）：
 
-1. WebView 有整页历史 → `webView.goBack()`；
-2. 没有整页历史（Vue Router / React Router 等 SPA）→ 执行 `window.history.back()`，
-   让前端路由处理（会触发 `popstate`）；
-3. 阈值：水平位移 > 60pt 或速度 > 500pt/s。
+```ts
+await BackButton.enable();
+BackButton.addListener('backButton', (event) => {
+  // 这里由 JS 决定：路由后退 / 最小化 / 自定义
+  if (window.history.length > 1) router.back();
+  else void BackButton.minimizeApp();
+});
+```
+
+实现细节：
+
+1. native 手势与 JS 兜底识别成功后，都只调用 native 的 `emitBackButton()`；
+2. 事件载荷是 `{ canGoBack }`；400ms 内的重复触发会去重，避免一次滑动发两次；
+3. `allowsBackForwardNavigationGestures` 被设为 `false`，不使用系统自带的整页后退手势，
+   避免和自定义手势同时触发；
+4. 事件不会自动调用 `goBack()`/`history.back()`；不监听就不会发生任何事情。
 
 **注意**：
 
-1. 这是"识别到侧滑后返回"，不是 Safari 那种可交互的转场动画；WKWebView 没有暴露转场进度 API；
-2. 插件会把 `allowsBackForwardNavigationGestures` 设为 `false`，避免系统手势和自定义手势
-   同时触发导致一次侧滑退两页；
-3. 插件同时注入了一份极小的 JS 左边缘滑动兜底（`touchstart/touchend`），
-   防止 WKWebView 内部 pan 手势吞掉边缘触摸；native 手势和 JS 兜底用时间戳去重，只后退一次；
-4. 页面内部有水平滑动组件（轮播图）时，边缘手势可能冲突，可按页面
+1. 不是 Safari 那种可交互转场动画；WKWebView 没有暴露转场进度 API；
+2. 页面内部有水平滑动组件（轮播图）时，边缘手势可能冲突，可按页面
    `setSwipeBackEnabled({ enabled: false })` 临时关掉；
-5. Android 没有这个手势（系统返回手势由系统自己处理，`enable()` 的拦截逻辑已经覆盖）；
-6. 左上角返回按钮仍需页面自己画，点击时调 `router.back()` 或 `BackButton.goBack()`。
+3. Android 没有这个手势（系统返回手势由系统自己处理，`enable()` 的拦截逻辑已经覆盖）；
+4. 左上角返回按钮仍需页面自己画，点击时调 `router.back()` 或 `BackButton.goBack()`。
 
 ## 工作方式
 
@@ -261,4 +271,4 @@ iOS 没有硬件返回键，原生应用一般靠"左上角返回按钮 + 左边
 | 真机：首页最小化 | 监听里调 `minimizeApp()`，按返回 → 回到桌面、进程存活 ✅ |
 | 真机：关闭拦截 | `disable()` 后按返回 → Activity 退出、回到桌面 ✅ |
 | 真机：完整 autotest | `ok: true`（首次偶发 data-channel 超时，重跑通过） |
-| iOS 侧滑返回 | 模拟器编译通过；自定义边缘手势（非交互式动画），真机手感待确认 |
+| iOS 侧滑返回 | 模拟器实测：`enable()` 后左边缘侧滑派发 `backButton`，JS 监听器执行路由后退 |

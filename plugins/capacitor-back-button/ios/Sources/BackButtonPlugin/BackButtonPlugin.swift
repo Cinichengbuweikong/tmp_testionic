@@ -30,6 +30,8 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
     private var enabled = false
     private var swipeBackEnabled = false
     private var edgePan: UIScreenEdgePanGestureRecognizer?
+    /// 去重：native 手势和 JS 兜底可能同时识别同一次滑动，只派发一次事件。
+    private var lastBackEventAt: TimeInterval = 0
 
     @objc public func enable(_ call: CAPPluginCall) {
         enabled = true
@@ -59,8 +61,8 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
     /// 本项目是 Vue Router SPA（`capacitor://localhost`），路由切换不产生 WebView 历史，
     /// 所以只开这个属性时用户看不到任何侧滑效果。
     ///
-    /// 这里额外装一个左边缘 `UIScreenEdgePanGestureRecognizer`：松手时如果 WebView 有历史
-    /// 就 `goBack()`，否则执行 `window.history.back()` 交给前端路由处理。
+    /// 这里额外装一个左边缘 `UIScreenEdgePanGestureRecognizer`：松手时**只派发
+    /// `backButton` 事件**，由 JS 监听器决定后退/最小化/自定义动作（与 Android 一致）。
     /// 代价是手势不是 Safari 那种可交互的转场动画（WebView 没有暴露对应进度 API）。
     private func setSwipeBack(_ value: Bool) {
         swipeBackEnabled = value
@@ -68,6 +70,8 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
             guard let self, let webView = self.bridge?.webView else { return }
             // 不让系统原生手势和自定义边缘手势同时触发，避免一次侧滑退两页。
             webView.allowsBackForwardNavigationGestures = false
+            let controller = webView.configuration.userContentController
+            controller.removeScriptMessageHandler(forName: "capBackSwipe")
             let host = webView.scrollView
             if value {
                 if self.edgePan == nil {
@@ -86,6 +90,7 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
                     CAPLog.print("[BackButton] edge swipe installed on scrollView")
                 }
                 self.edgePan?.isEnabled = true
+                controller.add(self, name: "capBackSwipe")
                 self.installJsFallback(webView)
             } else {
                 if let gesture = self.edgePan {
@@ -100,8 +105,18 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// WebView 内部手势偶尔会吞掉边缘触摸；再加一层纯 JS 的左边缘滑动兜底。
-    /// 两个都触发时用 `__capBackSwipeNative` 去重，保证只后退一次。
+    /// 统一出口：native 手势与 JS 兜底都只派发 `backButton` 事件，不替 JS 导航。
+    private func emitBackButton() {
+        let now = Date().timeIntervalSince1970
+        guard now - lastBackEventAt > 0.4 else { return }
+        lastBackEventAt = now
+        let canGoBack = bridge?.webView?.canGoBack ?? false
+        notifyListeners("backButton", data: ["canGoBack": canGoBack])
+    }
+
+    /// WebView 内部手势偶尔会吞掉边缘触摸，且模拟器里 UIScreenEdgePanGestureRecognizer
+    /// 不一定能收到 .ended；再加一层纯 JS 左边缘滑动兜底。
+    /// 识别成功后通过 WKScriptMessageHandler 回到 native，最终仍然派发 backButton 事件。
     private func installJsFallback(_ webView: WKWebView) {
         let js = """
         (function () {
@@ -124,8 +139,10 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
             var dx = t.clientX - x0;
             var dy = Math.abs(t.clientY - y0);
             if (dx > 60 && dy < 80 && Date.now() - t0 < 800) {
-              if (Date.now() - (window.__capBackSwipeNative || 0) < 600) { return; }
-              if (window.history.length > 1) { window.history.back(); }
+              if (window.webkit && window.webkit.messageHandlers &&
+                  window.webkit.messageHandlers.capBackSwipe) {
+                window.webkit.messageHandlers.capBackSwipe.postMessage(1);
+              }
             }
           }, { passive: true, capture: true });
         })();
@@ -140,21 +157,10 @@ public class BackButtonPlugin: CAPPlugin, CAPBridgedPlugin {
         guard translation > 60 || velocity > 500 else { return }
         guard let webView = bridge?.webView else { return }
         CAPLog.print("[BackButton] edge pan ended, translation=\(translation)")
+        // API 约定：手势只负责"触发 backButton 事件"，不替 JS 做路由决定。
+        // JS 监听器可以 router.back() / goBack() / minimizeApp() / 自定义。
         DispatchQueue.main.async {
-            // 给 JS fallback 留标记，避免 native + JS 同时退两页。
-            webView.evaluateJavaScript(
-                "window.__capBackSwipeNative = Date.now();",
-                completionHandler: nil
-            )
-            if webView.canGoBack {
-                webView.goBack()
-            } else {
-                // SPA 路由：让前端 history 处理；没有可退历史时什么也不做。
-                webView.evaluateJavaScript(
-                    "if (window.history.length > 1) { window.history.back(); }",
-                    completionHandler: nil
-                )
-            }
+            self.emitBackButton()
         }
     }
 
@@ -196,5 +202,17 @@ extension BackButtonPlugin: UIGestureRecognizerDelegate {
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         true
+    }
+}
+
+
+extension BackButtonPlugin: WKScriptMessageHandler {
+    /// JS 左边缘手势兜底 -> native；统一在这里派发 backButton 事件。
+    public func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard message.name == "capBackSwipe" else { return }
+        emitBackButton()
     }
 }
