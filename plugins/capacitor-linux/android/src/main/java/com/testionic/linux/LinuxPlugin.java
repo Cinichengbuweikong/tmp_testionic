@@ -386,6 +386,59 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
     }
 
     @PluginMethod
+    public void setPortForward(PluginCall call) {
+        final int hostPort = call.getInt("hostPort", 0);
+        final int guestPort = call.getInt("guestPort", 0);
+        final boolean enabled = call.getBoolean("enabled", true);
+        if (hostPort < 1 || hostPort > 65535 || guestPort < 1 || guestPort > 65535) {
+            call.reject("INVALID_PORT: hostPort/guestPort 必须在 1..65535", "INVALID_PORT");
+            return;
+        }
+        vm.ioWorker().execute(() -> {
+            try {
+                call.resolve(vm.setPortForward(hostPort, guestPort, enabled));
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "PORT_FORWARD_FAILED");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setPortForwardEnabled(PluginCall call) {
+        final int hostPort = call.getInt("hostPort", 0);
+        final boolean enabled = call.getBoolean("enabled", false);
+        vm.ioWorker().execute(() -> {
+            try {
+                call.resolve(vm.setPortForwardEnabled(hostPort, enabled));
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "PORT_FORWARD_FAILED");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void removePortForward(PluginCall call) {
+        final int hostPort = call.getInt("hostPort", 0);
+        vm.ioWorker().execute(() -> {
+            try {
+                vm.removePortForward(hostPort);
+                JSObject ret = new JSObject();
+                ret.put("removed", hostPort);
+                call.resolve(ret);
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "PORT_FORWARD_FAILED");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void listPortForwards(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("forwards", vm.listPortForwards());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void sendKey(PluginCall call) {
         final String key = call.getString("key");
         if (key == null || key.trim().isEmpty()) {

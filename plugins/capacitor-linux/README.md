@@ -310,7 +310,76 @@ const share = await Linux.getShareDir();
 - 写入 `hostPath` 后客户机立刻能在 `/mnt/host` 读到；反过来客户机写 `/mnt/host`，
   宿主直接读 `hostPath`。
 
-### 3.7 `reset({ deleteDisk?, deleteRootfs? })`
+### 3.7 端口转发（`setPortForward` / `setPortForwardEnabled` / `removePortForward` / `listPortForwards`）
+
+把客户机里的 TCP 服务暴露到**宿主 loopback**：
+
+```
+宿主 127.0.0.1:<hostPort>  ->  客户机 127.0.0.1:<guestPort>
+```
+
+> 只支持 TCP，只绑定 `127.0.0.1`，不会暴露到局域网；UDP 暂不支持。
+
+#### API
+
+```ts
+await Linux.start();
+
+// 设置/覆盖一条规则，enabled 默认 true
+const rule = await Linux.setPortForward({ hostPort: 28080, guestPort: 80 });
+// { hostPort: 28080, guestPort: 80, enabled: true }
+
+// 单独开关（规则必须已存在）
+await Linux.setPortForwardEnabled({ hostPort: 28080, enabled: false });
+await Linux.setPortForwardEnabled({ hostPort: 28080, enabled: true });
+
+// 查看/删除
+const { forwards } = await Linux.listPortForwards();
+await Linux.removePortForward({ hostPort: 28080 });
+```
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `setPortForward` | `{ hostPort, guestPort, enabled? }` | `{ hostPort, guestPort, enabled }` |
+| `setPortForwardEnabled` | `{ hostPort, enabled }` | `{ hostPort, guestPort, enabled }` |
+| `removePortForward` | `{ hostPort }` | `{ removed }` |
+| `listPortForwards` | — | `{ forwards: [...] }` |
+
+规则可以在 `start()` **之前**设置，start 成功后会自动启用；`stop()` 会停止监听但保留规则，
+下次 `start()` 恢复；`reset()` 会清空所有规则。
+
+#### 平台实现
+
+| | Android | iOS |
+|---|---|---|
+| 实现 | QEMU user-net `hostfwd`，通过 QEMU HMP monitor 动态 `hostfwd_add/remove` | App 内 `Network.framework` TCP 代理，转发到 guest loopback |
+| 启动时 | 已启用规则写进 `-netdev ...,hostfwd=...` | `start()` 成功后按规则启动监听 |
+| 运行时 | monitor `hostfwd_add net0 tcp:127.0.0.1:<host>-:<guest>` | 新建/销毁 `NWListener` |
+| 前提 | QEMU 已启动；宿主端口未被占用 | 客户机 shell 已运行；宿主端口未被占用 |
+
+#### 示例：访问客户机 HTTP
+
+```ts
+await Linux.start();
+await Linux.exec({
+  command: 'mkdir -p /tmp/www; echo hello > /tmp/www/index.html; ' +
+           '(while true; do printf "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nOK\n" | nc -l -p 18080; done) >/dev/null 2>&1 &',
+});
+await Linux.setPortForward({ hostPort: 28080, guestPort: 18080 });
+// 宿主浏览器/curl: http://127.0.0.1:28080/
+```
+
+#### 已实测（iOS 26.5 模拟器）
+
+- guest 用 `nc -l -p 18080` 起服务，`setPortForward({hostPort:28080,guestPort:18080})`；
+- 宿主 `curl http://127.0.0.1:28080/` → `HTTP/1.1 200 OK` + `OK`；
+- `setPortForwardEnabled(false)` → curl `Failed to connect`；
+- 再 `enable` → curl 恢复；
+- `removePortForward` 后 `listPortForwards().forwards === []`。
+
+Android 的 monitor 路径已实现但本机没有 Android 环境，未编译/未真机验证。
+
+### 3.8 `reset({ deleteDisk?, deleteRootfs? })`
 
 - Android：重建 VM/删 `disk.img`；
 - iOS：只删文件 + 杀 shell，**不会重新 boot**。boot 是进程级一次性初始化，所以
@@ -364,14 +433,14 @@ await Linux.reset({ deleteRootfs: false, deleteDisk: true });
 同一进程二次 boot 未验证，可能直接崩 App。iOS 也不允许 App 自己终止/重启，所以只能由
 用户手动杀 App 后再 reset。
 
-### 3.8 `getInfo()` / `getStatus()`
+### 3.9 `getInfo()` / `getStatus()`
 
 - `getInfo()`：发行版/引擎/版本、运行时文件存在性、`runtimeExtracted`、`runtimeBundled`、
   `shareMounted`（iOS）、`state`。
 - `getStatus()`：`state`、`running`、`shellPid`/`pid`、`startedAt`、`uptimeMs`、`memoryMb`、
   `cpus`、`persistence`、`lastError` 等；iOS 没有 `vmState` 事件，需要轮询。
 
-### 3.9 事件
+### 3.10 事件
 
 | 事件 | Android | iOS | 说明 |
 |---|---|---|---|

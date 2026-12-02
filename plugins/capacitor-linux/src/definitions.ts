@@ -185,6 +185,8 @@ export interface LinuxStatus {
   forwardPorts?: string;
   /** 客户机 shell 的 pid（iOS；Android 通常没有）。 */
   shellPid?: number;
+  /** 当前端口转发规则（iOS/Android 都返回）。 */
+  portForwards?: LinuxPortForwardRule[];
   /** 宿主侧共享目录（客户机 `/mnt/host`）。 */
   shareDir?: string;
   /** 客户机里的共享目录挂载点。 */
@@ -304,6 +306,35 @@ export interface LinuxSendKeyOptions {
   key: LinuxKeyName;
   /** 连续发送次数，默认 1，范围 1..100（例如 `{ key: 'down', repeat: 5 }`）。 */
   repeat?: number;
+}
+
+/** 一条端口转发规则：宿主 loopback → 客户机 loopback。 */
+export interface LinuxPortForwardRule {
+  /** 宿主侧监听端口（只绑定 127.0.0.1）。 */
+  hostPort: number;
+  /** 客户机里的目标端口（127.0.0.1）。 */
+  guestPort: number;
+  /** 当前是否启用。 */
+  enabled: boolean;
+}
+
+/** `setPortForward()` 的参数。 */
+export interface LinuxPortForwardOptions {
+  hostPort: number;
+  guestPort: number;
+  /** 默认 true。 */
+  enabled?: boolean;
+}
+
+/** `setPortForwardEnabled()` 的参数。 */
+export interface LinuxSetPortForwardEnabledOptions {
+  hostPort: number;
+  enabled: boolean;
+}
+
+/** `listPortForwards()` 的返回。 */
+export interface LinuxPortForwardList {
+  forwards: LinuxPortForwardRule[];
 }
 
 /** `exec()` 的参数。 */
@@ -427,6 +458,28 @@ export interface LinuxPlugin {
    * 实现是 9p（QEMU `-virtfs` + 客户机 9p 模块），不是拷贝，两边看到的是同一份数据。
    */
   getShareDir(): Promise<LinuxShareDir>;
+
+  /**
+   * 设置/更新一条端口转发：宿主 `127.0.0.1:hostPort` → 客户机 `127.0.0.1:guestPort`。
+   *
+   * - 只绑定宿主 loopback，不暴露到局域网；
+   * - 需要先 `start()`（VM 正在运行）；
+   * - 重复设置同一个 `hostPort` 会覆盖旧规则；
+   * - `enabled` 默认 true；之后可用 `setPortForwardEnabled()` 单独开关。
+   *
+   * Android 走 QEMU user-net 的 hostfwd（QEMU monitor 动态增删）；
+   * iOS 用宿主侧 TCP 代理转发到 iSH 的 guest loopback。
+   */
+  setPortForward(options: LinuxPortForwardOptions): Promise<LinuxPortForwardRule>;
+
+  /** 开启/关闭一条已存在的端口转发规则。 */
+  setPortForwardEnabled(options: LinuxSetPortForwardEnabledOptions): Promise<LinuxPortForwardRule>;
+
+  /** 删除一条规则（同时停止监听）。 */
+  removePortForward(options: { hostPort: number }): Promise<{ removed: number }>;
+
+  /** 列出当前规则（按 hostPort 排序）。 */
+  listPortForwards(): Promise<LinuxPortForwardList>;
 
   /** 往客户机 stdin 写数据（相当于在终端里敲键盘）。 */
   write(options: LinuxWriteOptions): Promise<void>;

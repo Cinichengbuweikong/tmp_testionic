@@ -10,6 +10,10 @@ import type {
   LinuxPlugin,
   LinuxSendKeyOptions,
   LinuxShareDir,
+  LinuxPortForwardOptions,
+  LinuxPortForwardRule,
+  LinuxSetPortForwardEnabledOptions,
+  LinuxPortForwardList,
   LinuxStartOptions,
   LinuxStatus,
   LinuxWriteOptions,
@@ -91,6 +95,24 @@ export class LinuxWeb extends WebPlugin implements LinuxPlugin {
       note: WEB_REASON,
     };
   }
+  async setPortForward(_options: LinuxPortForwardOptions): Promise<LinuxPortForwardRule> {
+    throw this.unsupported();
+  }
+
+  async setPortForwardEnabled(
+    _options: LinuxSetPortForwardEnabledOptions,
+  ): Promise<LinuxPortForwardRule> {
+    throw this.unsupported();
+  }
+
+  async removePortForward(_options: { hostPort: number }): Promise<{ removed: number }> {
+    throw this.unsupported();
+  }
+
+  async listPortForwards(): Promise<LinuxPortForwardList> {
+    return { forwards: [] };
+  }
+
 
   async write(_options: LinuxWriteOptions): Promise<void> {
     throw this.unsupported();

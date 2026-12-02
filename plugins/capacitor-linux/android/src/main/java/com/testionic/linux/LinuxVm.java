@@ -139,6 +139,19 @@ public class LinuxVm {
     private volatile String rootfsMode = "ram";
     /** 端口转发规则（"8080:80,2222:22"），null/空表示不转发。 */
     private volatile String forwardPorts = null;
+    /** 运行时端口转发规则：hostPort -> guestPort。 */
+    public static final class PortForward {
+        public final int hostPort;
+        public final int guestPort;
+        public final boolean enabled;
+        PortForward(int hostPort, int guestPort, boolean enabled) {
+            this.hostPort = hostPort;
+            this.guestPort = guestPort;
+            this.enabled = enabled;
+        }
+    }
+    private final java.util.LinkedHashMap<Integer, PortForward> portForwards = new java.util.LinkedHashMap<>();
+    private final Object portForwardLock = new Object();
     private volatile int diskSizeMb = 1024;
     private volatile CountDownLatch readyLatch = new CountDownLatch(1);
 
@@ -297,6 +310,7 @@ public class LinuxVm {
      */
     public synchronized JSObject reset(boolean deleteDisk, boolean deleteRootfs) throws Exception {
         stop(true);
+        clearPortForwards();
         JSONArray deleted = new JSONArray();
         long freed = 0;
 
@@ -360,9 +374,10 @@ public class LinuxVm {
      */
     private String netDevSpec() {
         StringBuilder sb = new StringBuilder("user,id=net0");
+        java.util.Set<Integer> seenHostPorts = new java.util.HashSet<>();
         String raw = forwardPorts;
         if (raw == null) {
-            return sb.toString();
+            raw = "";
         }
         for (String part : raw.split(",")) {
             String rule = part.trim();
@@ -382,11 +397,165 @@ public class LinuxVm {
                     continue;
                 }
                 sb.append(",hostfwd=tcp:127.0.0.1:").append(hostPort).append("-:").append(guestPort);
+                seenHostPorts.add(hostPort);
             } catch (NumberFormatException e) {
                 Log.w(TAG, "ignoring non-numeric forwardPorts entry: " + rule);
             }
         }
+        // 运行时 API 设置的规则也要在 QEMU 启动时带进 netdev（重启/stop 后 start 生效）。
+        synchronized (portForwardLock) {
+            for (PortForward pf : portForwards.values()) {
+                if (pf.enabled && !seenHostPorts.contains(pf.hostPort)) {
+                    sb.append(",hostfwd=tcp:127.0.0.1:").append(pf.hostPort)
+                            .append("-:").append(pf.guestPort);
+                }
+            }
+        }
         return sb.toString();
+    }
+
+    // ------------------------------------------------------- port forwarding
+
+    public JSObject setPortForward(int hostPort, int guestPort, boolean enabled) throws Exception {
+        if (hostPort < 1 || hostPort > 65535 || guestPort < 1 || guestPort > 65535) {
+            throw new IllegalArgumentException("INVALID_PORT: hostPort/guestPort 必须在 1..65535");
+        }
+        if (hostPort == guestPort) {
+            throw new IllegalArgumentException("INVALID_PORT: hostPort 不能等于 guestPort");
+        }
+        synchronized (portForwardLock) {
+            PortForward old = portForwards.get(hostPort);
+            if (isRunning() && old != null && old.enabled) {
+                monitorForwardRemove(hostPort);
+            }
+            if (enabled && isRunning()) {
+                monitorForwardAdd(hostPort, guestPort);
+            }
+            PortForward pf = new PortForward(hostPort, guestPort, enabled);
+            portForwards.put(hostPort, pf);
+            return portForwardObject(pf);
+        }
+    }
+
+    public JSObject setPortForwardEnabled(int hostPort, boolean enabled) throws Exception {
+        synchronized (portForwardLock) {
+            PortForward old = portForwards.get(hostPort);
+            if (old == null) {
+                throw new IllegalArgumentException("NOT_FOUND: 没有 hostPort=" + hostPort + " 的转发规则");
+            }
+            if (isRunning()) {
+                if (enabled && !old.enabled) {
+                    monitorForwardAdd(hostPort, old.guestPort);
+                } else if (!enabled && old.enabled) {
+                    monitorForwardRemove(hostPort);
+                }
+            }
+            PortForward pf = new PortForward(hostPort, old.guestPort, enabled);
+            portForwards.put(hostPort, pf);
+            return portForwardObject(pf);
+        }
+    }
+
+    public void removePortForward(int hostPort) throws Exception {
+        synchronized (portForwardLock) {
+            PortForward old = portForwards.get(hostPort);
+            if (old == null) {
+                return;
+            }
+            if (isRunning() && old.enabled) {
+                monitorForwardRemove(hostPort);
+            }
+            portForwards.remove(hostPort);
+        }
+    }
+
+    public JSONArray listPortForwards() {
+        JSONArray arr = new JSONArray();
+        synchronized (portForwardLock) {
+            for (PortForward pf : portForwards.values()) {
+                arr.put(portForwardObject(pf));
+            }
+        }
+        return arr;
+    }
+
+    public void clearPortForwards() {
+        synchronized (portForwardLock) {
+            for (PortForward pf : portForwards.values()) {
+                if (pf.enabled && isRunning()) {
+                    try {
+                        monitorForwardRemove(pf.hostPort);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            portForwards.clear();
+        }
+    }
+
+    private JSObject portForwardObject(PortForward pf) {
+        JSObject o = new JSObject();
+        o.put("hostPort", pf.hostPort);
+        o.put("guestPort", pf.guestPort);
+        o.put("enabled", pf.enabled);
+        return o;
+    }
+
+    /** 通过 QEMU HMP monitor 动态加 hostfwd。 */
+    private void monitorForwardAdd(int hostPort, int guestPort) throws Exception {
+        String response = monitorCommand("hostfwd_add net0 tcp:127.0.0.1:" + hostPort + "-:" + guestPort);
+        if (monitorFailed(response)) {
+            throw new IllegalStateException("PORT_FORWARD_FAILED: " + response.trim());
+        }
+    }
+
+    private void monitorForwardRemove(int hostPort) throws Exception {
+        String response = monitorCommand("hostfwd_remove net0 tcp:127.0.0.1:" + hostPort);
+        if (monitorFailed(response)) {
+            throw new IllegalStateException("PORT_FORWARD_FAILED: " + response.trim());
+        }
+    }
+
+    private boolean monitorFailed(String response) {
+        String lower = response.toLowerCase(Locale.ROOT);
+        return lower.contains("could not") || lower.contains("error:") || lower.contains("invalid parameter");
+    }
+
+    private String monitorCommand(String command) throws Exception {
+        LocalSocket socket = new LocalSocket();
+        try {
+            socket.connect(new LocalSocketAddress(monitorSocketFile().getAbsolutePath(),
+                    LocalSocketAddress.Namespace.FILESYSTEM));
+            socket.setSoTimeout(3000);
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+            readMonitorPrompt(in); // 初始 banner/prompt
+            out.write((command + "\n").getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return readMonitorPrompt(in);
+        } finally {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private String readMonitorPrompt(InputStream in) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        byte[] chunk = new byte[1024];
+        while (true) {
+            int n = in.read(chunk);
+            if (n < 0) {
+                break;
+            }
+            buf.write(chunk, 0, n);
+            String text = buf.toString("UTF-8");
+            if (text.contains("(qemu)")) {
+                break;
+            }
+        }
+        return buf.toString("UTF-8");
     }
 
     /** String.join 是 API 26+；minSdk 24 上会 NoSuchMethodError。 */
@@ -424,6 +593,10 @@ public class LinuxVm {
 
     private File stderrSocketFile() {
         return new File(workDir(), "ttyAMA1.sock");
+    }
+
+    private File monitorSocketFile() {
+        return new File(workDir(), "monitor.sock");
     }
 
     private File consoleSocketFile() {
@@ -467,6 +640,7 @@ public class LinuxVm {
         ret.put("persistence", "disk".equals(rootfsMode) ? "disk" : (persistent ? "data-disk" : "none"));
         ret.put("rootfsMode", rootfsMode);
         ret.put("forwardPorts", forwardPorts == null ? "" : forwardPorts);
+        ret.put("portForwards", listPortForwards());
         ret.put("shareDir", shareDir().getAbsolutePath());
         ret.put("guestShareDir", GUEST_SHARE_DIR);
         if (persistent) {
@@ -565,7 +739,7 @@ public class LinuxVm {
             throw new IOException("cannot create share dir " + share);
         }
         // Stale sockets from a previous run would make QEMU refuse to bind.
-        for (File stale : new File[]{consoleSocketFile(), stderrSocketFile()}) {
+        for (File stale : new File[]{consoleSocketFile(), stderrSocketFile(), monitorSocketFile()}) {
             if (stale.exists() && !stale.delete()) {
                 Log.w(TAG, "could not delete stale socket " + stale);
             }
@@ -595,6 +769,9 @@ public class LinuxVm {
         cmd.add("socket,id=ttyS1,path=" + stderrSocketFile().getAbsolutePath() + ",server=on,wait=off");
         cmd.add("-serial");
         cmd.add("chardev:ttyS1");         // /dev/ttyAMA1: exec()'s stderr side-channel
+        // HMP monitor：运行时 hostfwd_add/hostfwd_remove，用于端口转发开关。
+        cmd.add("-monitor");
+        cmd.add("unix:" + monitorSocketFile().getAbsolutePath() + ",server=on,wait=off");
         cmd.add("-netdev");
         cmd.add(netDevSpec());
         cmd.add("-device");
