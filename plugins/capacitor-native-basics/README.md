@@ -1,7 +1,7 @@
 # capacitor-native-basics
 
 Capacitor 原生基础能力插件：原生 Toast、设备信息、echo 自检。
-Android 已完整验证；iOS 已按 Capacitor 8 模板实现（`Package.swift` + Swift），编译验证在 CI 进行；Web 有降级实现。
+Android 已真机验证；iOS 已按 Capacitor 8 模板实现（`Package.swift` + Swift），并在本机 iOS 模拟器构建/autotest 通过；Web 有降级实现。
 也是本仓库里「插件长什么样」的参考实现。
 
 ## 安装
@@ -67,4 +67,4 @@ capacitor-native-basics/
 - 只改 Java：直接重新 `gradlew assembleDebug` 即可，**不需要** `cap sync`。
 - 改了 `src/*.ts`：先在插件目录 `npm run build`（tsc 输出到 `dist/`），再构建应用。
 - 改了 `package.json` 的 `capacitor` 字段 / 增删插件：需要 `npx cap sync android`（或 `ios`）。
-- 改了 Swift：本机无法编译，push 后跑 GitHub Actions 的 iOS workflow 验证；本机可先 `npm run verify:ios` 做静态检查。
+- 改了 Swift：在 macOS 上直接 `xcodebuild`/Xcode 验证；也可先 `npm run verify:ios` 做静态检查。

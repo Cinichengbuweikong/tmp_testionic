@@ -462,7 +462,7 @@ Safari 的进程挂起），WebSocket 也可能被断开。`start()` 会返回 `
   通知栏出现常驻通知；`stop()` → 服务停止、通知消失、`running:false`。autotest 通过。
   另外单独验证了 `dataSync` 与 `mediaPlayback` 两种类型同样能启动/停止。
 - **模拟器 Pixel_6（Android 16 / API 36）**：同上（autotest 通过）。
-- **iOS 模拟器（CI）**：默认 `mode:'auto'` 走 `backgroundTask`，
+- **iOS 模拟器（本机 macOS）**：默认 `mode:'auto'` 走 `backgroundTask`，
   `start()→running:true`（`mode:'background-task'`）、`stop()→running:false`；
   `audio`/`location` 模式因缺少 plist 配置会明确 reject（`BACKGROUND_MODE_MISSING`）。
   `keepaliveExpired` 的补发逻辑需要真机/长时间后台才能触发，模拟器上只验证了监听注册。
@@ -514,3 +514,8 @@ Safari 的进程挂起），WebSocket 也可能被断开。`start()` 会返回 `
    需要必达的通知请用本地通知（`UNUserNotificationCenter`）或服务端推送。
 3. **iOS `backgroundTask` 的实际时长不保证**：Apple 只承诺"有限时间"（经验约 30 秒），
    续期也不保证成功；`backgroundTimeRemaining` 只能当参考值。
+
+## iOS 行为补充（2026-12）
+
+- `stop()`/`isRunning()` 以及音频中断回调统一切到主线程，避免在 bridge 队列调用
+  `UIApplication.endBackgroundTask` / `AVAudioSession` 触发 Main Thread Checker。

@@ -377,5 +377,11 @@ npm run build        # tsc → dist/esm
 ```
 
 - Android：`android/src/main/java/com/testionic/systeminfo/SystemInfoPlugin.java`
-- iOS：`ios/Sources/SystemInfoPlugin/SystemInfoPlugin.swift`（Windows 上无法编译，靠 GitHub Actions 验证）
+- iOS：`ios/Sources/SystemInfoPlugin/SystemInfoPlugin.swift`（已在 macOS/Xcode 26 模拟器构建验证）
 - 每个 API 独立实现，新增 API 时按现有模式复制即可；两侧记得同步 `pluginMethods` / `@PluginMethod` 与 TS 声明。
+
+## iOS 行为补充（2026-12）
+
+- `getBatteryInfo()` 在关闭 `isBatteryMonitoringEnabled` 之前读取 `batteryState`，
+  `charging` 不再恒为 false；
+- 横屏时交换 `nativeBounds` 宽高，保证 `px = css × density`。

@@ -1,8 +1,8 @@
 # capacitor-back-button 简介
 
 `capacitor-back-button` 是一个给 Capacitor 8 应用用的**返回键控制插件**，作用相当于 Flutter 的
-`PopScope`：把 Android 的硬件/手势返回键变成一个 JS 事件，交给前端决定"回到上一级路由"、
-"退到后台"还是"退出应用"。
+`PopScope`：把 Android 的硬件/手势返回键、以及 iOS 的左边缘侧滑都变成同一个 JS 事件，
+交给前端决定"回到上一级路由"、"退到后台"还是"退出应用"。
 
 ## 它解决什么问题
 
@@ -27,7 +27,8 @@ BackButton.addListener('backButton', ({ canGoBack }) => {
 - **事件驱动**：`backButton` 事件带 `canGoBack`，由 JS 决定后续动作；
 - **显式开关**：`enable()` / `disable()` / `isEnabled()` 可在运行时切换（例如只在某些页面拦截）；
 - **内置动作**：`goBack()`（WebView 历史回退）、`minimizeApp()`（退到后台）、`exitApp()`（退出）；
-- **iOS 侧滑返回**：`enable()` 时自动开启 WKWebView 的 `allowsBackForwardNavigationGestures`，
+- **iOS 侧滑返回**：`enable()` 时自动安装左边缘手势；识别到滑动**只派发 `backButton` 事件**，
+  不自动导航，路由后退由 JS 监听器决定；
   也能用 `setSwipeBackEnabled()` 单独控制；
 - **Web 降级**：`canGoBack` / `goBack` 用 `history` 模拟，不会让代码在浏览器里报错。
 
@@ -35,11 +36,11 @@ BackButton.addListener('backButton', ({ canGoBack }) => {
 
 | 能力 | Android | iOS | Web |
 | --- | --- | --- | --- |
-| 拦截返回键 / `backButton` 事件 | ✅ | ❌（系统无硬件返回键） | ❌ |
+| 拦截返回键 / `backButton` 事件 | ✅ | ✅（`enable()` 后左边缘侧滑） | ❌ |
 | `canGoBack` / `goBack` | ✅ | ✅ | ✅ |
 | `minimizeApp` | ✅ | 不做任何动作 | 不做任何动作 |
 | `exitApp` | ✅ | ❌ reject（Apple 不允许） | `window.close()`（通常被拦） |
-| 侧滑返回手势 | —（系统手势由系统处理） | ✅ | — |
+| 侧滑返回手势 | —（系统手势由系统处理） | ✅ 只派发 `backButton`，不自动导航 | — |
 
 ## 与 `@capacitor/app` 的区别
 
@@ -62,8 +63,9 @@ BackButton.addListener('backButton', ({ canGoBack }) => {
 
 ## 状态
 
-- 版本：**0.2.0**
+- 版本：**0.2.x**
 - 已验证：Android 真机（Redmi K30S / Android 10）、Android 16 模拟器；
-  iOS 通过 GitHub Actions 编译 + 模拟器 autotest（侧滑手势手感待 iOS 真机确认）；
+  iOS 在本机模拟器实测：`enable()` 后左边缘侧滑派发 `backButton`，监听器 `router.back()`
+  可回上一级；全量 autotest `ok:true`；
 - 依赖：`@capacitor/core >= 8`，无第三方运行时依赖；
 - Android 无需任何额外 Manifest 配置。

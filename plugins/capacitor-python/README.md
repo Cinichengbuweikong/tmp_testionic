@@ -662,7 +662,7 @@ handle.destroy();
 2. `ios/requirements.txt` 里的包版本可能也要跟着换；
 3. 重跑脚本（会重新生成 `python/lib/python3.X` 与 `PythonRuntime.json`）；
 4. Swift **不用改**：`PythonEngineIOS` 从 `PythonRuntime.json` 读 `series` 来拼 stdlib 路径；
-5. CI 跑一次 autotest（iOS 模拟器会真实执行 `print`/`1+1`/`import six`）。
+5. 本机跑一次 iOS autotest（会真实执行 `print`/`1+1`/`import typing_extensions`）。
 
 ### 升级 Web 的 Pyodide
 
@@ -755,7 +755,7 @@ Chaquopy 没有 iOS 版本，iOS 用 BeeWare [Python-Apple-support](https://gith
 | --- | --- |
 | **Android 10 真机（WebView 87）** | ✅ 原生 CPython 3.11.17：`exec('1+2')=3`、实时输出、`ValueError` 正常、异常后会话可继续、多会话隔离、**阻塞 stdin**、构建期 `requests 2.34.2`、运行时 `six 1.17.0`、编辑器实验台全流程；autotest `ok:true` |
 | Android 16 模拟器 | ✅ 同一引擎（x86_64 ABI） |
-| **iOS 模拟器（GitHub Actions）** | ✅ 原生 CPython 3.11.18：`initialize/createSession/exec`、stdout 事件、编辑器、`import six`（构建期嵌入）；autotest `ok:true` |
+| **iOS 模拟器（本机 macOS）** | ✅ 原生 CPython 3.11.18：`initialize/createSession/exec`、stdout 事件、编辑器、`import typing_extensions`（构建期嵌入）；autotest `ok:true` |
 | 多会话并发 | ✅ 两个 `sleep(1)` 并发总耗时 ~1010ms |
 
 ---
@@ -777,3 +777,11 @@ Chaquopy 没有 iOS 版本，iOS 用 BeeWare [Python-Apple-support](https://gith
 - Python-Apple-support：<https://github.com/beeware/Python-Apple-support/releases>
 - Pyodide：<https://pyodide.org/en/stable/usage/webworker.html>
 - CodeMirror：<https://codemirror.net/docs/guide/>
+
+## iOS 行为补充（2026-12）
+
+- `cp_init` 结束后 `PyEval_SaveThread`，`cp_run` 用 `PyGILState_Ensure/Release`；
+  两个会话并行 `exec` 实测都返回完整结果；
+- native `exec` 在返回后等 80ms 排空 `sessionOutput`，修复 `print()` 尾部输出丢失；
+- `ios/requirements.txt` 当前是纯 Python 的 `typing_extensions`；`six` 因 import 时依赖
+  `_struct`，在无 lib-dynload 的 iOS 上不可用。

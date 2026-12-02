@@ -380,7 +380,7 @@ async permissionsOpenSettings() {
 - **模拟器 Pixel_6（Android 16 / API 36）**：同上（`notifications` 为 `prompt`，因为 13+ 才有该权限）。
 - **真机权限弹窗（Android 10 / MIUI 12）**：`check(camera)=prompt` → `request(camera)` 弹出
   "拍摄照片和录制视频" 授权框 → 点"拒绝" → 返回 `prompt-with-rationale`（符合 MIUI 语义）。
-- **iOS 模拟器（CI）**：`check()` 对 camera/microphone/location/notifications/photos/contacts/bluetooth
+- **iOS 模拟器（本机 macOS）**：`check()` 对 camera/microphone/location/notifications/photos/contacts/bluetooth
   返回合法状态（`prompt` 或 `denied`），`getSupported()` 返回 16 项。
 - autotest **只 check 不 request**，避免系统授权弹窗阻塞 CI。
 
@@ -415,3 +415,9 @@ async permissionsOpenSettings() {
   业务要按 `limited` 处理（例如提示用户"当前为大致位置"）。
 - Android 13+ 的 `photos` 可能在"只给图片/只给视频"时返回 `limited`；`limited` 不等于失败。
 - 同一个 `request()` 不要并发调用（iOS 弹窗会互相打断；Android 第二次可能直接拿到 denied）。
+
+## iOS 行为补充（2026-12）
+
+- 蓝牙授权不再固定等 1.5s：轮询 `CBManager.authorization`，直到用户作答或 15s 超时；
+- `check()` 放到后台队列执行，通知权限的首次 XPC 查询不再阻塞 Capacitor bridge；
+- 两个组件同时申请定位时，第二个返回 `prompt`，不会覆盖第一个请求导致 Promise 挂起。

@@ -393,7 +393,7 @@ async secureAuthenticate() {
 
 模拟器 Pixel_6（API 36）：同上（生物识别未录入时走 `BIOMETRY_NOT_ENROLLED`）。
 
-iOS：CI 模拟器上验证 `set/get/remove/keys` 与 `isBiometryAvailable()`（Face ID 未录入 → `available:false`）；
+iOS：本机模拟器验证 `set/get/remove/keys` 与 `isBiometryAvailable()`（未签名模拟器缺 Keychain entitlement，set/get 会 skip；真机/正常签名不受影响）；
 Face ID 门控的弹窗路径需要 iOS 真机（模拟器需手动 `Features > Face ID > Enrolled`）。
 
 ## 相关文件

@@ -245,7 +245,7 @@ const handle = await SetForceDark.addListener('themeChanged', (theme) => {
 
 - Redmi K30S Ultra / Android 10 / MIUI 12 / WebView 87
 - Pixel 6 模拟器 / Android 16
-- iOS 模拟器（GitHub Actions / Xcode 26）
+- iOS 模拟器（本机 macOS / Xcode 26）
 
 > ⚠️ 与 MIUI 相关的结论都基于 **MIUI 12 / Android 10 / WebView 87**。换 ROM 或 WebView 大版本后，
 > 先用 `getInfo()` 看 forceDark 的实际状态，再决定是否调整策略。
@@ -256,3 +256,9 @@ const handle = await SetForceDark.addListener('themeChanged', (theme) => {
 - 带复合条件的媒体查询（如 `(prefers-color-scheme: dark) and (min-width: 600px)`）会被简化为只按主题匹配。
 - 跨域样式表读不到 `cssRules`，会被跳过（Capacitor 应用一般是同源，不受影响）。
 - 运行时通过 JS 动态插入的 `<style>` 不会自动映射，建议这类样式直接用 `html[data-theme]` 写。
+
+## iOS 行为补充（2026-12）
+
+- `getInfo().forceDarkEnabled` 返回实际设置值（iOS 仍是 no-op，不会改变渲染）；
+- WebView 整页 reload 后 `data-theme` 注入可能丢失，需重新调用 `setTheme()`/`getInfo()`
+  或监听 `themeChanged` 后自行恢复。

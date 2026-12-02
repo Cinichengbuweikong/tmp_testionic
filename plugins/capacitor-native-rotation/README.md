@@ -207,6 +207,13 @@ npm run build        # tsc → dist/esm
 ```
 
 - Android：`android/src/main/java/com/testionic/rotation/RotationPlugin.java`
-- iOS：`ios/Sources/RotationPlugin/RotationPlugin.swift`（Windows 无法编译，靠 GitHub Actions 验证）
+- iOS：`ios/Sources/RotationPlugin/RotationPlugin.swift`（已在 macOS/Xcode 26 模拟器构建验证）
 - 插件对外名称：npm 包 `capacitor-native-rotation`、`registerPlugin('Rotation')`、iOS SPM 包 `CapacitorNativeRotation`
 - 历史：0.1.0 名为 `capacitor-rotation-listener`（只监听），0.2.0 加入方向锁定并改名为 `capacitor-native-rotation`
+
+## iOS 行为补充（2026-12）
+
+- iOS 16+ 在 ViewController 尚未挂到 `windowScene` 时调用 `lock()` 会 reject
+  `ROTATION_UNAVAILABLE`，不再返回“locked 但屏幕没转”的假成功；
+- `requestGeometryUpdate` 失败会回滚 `lockedOrientation`；
+- iOS 15 仍走 KVC 兼容路径。

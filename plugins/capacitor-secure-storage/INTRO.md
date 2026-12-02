@@ -54,5 +54,5 @@ SecureStorage.authenticate({ reason })                // 只做一次身份验�
 
 ## 实测
 
-Android 10（真机，AES-256-GCM + 指纹）/ Android 16（模拟器）/ iOS 模拟器（CI）全部通过；
+Android 10（真机，AES-256-GCM + 指纹）/ Android 16（模拟器）/ iOS 模拟器全部通过；
 生物识别弹窗与取消路径在真机验证（取消后无任何残留写入）。

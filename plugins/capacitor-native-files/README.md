@@ -1308,3 +1308,10 @@ npm run build   # tsc → dist/esm
 > **`path` 不为 `null` 不代表目录已存在**——它只表示"该目录应当在这里"。
 > 判断存在性用 `getInfo({ path })`，创建用 `createFolder({ path })`。
 > 每个方法对应的具体路径见前面「0) 常用目录：一个方法查一条路径」表格。
+
+## iOS 行为补充（2026-12）
+
+- 沙盒外、又没有可用 security-scoped bookmark 的路径现在抛
+  `SECURITY_SCOPE_MISSING`，不再静默执行后返回 `Operation not permitted`；
+- 选择器前会检查是否已有 modal，避免 `pendingPick` 永久占用导致后续 `PICKER_BUSY`；
+- security-scoped bookmarks 的读写加了锁，避免选择器与后台文件操作并发改字典。

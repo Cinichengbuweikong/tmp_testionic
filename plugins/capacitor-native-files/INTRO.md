@@ -121,5 +121,5 @@ await NativeFiles.writeFile({
 
 - Android 真机（Redmi K30S / Android 10）+ 模拟器（Pixel 6 / Android 16）：
   `pickFiles`/`pickFolders`/读写/列目录/改名/递归删除 全部实测通过；
-- autotest（App 私有目录全链路）与 smoke 均通过；iOS 侧编译 + 模拟器 autotest 由 CI 覆盖；
+- autotest（App 私有目录全链路）与 smoke 均通过；iOS 已在本机模拟器构建并通过 autotest；
 - 23 个目录 API 在两端逐个验证，单条耗时 2–35ms。

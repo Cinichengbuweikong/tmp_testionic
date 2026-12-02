@@ -184,5 +184,10 @@ npm run build        # tsc → dist/esm
 ```
 
 - Android：`android/src/main/java/com/testionic/fullscreen/FullscreenPlugin.java`
-- iOS：`ios/Sources/FullscreenPlugin/FullscreenPlugin.swift`（Windows 无法编译，靠 GitHub Actions 验证）
+- iOS：`ios/Sources/FullscreenPlugin/FullscreenPlugin.swift`（已在 macOS/Xcode 26 模拟器构建验证）
 - 插件对外名称：npm 包 `capacitor-fullscreen`、`registerPlugin('Fullscreen')`、iOS SPM 包 `CapacitorFullscreen`
+
+## iOS 行为补充（2026-12）
+
+- `toggle()` 切到主线程读取 `fullscreen`，修复 `enable()` 后立即 `toggle()` 读到旧状态、
+  退不出全屏的竞态。

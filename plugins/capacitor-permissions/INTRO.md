@@ -48,5 +48,5 @@ const info = await Permissions.getSupported();     // 每个 id 需要什么宿�
 ## 实测
 
 Android 10 真机 / Android 16 模拟器：`check()` 状态正确、`request()` 真实弹窗（拒绝后
-`prompt-with-rationale`）、粗略定位场景返回 `limited`；iOS 模拟器（CI）验证 16 个 id 的状态与
-`getSupported()` 结构。autotest 只 `check` 不 `request`（避免系统弹窗阻塞 CI）。
+`prompt-with-rationale`）、粗略定位场景返回 `limited`；iOS 模拟器验证 16 个 id 的状态与
+`getSupported()` 结构。autotest 只 `check` 不 `request`（避免系统弹窗阻塞自动测试）。

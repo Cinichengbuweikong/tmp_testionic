@@ -115,13 +115,19 @@ public class BackgroundKeepalivePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc public func stop(_ call: CAPPluginCall) {
-        stopEverything()
-        notifyStatus()
-        call.resolve(statusObject())
+        // endBackgroundTask/AVAudioSession 都要求主线程；bridge 队列上直接调会触发
+        // Main Thread Checker，真机上偶发崩溃。
+        DispatchQueue.main.async {
+            self.stopEverything()
+            self.notifyStatus()
+            call.resolve(self.statusObject())
+        }
     }
 
     @objc public func isRunning(_ call: CAPPluginCall) {
-        call.resolve(statusObject())
+        DispatchQueue.main.async {
+            call.resolve(self.statusObject())
+        }
     }
 
     @objc public func updateNotification(_ call: CAPPluginCall) {
@@ -371,6 +377,13 @@ public class BackgroundKeepalivePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc private func handleAudioInterruption(_ notification: Notification) {
+        // AVAudioSession 的通知可能在任意线程投递；AVAudioPlayer/UIApplication 状态必须在主线程。
+        DispatchQueue.main.async {
+            self.handleAudioInterruptionOnMain(notification)
+        }
+    }
+
+    private func handleAudioInterruptionOnMain(_ notification: Notification) {
         guard activeMode == .audio,
               let info = notification.userInfo,
               let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,

@@ -114,3 +114,8 @@ npm run build   # tsc → dist/esm
 
 - Android：`android/src/main/java/com/testionic/foregroundstate/ForegroundStatePlugin.java`
 - iOS：`ios/Sources/ForegroundStatePlugin/ForegroundStatePlugin.swift`
+
+## iOS 行为补充（2026-12）
+
+- `backgroundDuration` 在 `background → inactive → active` 路径上正确计算
+  （此前只在直接 `background → active` 时计算，iOS 实际路径永远命中不了）。

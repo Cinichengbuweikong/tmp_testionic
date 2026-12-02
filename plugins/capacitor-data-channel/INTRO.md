@@ -119,7 +119,7 @@ ws.onmessage = async (event) => {
 | 平台 | 状态 |
 | --- | --- |
 | Android | ✅ **真机**（Redmi K30S / Android 10）+ **模拟器**（Pixel_6 / Android 16）实测，autotest 全绿 |
-| iOS | ✅ **CI**（模拟器编译 + autotest 全绿） |
+| iOS | ✅ 本机模拟器（编译 + autotest 全绿） |
 | Web | ⛔ 不适用（无本地 server 能力，方法直接 reject） |
 
 代码规模：Android 4 个类（HTTP/WS/OTP/Plugin）+ iOS 4 个文件，协议与规则两端一致。

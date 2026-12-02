@@ -777,3 +777,9 @@ npm run build   # tsc → dist/esm
   - `DataChannelPlugin.java`（API）
 - iOS：`ios/Sources/DataChannelPlugin/`（`OtpStore.swift` / `DataChannelHttpServer.swift` / `DataChannelWsServer.swift` / `DataChannelPlugin.swift`）
 - 两端**协议与 OTP 规则完全一致**，改一端请同步另一端。
+
+## iOS 行为补充（2026-12）
+
+- HTTP 连接从“固定 20s 超时”改为**空闲超时**：上传每收到一块数据就续期，开始回响应后取消；
+  大文件上传/下载不会再被 20s 误杀；
+- WebSocket 分片重组增加 64MB 总长度上限，超限以 1009 关闭，避免无限累积内存。

@@ -246,7 +246,7 @@ multiply(options: { a: number; b: number }): Promise<{ result: number }>;
 npm run build                    # 插件 TS → dist/esm
 npx cap sync android             # 只在 Java/类型有变化时需要
 npm run android:deploy -- -Device <id>   # 会跑 CMake 编译 .so
-# iOS：本机 Xcode 或 CI（SPM 自动编译 C/C++）
+# iOS：本机 Xcode/SPM 自动编译 C/C++
 ```
 
 ### B. 删除一个调用（反着走一遍）
@@ -343,7 +343,7 @@ npm run android:deploy -- -Device <id>   # 会跑 CMake 编译 .so
 | --- | --- | --- |
 | **C/C++**（`shared/core/*.cpp` / `*.c`） | ✅ **必须**（CMake/NDK 重编 + 重新打包 APK） | `npm run android:deploy -- -Device <id>` |
 | **Java 插件 / `bridge.cpp`**（JNI） | ✅ 必须（JNI 也在 native 库里） | 同上 |
-| **Swift**（`CppBridgePlugin.swift`） | ✅ 必须 | 无 Mac → 推 CI；有 Mac → Xcode build |
+| **Swift**（`CppBridgePlugin.swift`） | ✅ 必须 | 本机 macOS → Xcode build；也可推 CI |
 | **TS 类型 / 测试页** | ❌ 不需要（只重打 web 资源） | `npm run android:deploy -- -Device <id>` |
 | 只改 README / 文档 | ❌ | 不用 |
 
@@ -357,7 +357,7 @@ npm run android:deploy -- -Device <id>   # 会跑 CMake 编译 .so
 | 首次构建（3 个 ABI 全新编译） | 约 1–2 分钟 |
 | **改一行 C++ 后重新出 APK（增量）** | **约 48 秒**（`gradlew assembleDebug` 实测 47.8s） |
 | 只改 TS/页面（不动 native） | 约 20–30 秒（Gradle 缓存命中，不跑 CMake） |
-| iOS（无 Mac，走 CI） | 一次约 10 分钟（含模拟器 autotest） |
+| iOS（本机 macOS/Xcode） | 一次约 2–3 分钟（含模拟器 autotest） |
 
 增量编译快，是因为 CMake/ninja 只重编**改动的那几个文件**再链接。
 
@@ -410,7 +410,7 @@ cd android && ./gradlew :capacitor-cpp-bridge:assembleDebug
 npm run android:deploy -- -Device <deviceId>
 # 然后在测试页点「内存块自检（4MB）」，或跑 autotest / smoke
 
-# iOS（本机无 Mac：用 GitHub Actions，SPM 会自动编译 C++ target）
+# iOS（本机 macOS：Xcode/SPM 会自动编译 C++ target）
 npm run verify:ios
 ```
 

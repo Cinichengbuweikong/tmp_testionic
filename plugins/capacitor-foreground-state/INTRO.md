@@ -88,7 +88,7 @@ await handle.remove();
 | 平台 | 状态 |
 |---|---|
 | Android | ✅ **真机**（Redmi K30S / Android 10）+ **模拟器**（Android 16）实测：HOME 切后台/回前台事件与 `backgroundDuration` 精确 |
-| iOS | ✅ **CI**（模拟器编译 + autotest：`getState` 字段 + `addListener`/`remove` 全绿） |
+| iOS | ✅ 本机模拟器（编译 + autotest：`getState` 字段 + `addListener`/`remove` 全绿） |
 | Web | ✅ Page Visibility 降级 |
 
 代码规模：Android 1 个类 + iOS 1 个文件 + TS 三个小文件；无任何权限。

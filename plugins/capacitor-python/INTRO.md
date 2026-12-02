@@ -17,7 +17,7 @@
 | 体积 | +19MB（3 ABI） | +20MB（stdlib + libPython） | 0（13MB 资源） |
 
 > Chaquopy 只有 Android 版；iOS 用 BeeWare 的 `Python-Apple-support`（同样是 CPython 3.11），
-> 已经接入并通过 CI 的 iOS 模拟器 autotest。
+> 已在本机 iOS 模拟器上通过 autotest。
 
 ## 核心 API
 
@@ -59,5 +59,5 @@ getEditorValue / setEditorValue / insertEditorText / focusEditor / setEditorRead
 ## 实测
 
 Android 10 真机（WebView 87，Pyodide 跑不动的环境）：原生 CPython 3.11.17，全部用例通过。
-iOS 模拟器（GitHub Actions）：原生 CPython 3.11.18，`exec` 返回 3、stdout 事件、编辑器，autotest 全绿。
+iOS 模拟器（本机 macOS）：原生 CPython 3.11.18，`exec` 返回 3、stdout 事件、编辑器，autotest 全绿。
 Android 16 模拟器同样通过。

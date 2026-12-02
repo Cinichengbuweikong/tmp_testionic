@@ -116,7 +116,7 @@ const handle = await WebViewToEdge.addListener('insetsChanged', (i) => {
   `UIApplication.didBecomeActiveNotification`，重新注入变量并在数值变化时派发 `insetsChanged`；
 - iOS 没有 Android 的 forceDark / 算法反色，本插件也不处理状态栏图标颜色（那是
   `capacitor-native-statusbar` / `capacitor-set-force-dark` 的职责）；
-- 验证方式：iOS 模拟器（GitHub Actions）里跑 `enable() → getInsets() → disable()` 的自动断言。
+- 验证方式：iOS 模拟器（本机 macOS）里跑 `enable() → getInsets() → disable()` 的自动断言。
 
 > 注意：因为 iOS 默认就是贴边的，`disable()` 只是把内容交给系统按安全区调整，
 > 和 Android 的"padding 恢复系统栏高度"在滚动行为上可能有细微差异，详见下文「取舍与注意事项」第 4 条。
@@ -125,7 +125,7 @@ const handle = await WebViewToEdge.addListener('insetsChanged', (i) => {
 
 - Redmi K30S Ultra / Android 10 / MIUI 12 / WebView 87
 - Pixel 6 模拟器 / Android 16 / WebView 133
-- iOS 模拟器（GitHub Actions / Xcode 26）
+- iOS 模拟器（本机 macOS / Xcode 26）
 
 真机上开关一次的实际表现（用 `uiautomator dump` 读的 WebView bounds）：
 

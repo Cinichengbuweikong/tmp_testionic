@@ -8,26 +8,26 @@
 
 | 插件 | Android | iOS | Web | 说明 |
 | --- | --- | --- | --- | --- |
-| [capacitor-native-basics](./capacitor-native-basics/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 原生 Toast、设备信息、echo 自检（参考实现） |
-| [capacitor-cpp-bridge](./capacitor-cpp-bridge/) | ✅ 已验证（真机 + 模拟器） | ✅ CI 通过 | ✅ | **C/C++ 桥模板**：一份共享 C/C++ 核心（C++ 与纯 C 各一个编译单元）+ JNI/Swift 薄桥 + `extern "C"` 接口；示例 `add`/`cAdd`/`strlen` + ⚠️ danger 的 native 内存句柄 API（零拷贝演示）。详见 [INTRO](./capacitor-cpp-bridge/INTRO.md) |
-| [capacitor-native-statusbar](./capacitor-native-statusbar/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 状态栏背景色 + 图标亮暗（绕过 Android 15+/MIUI 的 setStatusBarColor 失效；0.2.0 修复暗色模式 force dark 导致白色失效） |
-| [capacitor-set-force-dark](./capacitor-set-force-dark/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 设置/关闭 WebView 的 forceDark，注入 data-theme/color-scheme 并派发主题变化事件 |
-| [capacitor-webview-to-edge](./capacitor-webview-to-edge/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 运行时开关：WebView 内容铺满整屏（延伸进状态栏），并提供安全区 insets |
-| [capacitor-system-info](./capacitor-system-info/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 屏幕/视口/安全区/系统栏/系统/WebView/内存/电量/网络 等 13 个独立只读 API |
-| [capacitor-native-rotation](./capacitor-native-rotation/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 屏幕方向：getRotation + rotationChanged 事件 + 主动锁定横屏/竖屏（视频全屏播放场景） |
-| [capacitor-data-channel](./capacitor-data-channel/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 原生↔WebView 二进制数据通道：**HTTP/WS 独立启停** + **OTP 鉴权**（桥下发、一次性、可 revoke；**WS 每条消息一个 OTP**、**批量 OTP**）+ **断点续传上传**（offset/status/finalize + sha256）+ 两级连接限流；只负责传输，权限/文件管理交给 native-files。详见 [INTRO](./capacitor-data-channel/INTRO.md) / [EXAMPLES](./capacitor-data-channel/EXAMPLES.md) |
-| [capacitor-foreground-state](./capacitor-foreground-state/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 应用前后台状态：`getState` + `stateChanged` 事件（含 `backgroundDuration` 后台时长），支持取消单个/所有监听。详见 [INTRO](./capacitor-foreground-state/INTRO.md) |
-| [capacitor-native-files](./capacitor-native-files/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 本地文件系统：系统文件/文件夹选择器、**真实绝对路径**读写（可直接拼路径遍历）、删除、列目录、新建/删除/重命名文件夹、`getInfo`、**所有文件访问权限**、**常用目录（23 个单条路径 API）**；README 含「WebView 直接读文件的 3 种方案（`convertFileSrc` / 自定义 scheme / 本地 HTTP）+ Capacitor 8.6.0 实测坑」 |
-| [capacitor-fullscreen](./capacitor-fullscreen/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 沉浸式全屏：隐藏状态栏+导航栏，带状态事件（可监听/解除） |
-| [capacitor-keyboard-avoiding](./capacitor-keyboard-avoiding/) | ✅ 已验证 | ✅ CI 通过 | ✅ | 键盘避让：keyboardChanged 事件（带高度）+ 可选自动避让（Android 补差 / iOS contentInset） |
-| [capacitor-my-plugin](./capacitor-my-plugin/) | ✅ 已验证（手机） | ✅ CI 编译通过 | ✅ | 学习用最小插件：`hello({ name })` 三端返回问候语（Android/iOS/Web） |
-| [capacitor-back-button](./capacitor-back-button/) | ✅ 已验证（模拟器） | ✅ CI 编译通过 | ✅ | **返回键拦截**（PopScope 等价）：`enable()` 后 Android 返回键改为派发 `backButton` 事件，由 JS 决定回路由 / `minimizeApp()` / `exitApp()`；另提供 `canGoBack/goBack`；**iOS** 支持 `allowsBackForwardNavigationGestures` 侧滑返回（0.2.0） |
-| [capacitor-secure-storage](./capacitor-secure-storage/) | ✅ 已验证（真机 + 模拟器） | ✅ CI 通过 | ✅（WebCrypto，非系统级） | **安全加密存储**：iOS Keychain / Android Keystore(AES-256-GCM) / Web WebCrypto；支持 `requireBiometric` 生物识别门控（Face ID / 指纹），错误码区分"未录入/取消/密钥失效/备份恢复" |
-| [capacitor-background-keepalive](./capacitor-background-keepalive/) | ✅ 已验证（真机 + 模拟器） | ✅ CI 通过 | ❌（浏览器无后台执行） | **后台保活**：Android 前台服务 + 常驻通知（`specialUse`/`mediaPlayback`/`dataSync`，处理 Android 14+ 类型与 15+ 超时）+ 电池优化豁免；iOS 提供 `audio`/`location`/`backgroundTask` 三种**明确标注限制**的尽力模式（README 有 App Store 2.5.4 风险说明） |
-| [capacitor-live-update](./capacitor-live-update/) | ✅ 已验证（真机，含端到端 OTA） | ✅ CI 通过 | ❌（只能 check） | **热更新（OTA）**：从后端拉 zip → **SHA-256 + ECDSA P-256 验签** → 解压到私有目录 → 切换 Capacitor 的 WebView 根路径；**原子安装 + 启动自愈（未确认自动回滚）+ 原生升级丢弃 OTA**；iOS 自带 ZipArchive（Compression 框架，无第三方依赖） |
-| [capacitor-permissions](./capacitor-permissions/) | ✅ 已验证（真机 + 模拟器） | ✅ CI 通过 | ✅（Permissions API） | **权限检查/申请**：统一 id（camera/microphone/location/notifications/photos/storage/contacts/calendar/reminders/bluetooth/motion/activityRecognition/bodySensors/tracking/speech），Android 走 Capacitor `@Permission` 别名，iOS 逐框架映射并串行请求 |
-| [capacitor-python](./capacitor-python/) | ✅ 已验证（真机） | ✅ CI 通过 | ✅（Pyodide） | **原生 CPython 3.11**：Android=Chaquopy、iOS=Python-Apple-support、Web=Pyodide；会话句柄 + 流式 stdio + 阻塞 stdin + 编辑器 |
-| [capacitor-linux](./capacitor-linux/) | ✅ 已验证（真机，Android 7.0+/arm64） | ⏳ 未实现（引擎选定 iSH-ARM64） | ❌（明确不支持） | **离线 Alpine Linux 虚拟机**：QEMU TCG + 官方 kernel/rootfs 全随 APK，流式 shell、`apk`、特殊键、9p 共享目录、持久化数据盘、崩溃不连累 App（≈+85MB） |
+| [capacitor-native-basics](./capacitor-native-basics/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 原生 Toast、设备信息、echo 自检（参考实现） |
+| [capacitor-cpp-bridge](./capacitor-cpp-bridge/) | ✅ 已验证（真机 + 模拟器） | ✅ 本机模拟器 | ✅ | **C/C++ 桥模板**：一份共享 C/C++ 核心（C++ 与纯 C 各一个编译单元）+ JNI/Swift 薄桥 + `extern "C"` 接口；示例 `add`/`cAdd`/`strlen` + ⚠️ danger 的 native 内存句柄 API（零拷贝演示）。详见 [INTRO](./capacitor-cpp-bridge/INTRO.md) |
+| [capacitor-native-statusbar](./capacitor-native-statusbar/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 状态栏背景色 + 图标亮暗（绕过 Android 15+/MIUI 的 setStatusBarColor 失效；0.2.0 修复暗色模式 force dark 导致白色失效） |
+| [capacitor-set-force-dark](./capacitor-set-force-dark/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 设置/关闭 WebView 的 forceDark，注入 data-theme/color-scheme 并派发主题变化事件 |
+| [capacitor-webview-to-edge](./capacitor-webview-to-edge/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 运行时开关：WebView 内容铺满整屏（延伸进状态栏），并提供安全区 insets |
+| [capacitor-system-info](./capacitor-system-info/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 屏幕/视口/安全区/系统栏/系统/WebView/内存/电量/网络 等 13 个独立只读 API |
+| [capacitor-native-rotation](./capacitor-native-rotation/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 屏幕方向：getRotation + rotationChanged 事件 + 主动锁定横屏/竖屏（视频全屏播放场景） |
+| [capacitor-data-channel](./capacitor-data-channel/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 原生↔WebView 二进制数据通道：**HTTP/WS 独立启停** + **OTP 鉴权**（桥下发、一次性、可 revoke；**WS 每条消息一个 OTP**、**批量 OTP**）+ **断点续传上传**（offset/status/finalize + sha256）+ 两级连接限流；只负责传输，权限/文件管理交给 native-files。详见 [INTRO](./capacitor-data-channel/INTRO.md) / [EXAMPLES](./capacitor-data-channel/EXAMPLES.md) |
+| [capacitor-foreground-state](./capacitor-foreground-state/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 应用前后台状态：`getState` + `stateChanged` 事件（含 `backgroundDuration` 后台时长），支持取消单个/所有监听。详见 [INTRO](./capacitor-foreground-state/INTRO.md) |
+| [capacitor-native-files](./capacitor-native-files/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 本地文件系统：系统文件/文件夹选择器、**真实绝对路径**读写（可直接拼路径遍历）、删除、列目录、新建/删除/重命名文件夹、`getInfo`、**所有文件访问权限**、**常用目录（23 个单条路径 API）**；README 含「WebView 直接读文件的 3 种方案（`convertFileSrc` / 自定义 scheme / 本地 HTTP）+ Capacitor 8.6.0 实测坑」 |
+| [capacitor-fullscreen](./capacitor-fullscreen/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 沉浸式全屏：隐藏状态栏+导航栏，带状态事件（可监听/解除） |
+| [capacitor-keyboard-avoiding](./capacitor-keyboard-avoiding/) | ✅ 已验证 | ✅ 本机模拟器 | ✅ | 键盘避让：keyboardChanged 事件（带高度）+ 可选自动避让（Android 补差 / iOS contentInset） |
+| [capacitor-my-plugin](./capacitor-my-plugin/) | ✅ 已验证（手机） | ✅ 本机模拟器 | ✅ | 学习用最小插件：`hello({ name })` 三端返回问候语（Android/iOS/Web） |
+| [capacitor-back-button](./capacitor-back-button/) | ✅ 已验证（模拟器） | ✅ 本机模拟器 | ✅ | **返回键拦截**（PopScope 等价）：`enable()` 后 Android 返回键改为派发 `backButton` 事件，由 JS 决定回路由 / `minimizeApp()` / `exitApp()`；另提供 `canGoBack/goBack`；**iOS** 左边缘侧滑会派发同一个 `backButton` 事件（不自动导航，0.2.1） |
+| [capacitor-secure-storage](./capacitor-secure-storage/) | ✅ 已验证（真机 + 模拟器） | ✅ 本机模拟器 | ✅（WebCrypto，非系统级） | **安全加密存储**：iOS Keychain / Android Keystore(AES-256-GCM) / Web WebCrypto；支持 `requireBiometric` 生物识别门控（Face ID / 指纹），错误码区分"未录入/取消/密钥失效/备份恢复" |
+| [capacitor-background-keepalive](./capacitor-background-keepalive/) | ✅ 已验证（真机 + 模拟器） | ✅ 本机模拟器 | ❌（浏览器无后台执行） | **后台保活**：Android 前台服务 + 常驻通知（`specialUse`/`mediaPlayback`/`dataSync`，处理 Android 14+ 类型与 15+ 超时）+ 电池优化豁免；iOS 提供 `audio`/`location`/`backgroundTask` 三种**明确标注限制**的尽力模式（README 有 App Store 2.5.4 风险说明） |
+| [capacitor-live-update](./capacitor-live-update/) | ✅ 已验证（真机，含端到端 OTA） | ✅ 本机模拟器 | ❌（只能 check） | **热更新（OTA）**：从后端拉 zip → **SHA-256 + ECDSA P-256 验签** → 解压到私有目录 → 切换 Capacitor 的 WebView 根路径；**原子安装 + 启动自愈（未确认自动回滚）+ 原生升级丢弃 OTA**；iOS 自带 ZipArchive（Compression 框架，无第三方依赖） |
+| [capacitor-permissions](./capacitor-permissions/) | ✅ 已验证（真机 + 模拟器） | ✅ 本机模拟器 | ✅（Permissions API） | **权限检查/申请**：统一 id（camera/microphone/location/notifications/photos/storage/contacts/calendar/reminders/bluetooth/motion/activityRecognition/bodySensors/tracking/speech），Android 走 Capacitor `@Permission` 别名，iOS 逐框架映射并串行请求 |
+| [capacitor-python](./capacitor-python/) | ✅ 已验证（真机） | ✅ 本机模拟器 | ✅（Pyodide） | **原生 CPython 3.11**：Android=Chaquopy、iOS=Python-Apple-support、Web=Pyodide；会话句柄 + 流式 stdio + 阻塞 stdin + 编辑器 |
+| [capacitor-linux](./capacitor-linux/) | ✅ 已验证（真机，Android 7.0+/arm64） | ✅ 模拟器（iSH-ARM64；真机待回归） | ❌（明确不支持） | **离线 Linux 环境**：Android=QEMU TCG（独立进程、ram/disk）、iOS=iSH-ARM64（realfs、PTY shell）；exec/write/sendKey、9p/realfs 共享目录、ANSI 过滤；Android ≈+85MB |
 
 ## 新增插件的标准流程
 
@@ -58,18 +58,19 @@
 
 ## 与 iOS 的关系
 
-开发机是 Windows，**没有 Xcode，无法在本机编译/运行 iOS**。现在的做法是：
+当前开发/验证环境已经是 **macOS + Xcode 26 + iOS 26.5 模拟器**：
 
-- 每个插件照官方模板写 `Package.swift` + `ios/Sources/<Class>Plugin/<Class>Plugin.swift`，并在 `package.json` 的 `capacitor.ios` 里声明；
-- `npx cap sync ios` 会把插件注册进 `ios/App/CapApp-SPM/Package.swift`；
-- 本机跑 `npm run verify:ios` 做静态一致性检查；
-- 真正编译交给 `.github/workflows/ios.yml`（GitHub Actions 的 macOS runner，会编译 + 起模拟器 + 截图）。
-
-详见 [../docs/ios-without-mac.md](../docs/ios-without-mac.md)。
+- 每个插件都有 `Package.swift` + `ios/Sources/<Class>Plugin/...`，并在 `package.json` 的
+  `capacitor.ios` 里声明；
+- 改完插件后先 `npx cap sync ios`（不要只用 `copy`，否则 `packageClassList` 不会更新），
+  再 `xcodebuild`/Xcode 编译；
+- `npm run verify:ios` 做静态一致性检查，`npm run audit:plugins` 检查 jsName/方法数/包字段；
+- 已有 `.github/workflows/ios.yml`，本机没有环境时仍可推 CI 编译 + 模拟器 autotest。
 
 ### iOS 插件注意点
 
 - `CAPBridgedPlugin` 必须提供 `identifier`、`jsName`、`pluginMethods` 三个成员，缺一个都不会被注册；
 - `@objc(<Class>Plugin)` 一定要加，否则桥接找不到类；
 - `pluginMethods` 里的方法名必须与 `@objc func xxx(_ call: CAPPluginCall)` 完全一致；
-- 没有 Xcode 时，Swift 代码只能靠 CI 编译验证，改完记得 push 跑一次 workflow。
+- 改完 `npx cap sync ios` 并重新编译，避免旧 Swift 二进制/旧 `packageClassList` 被装进模拟器；
+- 每个插件目录都有 `INTRO.md`（简短介绍/API/平台差异），详细字段仍看 `README.md`。

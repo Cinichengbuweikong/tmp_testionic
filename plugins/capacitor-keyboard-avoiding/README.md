@@ -201,6 +201,11 @@ npm run build        # tsc → dist/esm
 ```
 
 - Android：`android/src/main/java/com/testionic/keyboardavoiding/KeyboardAvoidingPlugin.java`
-- iOS：`ios/Sources/KeyboardAvoidingPlugin/KeyboardAvoidingPlugin.swift`（Windows 无法编译，靠 GitHub Actions 验证）
+- iOS：`ios/Sources/KeyboardAvoidingPlugin/KeyboardAvoidingPlugin.swift`（已在 macOS/Xcode 26 模拟器构建验证）
 - 插件对外名称：npm 包 `capacitor-keyboard-avoiding`、`registerPlugin('KeyboardAvoiding')`、
   iOS SPM 包 `CapacitorKeyboardAvoiding`
+
+## iOS 行为补充（2026-12）
+
+- `disable()` 清空 baseline，下一次 `enable()` 重新采样当前 `contentInset`；
+  避免把上次/其它插件改过的 inset 当成 baseline 恢复。

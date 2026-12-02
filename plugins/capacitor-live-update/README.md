@@ -821,7 +821,7 @@ adb reverse tcp:8899 tcp:8899
 
 模拟器 Pixel_6（Android 16 / API 36）：`verifyBundle` 同上（`files:4`），autotest 通过。
 
-iOS：CI 模拟器上 `verifyBundle` 用同一份夹具跑通了 zip 解析（deflate）+ CryptoKit 验签。
+iOS：本机模拟器上 `verifyBundle` 用同一份夹具跑通了 zip 解析（deflate）+ CryptoKit 验签。
 
 ## 相关文件
 
@@ -1274,3 +1274,9 @@ if __name__ == "__main__":
   但 `getState()` 会遍历本地包目录统计大小，包很多时略有耗时。
 - **存储占用**：最多保留 3 个包（每个是完整 web 资源）。如果同时装了体积很大的别的资源
   （data-channel 的上传缓存、native-files 临时文件），注意设备空间：解压前要留出 ~2 倍包大小的空间。
+
+## iOS 行为补充（2026-12）
+
+- zip 解压前按条目校验 `uncompressedSize`：单条目 >64MB 或总量 >200MB 直接拒绝，
+  避免按声明长度一次性分配导致 OOM；
+- `verifyBundle().valid` 现在要求解压产物里存在 `index.html`，与下载安装路径一致。
