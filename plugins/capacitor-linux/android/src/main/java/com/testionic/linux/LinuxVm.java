@@ -417,6 +417,9 @@ public class LinuxVm {
     // ------------------------------------------------------- port forwarding
 
     public JSObject setPortForward(int hostPort, int guestPort, boolean enabled) throws Exception {
+        if (state == State.STARTING || state == State.STOPPING) {
+            throw new IllegalStateException("BUSY_STARTING: VM 正在启动/停止，稍后再设置端口转发");
+        }
         if (hostPort < 1 || hostPort > 65535 || guestPort < 1 || guestPort > 65535) {
             throw new IllegalArgumentException("INVALID_PORT: hostPort/guestPort 必须在 1..65535");
         }
@@ -429,7 +432,18 @@ public class LinuxVm {
                 monitorForwardRemove(hostPort);
             }
             if (enabled && isRunning()) {
-                monitorForwardAdd(hostPort, guestPort);
+                try {
+                    monitorForwardAdd(hostPort, guestPort);
+                } catch (Exception e) {
+                    // 新规则加不上时，尽量把旧规则恢复，避免“改一下端口转发就全没了”。
+                    if (old != null && old.enabled && isRunning()) {
+                        try {
+                            monitorForwardAdd(old.hostPort, old.guestPort);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    throw e;
+                }
             }
             PortForward pf = new PortForward(hostPort, guestPort, enabled);
             portForwards.put(hostPort, pf);
@@ -438,6 +452,9 @@ public class LinuxVm {
     }
 
     public JSObject setPortForwardEnabled(int hostPort, boolean enabled) throws Exception {
+        if (state == State.STARTING || state == State.STOPPING) {
+            throw new IllegalStateException("BUSY_STARTING: VM 正在启动/停止，稍后再切换端口转发");
+        }
         synchronized (portForwardLock) {
             PortForward old = portForwards.get(hostPort);
             if (old == null) {
@@ -498,6 +515,7 @@ public class LinuxVm {
         o.put("hostPort", pf.hostPort);
         o.put("guestPort", pf.guestPort);
         o.put("enabled", pf.enabled);
+        o.put("active", pf.enabled && isRunning());
         return o;
     }
 
@@ -522,6 +540,10 @@ public class LinuxVm {
     }
 
     private String monitorCommand(String command) throws Exception {
+        File monitor = monitorSocketFile();
+        if (!monitor.exists()) {
+            throw new IOException("MONITOR_UNAVAILABLE: QEMU monitor socket 不存在（" + monitor + "）");
+        }
         LocalSocket socket = new LocalSocket();
         try {
             socket.connect(new LocalSocketAddress(monitorSocketFile().getAbsolutePath(),

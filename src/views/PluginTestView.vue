@@ -352,6 +352,39 @@
         <button @click="linClearOutput">清空输出</button>
         <span class="hint">状态：{{ linState }}</span>
       </div>
+
+      <div class="actions">
+        <span class="hint">端口转发（宿主 127.0.0.1 → 客户机）：</span>
+        <input
+          v-model.number="linForwardHost"
+          type="number"
+          min="1"
+          max="65535"
+          placeholder="hostPort"
+          style="width: 110px"
+        />
+        <span class="hint">→</span>
+        <input
+          v-model.number="linForwardGuest"
+          type="number"
+          min="1"
+          max="65535"
+          placeholder="guestPort"
+          style="width: 110px"
+        />
+        <button @click="linSetPortForward">设置转发</button>
+        <button @click="linSetPortForwardEnabled(true)">开启转发</button>
+        <button @click="linSetPortForwardEnabled(false)">关闭转发</button>
+        <button @click="linListPortForwards">转发列表</button>
+        <button @click="linRemovePortForward">删除转发</button>
+        <button @click="linTestPortForward">一键 HTTP 测试</button>
+      </div>
+      <p class="hint">
+        一键测试会在客户机里用 busybox `nc` 起一个 HTTP 服务，设置 {{ linForwardHost }} →
+        {{ linForwardGuest }}，并让 WebView 请求 `http://127.0.0.1:{{ linForwardHost }}/`。
+        iOS 会走宿主侧 TCP 代理；Android 走 QEMU hostfwd。若 WebView 被 ATS/CORS 拦住，
+        直接在宿主浏览器打开同样的地址即可。
+      </p>
       <div class="py-stdin">
         <input
           v-model="linCommand"
@@ -544,6 +577,8 @@ export default {
         },
       ],
       linRootfsMode: 'ram',
+      linForwardHost: 28080,
+      linForwardGuest: 18080,
       pySample: [
         'import sys',
         '',
@@ -787,6 +822,94 @@ export default {
         this.linAppend(`\n[共享目录] 宿主 ${share.hostPath}  <->  客户机 ${share.guestPath}\n`);
       } catch (error) {
         this.error('Linux.getShareDir', error);
+      }
+    },
+
+    async linSetPortForward() {
+      const host = Number(this.linForwardHost);
+      const guest = Number(this.linForwardGuest);
+      try {
+        const rule = await Linux.setPortForward({ hostPort: host, guestPort: guest });
+        this.linAppend(`\n[端口转发] ${JSON.stringify(rule)}\n`);
+        await this.linListPortForwards();
+      } catch (error) {
+        this.linAppend(`\n[端口转发失败] ${String((error && error.message) || error)}\n`);
+      }
+    },
+
+    async linSetPortForwardEnabled(enabled) {
+      const host = Number(this.linForwardHost);
+      try {
+        const rule = await Linux.setPortForwardEnabled({ hostPort: host, enabled });
+        this.linAppend(`\n[端口转发 ${enabled ? '开启' : '关闭'}] ${JSON.stringify(rule)}\n`);
+      } catch (error) {
+        this.linAppend(`\n[端口转发开关失败] ${String((error && error.message) || error)}\n`);
+      }
+    },
+
+    async linListPortForwards() {
+      try {
+        const list = await Linux.listPortForwards();
+        this.linAppend(`\n[端口转发列表] ${JSON.stringify(list.forwards)}\n`);
+      } catch (error) {
+        this.linAppend(`\n[端口转发列表失败] ${String((error && error.message) || error)}\n`);
+      }
+    },
+
+    async linRemovePortForward() {
+      const host = Number(this.linForwardHost);
+      try {
+        await Linux.removePortForward({ hostPort: host });
+        this.linAppend(`\n[端口转发] 已删除 hostPort=${host}\n`);
+        await this.linListPortForwards();
+      } catch (error) {
+        this.linAppend(`\n[删除端口转发失败] ${String((error && error.message) || error)}\n`);
+      }
+    },
+
+    async linTestPortForward() {
+      const host = Number(this.linForwardHost);
+      const guest = Number(this.linForwardGuest);
+      if (!Number.isInteger(host) || host < 1 || host > 65535 ||
+          !Number.isInteger(guest) || guest < 1 || guest > 65535) {
+        this.linAppend('\n[端口转发测试] hostPort/guestPort 必须是 1..65535\n');
+        return;
+      }
+      if (host === guest) {
+        this.linAppend('\n[端口转发测试] hostPort 不能等于 guestPort\n');
+        return;
+      }
+      try {
+        const status = await Linux.getStatus();
+        if (!status.running) {
+          this.linAppend('\n[端口转发测试] 请先启动 VM\n');
+          return;
+        }
+        // 客户机里的最小 HTTP 服务：每接受一次连接就回一次 200，然后继续监听。
+        // 用 CORS 头让 WebView 的 fetch 能读到响应；用 nc 而不是 httpd，因为
+        // 精简 rootfs 的 busybox 没有 httpd applet。
+        const command =
+          `(while true; do printf 'HTTP/1.1 200 OK\\r\\n` +
+          `Access-Control-Allow-Origin: *\\r\\nContent-Length: 10\\r\\n\\r\\nPORT-FWD-OK' ` +
+          `| nc -l -p ${guest}; done) >/dev/null 2>&1 & echo PORT_FORWARD_SERVER_STARTED`;
+        const server = await Linux.exec({ command, timeoutMs: 30000 });
+        this.linAppend(`\n[端口转发测试] 客户机服务：${server.stdout.trim()}\n`);
+        const rule = await Linux.setPortForward({ hostPort: host, guestPort: guest });
+        this.linAppend(`[端口转发测试] 规则：${JSON.stringify(rule)}\n`);
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        try {
+          const response = await fetch(`http://127.0.0.1:${host}/`, { cache: 'no-store' });
+          const text = await response.text();
+          this.linAppend(`[端口转发测试] 宿主访问成功：HTTP ${response.status} ${text}\n`);
+        } catch (error) {
+          this.linAppend(
+            `[端口转发测试] WebView fetch 失败（可能被 ATS/CORS 拦）：` +
+            `${String((error && error.message) || error)}\n` +
+            `  请在宿主浏览器/终端访问 http://127.0.0.1:${host}/\n`,
+          );
+        }
+      } catch (error) {
+        this.linAppend(`\n[端口转发测试失败] ${String((error && error.message) || error)}\n`);
       }
     },
 

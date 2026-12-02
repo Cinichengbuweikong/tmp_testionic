@@ -327,7 +327,7 @@ await Linux.start();
 
 // 设置/覆盖一条规则，enabled 默认 true
 const rule = await Linux.setPortForward({ hostPort: 28080, guestPort: 80 });
-// { hostPort: 28080, guestPort: 80, enabled: true }
+// { hostPort: 28080, guestPort: 80, enabled: true, active: true }
 
 // 单独开关（规则必须已存在）
 await Linux.setPortForwardEnabled({ hostPort: 28080, enabled: false });
@@ -340,13 +340,17 @@ await Linux.removePortForward({ hostPort: 28080 });
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `setPortForward` | `{ hostPort, guestPort, enabled? }` | `{ hostPort, guestPort, enabled }` |
-| `setPortForwardEnabled` | `{ hostPort, enabled }` | `{ hostPort, guestPort, enabled }` |
+| `setPortForward` | `{ hostPort, guestPort, enabled? }` | `{ hostPort, guestPort, enabled, active }` |
+| `setPortForwardEnabled` | `{ hostPort, enabled }` | `{ hostPort, guestPort, enabled, active }` |
 | `removePortForward` | `{ hostPort }` | `{ removed }` |
 | `listPortForwards` | — | `{ forwards: [...] }` |
 
 规则可以在 `start()` **之前**设置，start 成功后会自动启用；`stop()` 会停止监听但保留规则，
-下次 `start()` 恢复；`reset()` 会清空所有规则。
+下次 `start()` 恢复；`reset()` 会清空所有规则。最多 **64** 条规则；`hostPort` 不能等于
+`guestPort`；同一 `hostPort` 重复设置会覆盖旧规则。
+
+`enabled` 是**期望状态**，`active` 是**当前是否真的在监听**：`stop()` 后规则仍在，
+`enabled` 仍为 true，但 `active` 为 false。`getStatus().portForwards` 也带这两个字段。
 
 #### 平台实现
 
@@ -354,7 +358,7 @@ await Linux.removePortForward({ hostPort: 28080 });
 |---|---|---|
 | 实现 | QEMU user-net `hostfwd`，通过 QEMU HMP monitor 动态 `hostfwd_add/remove` | App 内 `Network.framework` TCP 代理，转发到 guest loopback |
 | 启动时 | 已启用规则写进 `-netdev ...,hostfwd=...` | `start()` 成功后按规则启动监听 |
-| 运行时 | monitor `hostfwd_add net0 tcp:127.0.0.1:<host>-:<guest>` | 新建/销毁 `NWListener` |
+| 运行时 | monitor `hostfwd_add net0 tcp:127.0.0.1:<host>-:<guest>`；VM 启动/停止中返回 `BUSY_STARTING` | 新建/销毁 `NWListener`；启动失败会回滚/报错 |
 | 前提 | QEMU 已启动；宿主端口未被占用 | 客户机 shell 已运行；宿主端口未被占用 |
 
 #### 示例：访问客户机 HTTP
@@ -378,6 +382,9 @@ await Linux.setPortForward({ hostPort: 28080, guestPort: 18080 });
 - `removePortForward` 后 `listPortForwards().forwards === []`。
 
 Android 的 monitor 路径已实现但本机没有 Android 环境，未编译/未真机验证。
+
+页面里的 **Linux 实验台 → 端口转发** 区域也提供了 `设置/开启/关闭/列表/删除` 和
+**一键 HTTP 测试** 按钮，方便手动验证。
 
 ### 3.8 `reset({ deleteDisk?, deleteRootfs? })`
 

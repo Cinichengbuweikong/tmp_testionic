@@ -17,6 +17,9 @@
  *   guest shell 写 stdout/stderr -> tty driver 的 write 回调 -> g_out_cb -> Swift ShellSink
  *   Swift write()/sendKey()      -> capish_shell_write() -> tty_input() -> 行规程 -> shell 读到
  *
+ * 端口转发**不在本文件**：iOS 侧是 Swift 的 PortForwarder 在宿主 loopback 上监听并
+ * 转发到 guest loopback。这里只负责 shell/PTY，别把网络逻辑塞进 tty driver。
+ *
  * 注意：
  *   - 关掉了 ECHO：exec() 写进去的命令行不该回显到输出里；终端 UI 自己负责显示输入。
  *   - init（pid 1）不能 exec 任何程序：它一退出 iSH 的 halt_system() 会 _exit(0) 把 App 带走。
@@ -108,11 +111,13 @@ static void shell_log(const char *fmt, ...) {
 
 /* ---- 自定义 tty driver：guest 写 -> 宿主回调 ---- */
 
+/* tty driver 的 init：iSH 在 pty_open_fake 时调用；这里不需要额外初始化。 */
 static int capish_tty_init(struct tty *tty) {
     (void) tty;
     return 0;
 }
 
+/* guest 写 stdout/stderr 的出口：原样交给 Swift 的 g_out_cb（ShellSink 再做 ANSI/回显过滤）。 */
 static int capish_tty_write(struct tty *tty, const void *buf, size_t len, bool blocking) {
     (void) tty;
     (void) blocking;
@@ -122,6 +127,7 @@ static int capish_tty_write(struct tty *tty, const void *buf, size_t len, bool b
     return (int) len;
 }
 
+/* tty 引用计数归零：shell 退出时把 g_tty/alive/pid 清掉，避免下一次 start 复用死 pid。 */
 static void capish_tty_cleanup(struct tty *tty) {
     shell_log("tty cleanup (num=%d)", tty != NULL ? tty->num : -1);
     if (g_tty == tty) {
@@ -229,6 +235,11 @@ int capish_shell_start(void) {
 }
 
 /** 写 tty 的公共实现；echo=false 时临时关掉 ECHO（只影响本次 tty_input）。 */
+/*
+ * 写 PTY 的公共实现。为什么循环写：tty_input() 在客户机没消费、输入缓冲区满时
+ * 只写一部分；旧实现直接返回部分长度，大段粘贴会静默丢字符。最多等 ~0.5s，
+ * 仍写不完就返回已写字节数，Swift 侧会报 WRITE_PARTIAL。
+ */
 static int capish_shell_write_impl(const char *data, int len, bool echo) {
     struct tty *tty = g_tty;
     if (tty == NULL || data == NULL || len <= 0) {

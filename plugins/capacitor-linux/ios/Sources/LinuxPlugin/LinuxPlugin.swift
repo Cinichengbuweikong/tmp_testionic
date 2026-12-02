@@ -61,6 +61,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     private let ansiFilter = AnsiStreamFilter()
 
     /// 端口转发规则：hostPort -> guestPort。
+    ///
+    /// - `enabled` 是**期望状态**：规则可以在 start 前设置、stop 后保留；
+    /// - 实际监听由 `forwarders[hostPort]` 是否存活决定，`getStatus().portForwards.active`
+    ///   才是“现在真的在转发”；
+    /// - `reset()` 是例外：它会清空所有规则（重建 VM 后旧端口映射不再有意义）。
     private struct ForwardRule {
         let hostPort: UInt16
         let guestPort: UInt16
@@ -182,6 +187,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// getStatus()/stop() 共用的状态结构，保证两边返回同一套字段。
+    /// `portForwards` 里同时有 desired(`enabled`) 和 actual(`active`)：
+    /// stop 后规则仍保留，但 active=false，调用方不要只看 enabled。
     private func statusPayload() -> [String: Any] {
         // shell 可能已经被外部杀掉（guest 崩溃/进程退出），不要还报 running。
         let shellPid = capish_shell_pid_wrapper()
@@ -716,6 +723,20 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // ------------------------------------------------------------- port forward
 
+    /*
+     * iOS 与 Android 的实现差异（维护时先看这里）：
+     *
+     * - Android：QEMU user-net 的 hostfwd。规则写进 -netdev，或运行时通过 QEMU HMP
+     *   monitor 的 hostfwd_add/remove 动态增删；宿主端口由 QEMU 监听。
+     * - iOS：没有 QEMU，iSH 的 guest socket 本身就是宿主 socket。这里不修改 iSH，
+     *   而是起一个 App 内的 TCP 代理（PortForwarder）监听宿主 loopback，再连
+     *   guest loopback。这样支持 hostPort != guestPort，也能显式开关。
+     *
+     * 不要把 iOS 的规则写进 iSH 或 C shell：代理完全在 Swift 层，guest 无需知道。
+     * 规则生命周期：start 前可配置；start 成功 restore；stop 停止监听但保留规则；
+     * reset 清空规则；setPortForwardEnabled 只切 desired/enabled 状态。
+     */
+
     /// 设置/更新一条端口转发：宿主 `127.0.0.1:hostPort` → 客户机 `127.0.0.1:guestPort`。
     /// `enabled` 默认 true。已存在的 hostPort 会覆盖（先停旧的再建新的）。
     @objc func setPortForward(_ call: CAPPluginCall) {
@@ -729,6 +750,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let enabled = call.getBool("enabled", true)
+        if forwardRules[host] == nil && forwardRules.count >= 64 {
+            call.reject("LIMIT_EXCEEDED: 最多 64 条端口转发规则", "LIMIT_EXCEEDED")
+            return
+        }
         stopForwarder(host)
         forwardRules[host] = ForwardRule(hostPort: host, guestPort: guest, enabled: enabled)
         // 允许在 start 前先配置；VM 未运行时不启动代理，start 成功后会 restoreForwarders()。
@@ -792,16 +817,28 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func forwardRuleDict(_ rule: ForwardRule) -> [String: Any] {
-        ["hostPort": Int(rule.hostPort), "guestPort": Int(rule.guestPort), "enabled": rule.enabled]
+        // enabled 是"期望状态"，active 是"当前代理真的在监听"；stop 后规则保留但 active=false。
+        let active = forwarders[rule.hostPort]?.isRunning ?? false
+        return [
+            "hostPort": Int(rule.hostPort),
+            "guestPort": Int(rule.guestPort),
+            "enabled": rule.enabled,
+            "active": active
+        ]
     }
 
     private func startForwarder(_ host: UInt16) throws {
         guard let rule = forwardRules[host] else { return }
         if forwarders[host]?.isRunning == true { return }
         let forwarder = PortForwarder(hostPort: rule.hostPort, guestPort: rule.guestPort)
-        forwarder.onError = { [weak self] message in
+        forwarder.onError = { [weak self, weak forwarder] message in
             capishLog("port forward \(host) error: \(message)")
-            DispatchQueue.main.async { self?.stopForwarder(host) }
+            DispatchQueue.main.async {
+                // 旧 forwarder 的异步失败不能把同 hostPort 的新 forwarder 停掉。
+                guard let self, let forwarder,
+                      self.forwarders[host] === forwarder else { return }
+                self.stopForwarder(host)
+            }
         }
         try forwarder.start()
         forwarders[host] = forwarder
@@ -818,8 +855,16 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// VM 启动成功后，把之前保存的启用规则重新拉起来（stop/start 场景）。
     private func restoreForwarders() {
-        for rule in forwardRules.values where rule.enabled {
-            try? startForwarder(rule.hostPort)
+        for host in Array(forwardRules.keys) {
+            guard var rule = forwardRules[host], rule.enabled else { continue }
+            do {
+                try startForwarder(host)
+            } catch {
+                // 恢复失败不要留下“enabled 但没监听”的假状态。
+                rule.enabled = false
+                forwardRules[host] = rule
+                capishLog("port forward restore failed (host=\(host)): \(error.localizedDescription)")
+            }
         }
     }
 

@@ -314,8 +314,10 @@ export interface LinuxPortForwardRule {
   hostPort: number;
   /** 客户机里的目标端口（127.0.0.1）。 */
   guestPort: number;
-  /** 当前是否启用。 */
+  /** 期望是否启用（stop 后规则保留，所以可能 enabled=true 但 active=false）。 */
   enabled: boolean;
+  /** 当前是否真的有监听/转发在生效。 */
+  active?: boolean;
 }
 
 /** `setPortForward()` 的参数。 */
