@@ -1321,5 +1321,6 @@ npm run build   # tsc → dist/esm
 - 沙盒外路径依赖 security-scoped bookmark；没有 bookmark 时抛 `SECURITY_SCOPE_MISSING`。
 - iCloud/第三方 File Provider 的文件可能尚未下载到本地，读取会失败或拿到占位文件；
   插件不会主动触发下载。
-- 选择器目前是单选；`mimeTypes` 在 iOS 被忽略（统一 `UTType.item`）。
+- 文件选择支持 `multiple`（iOS/Android 都支持）；**文件夹选择两端都只能单选**。
+- `mimeTypes` 在 iOS 被忽略（统一 `UTType.item`），只在 Android 生效。
 - 列目录时 iOS 跳过隐藏文件，Android 不跳过；跨平台 UI 不要假设条目完全一致。
