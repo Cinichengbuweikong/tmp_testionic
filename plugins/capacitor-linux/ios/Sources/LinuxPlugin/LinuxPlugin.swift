@@ -141,6 +141,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getInfo(_ call: CAPPluginCall) {
         let available = capish_available() != 0
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let extracted = FileManager.default.fileExists(
+            atPath: docs.appendingPathComponent("linuxvm/ish-root").path)
+        let bundled = LinuxPlugin.findBundledRootfs() != nil
         call.resolve([
             "supported": available,
             "distribution": "alpine",
@@ -151,22 +155,31 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             "apkAvailable": available,
             "executable": "ISHShellExecutor",
             "executablePresent": available,
-            "runtimeExtracted": available,
-            "runtimeBundled": available,
+            "runtimeExtracted": extracted,
+            "runtimeBundled": bundled,
+            "shareMounted": capish_share_mounted_wrapper() != 0,
             "runtimeError": available ? "" : String(cString: capish_unavailable_reason()),
             "state": state
         ])
     }
 
-    @objc func getStatus(_ call: CAPPluginCall) {
+    /// getStatus()/stop() 共用的状态结构，保证两边返回同一套字段。
+    private func statusPayload() -> [String: Any] {
+        // shell 可能已经被外部杀掉（guest 崩溃/进程退出），不要还报 running。
+        var effectiveState = state
+        let shellPid = capish_shell_pid_wrapper()
+        if effectiveState == "running" && shellPid <= 0 {
+            effectiveState = "stopped"
+        }
         var payload: [String: Any] = [
-            "state": state,
-            "running": state == "running",
+            "state": effectiveState,
+            "running": shellPid > 0,
             "memoryMb": 0,
             "cpus": 0,
             "consoleTty": "",
             "stderrTty": "",
-            "persistence": "disk"
+            "persistence": "disk",
+            "shellPid": Int(shellPid)
         ]
         if let startedAt = startedAt {
             payload["startedAt"] = Int(startedAt.timeIntervalSince1970 * 1000)
@@ -175,7 +188,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         if capish_available() == 0 {
             payload["lastError"] = String(cString: capish_unavailable_reason())
         }
-        call.resolve(payload)
+        return payload
+    }
+
+    @objc func getStatus(_ call: CAPPluginCall) {
+        call.resolve(statusPayload())
     }
 
     // --------------------------------------------------------------- lifecycle
@@ -189,6 +206,20 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         // 否则第二个 call 会覆盖状态、并把 boot.log 清掉。
         if state == "starting" || state == "running" {
             call.reject("ALREADY_RUNNING: state=\(state)", "ALREADY_RUNNING")
+            return
+        }
+        // iSH 的 boot 是进程级一次性初始化：
+        //  - 正在 boot（1）不能再进；
+        //  - 上次 boot 失败（3）不能简单重来（mount_root 可能只做了一半），只能重启 App。
+        // 已经 boot 成功（2）是允许的：stop() 后再 start() 只重启 shell。
+        let bootState = capish_start_state()
+        if bootState == 1 {
+            call.reject("BOOTING: 客户机正在启动", "BUSY_STARTING")
+            return
+        }
+        if bootState == 3 {
+            call.reject("RESTART_APP_REQUIRED: 上次 boot 失败，iSH 的进程级状态不能安全复用；请重启 App",
+                        "RESTART_APP_REQUIRED")
             return
         }
 
@@ -210,6 +241,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         startedAt = nil
         capishLog("start() called, archive=\(archivePath)")
 
+        // 整个 start() 只允许 settle 一次：boot 成功/失败/超时三者竞争时，
+        // 先到先得，避免同一个 CAPPluginCall 被 resolve/reject 两次。
+        let settle = ResolveOnce()
+
         // 用 DispatchGroup 给"解包 + boot"一个真实的上限（sync boot 本身没有超时）。
         let done = DispatchGroup()
         done.enter()
@@ -227,6 +262,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             }()
             if needExtract {
                 guard FileManager.default.fileExists(atPath: archivePath) else {
+                    guard settle.claim() else { return }
                     DispatchQueue.main.async {
                         self.state = "stopped"
                         call.reject("ROOTFS_MISSING: 需要把 rootfs.tar 放到 \(archivePath)"
@@ -240,6 +276,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 let rc = capish_rootfs_install(archivePath, rootDir)
                 capishLog("extract rc=\(rc)")
                 if rc != 0 {
+                    guard settle.claim() else { return }
                     let reason = String(cString: capish_rootfs_install_error())
                     DispatchQueue.main.async {
                         self.state = "error"
@@ -283,6 +320,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             }
             if startRc != 0 {
+                guard settle.claim() else { return }
                 let reason = String(cString: capish_start_error())
                 capishLog("BOOT_FAILED: " + reason)
                 DispatchQueue.main.async {
@@ -291,15 +329,24 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 return
             }
+            if shellPid <= 0 {
+                guard settle.claim() else { return }
+                let reason = "常驻 shell 启动失败 (pid=\(shellPid))"
+                capishLog("SHELL_FAILED: " + reason)
+                DispatchQueue.main.async {
+                    self.state = "error"
+                    call.reject("SHELL_FAILED: " + reason, "SHELL_FAILED")
+                }
+                return
+            }
             let bootLines = (try? String(contentsOfFile: bootLog, encoding: .utf8))?
                 .split(separator: "\n").count ?? 0
             capishLog("STATE startRc=\(startRc) state=\(capish_start_state()) shellPid=\(shellPid) bootLogLines=\(bootLines)")
             // 主线程可能被 guest 的输出/解释器饿住（实测出现过 JS 拿不到结果）。
             // 这里加一个"只生效一次"的闸门：主线程 3 秒内没发出结果，就从后台直接 resolve。
-            let once = ResolveOnce()
             capishLog("schedule resolve (main + 3s fallback)")
             DispatchQueue.main.async {
-                guard once.claim() else { return }
+                guard settle.claim() else { return }
                 self.engineReady = true
                 self.state = "running"
                 self.startedAt = Date()
@@ -319,7 +366,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 ])
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3.0) {
-                if once.claim() {
+                if settle.claim() {
                     capishLog("!!! 主线程 3s 内没发出 start() 结果 -> 从后台兜底 resolve")
                     self.engineReady = true
                     self.state = "running"
@@ -358,6 +405,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             } else {
                 capishLog("timeout: boot.log 不存在")
             }
+            guard settle.claim() else { return }
             DispatchQueue.main.async {
                 self.state = "error"
                 call.reject("BOOT_TIMEOUT: 客户机没有在 \(bootTimeoutMs)ms 内就绪（state=\(capish_start_state())）",
@@ -373,6 +421,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         // 是**进程级的一次性初始化**，复位后重新 boot 未经验证，容易把 App 带走。
         // 保留 boot 状态；再次 start() 时 capish_start_sync() 看到 state=2 会直接跳过，
         // 只重新拉起常驻 shell（capish_shell_start 支持幂等/重启）。
+        if state == "starting" {
+            call.reject("BUSY_STARTING: 等 start() 完成后再 stop", "BUSY_STARTING")
+            return
+        }
+        ShellSink.shared.abort()
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
@@ -381,7 +434,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         engineReady = false
         state = "stopped"
         startedAt = nil
-        call.resolve(["state": state, "running": false])
+        call.resolve(statusPayload())
     }
 
     /// 删除/重建虚拟机：iOS 侧没有独立磁盘镜像，"持久化"就是 Documents 里的 rootfs 目录。
@@ -396,11 +449,28 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         var deleted: [String] = []
         var freed = 0
 
+        if state == "starting" {
+            call.reject("BUSY_STARTING: 等 start() 完成后再 reset", "BUSY_STARTING")
+            return
+        }
+        let booted = capish_start_state() == 2
+        // iSH 的 boot 是进程级一次性初始化；已 boot 后删 rootfs 再 start 会走未验证的
+        // “二次 mount_root” 路径。宁可明确拒绝，也不要把 App 带崩。
+        if deleteRootfs && booted {
+            call.reject("RESTART_APP_REQUIRED: 已 boot 的进程内 VM 不能删 rootfs；"
+                        + "请先杀掉 App 重开，再 reset({ deleteRootfs:true })",
+                        "RESTART_APP_REQUIRED")
+            return
+        }
+        ShellSink.shared.abort()
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
         runningPids.removeAll()
-        capish_reset_state()
+        _ = capish_shell_kill_wrapper(9)
+        if !booted {
+            capish_reset_state()
+        }
         engineReady = false
         state = "stopped"
         startedAt = nil
@@ -439,6 +509,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func restart(_ call: CAPPluginCall) {
         // 只重启客户机 shell；boot 状态保留（原因见 stop() 的注释）。
+        if state == "starting" {
+            call.reject("BUSY_STARTING: 等 start() 完成后再 restart", "BUSY_STARTING")
+            return
+        }
+        ShellSink.shared.abort()
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
@@ -464,7 +539,18 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("INVALID_ARGUMENT: data/text is required", "INVALID_ARGUMENT")
             return
         }
-        let bytes = Array(text.utf8)
+        // encoding: 'utf8'（默认）| 'base64'（传二进制）
+        let encoding = (call.getString("encoding") ?? "utf8").lowercased()
+        let bytes: [UInt8]
+        if encoding == "base64" {
+            guard let data = Data(base64Encoded: text, options: [.ignoreUnknownCharacters]) else {
+                call.reject("INVALID_ARGUMENT: invalid base64 data", "INVALID_ARGUMENT")
+                return
+            }
+            bytes = Array(data)
+        } else {
+            bytes = Array(text.utf8)
+        }
         let written = bytes.withUnsafeBufferPointer { buf -> Int32 in
             guard let base = buf.baseAddress else { return -1 }
             return capish_shell_write_wrapper(base, Int32(buf.count))
@@ -472,6 +558,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         if written < 0 {
             call.reject("WRITE_FAILED", "WRITE_FAILED")
             return
+        }
+        if bytes.count == 1 && (bytes[0] == 0x03 || bytes[0] == 0x1c) {
+            ShellSink.shared.interruptActiveExec()
         }
         call.resolve(["written": Int(written)])
     }
@@ -498,6 +587,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             if n < 0 { break }
             written += Int(n)
+        }
+        if written > 0 && (key == "ctrl+c" || key == "ctrl+\\" || key == "break") {
+            ShellSink.shared.interruptActiveExec()
         }
         call.resolve(["written": written])
     }
@@ -559,12 +651,16 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let docs = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? ""
         let share = (docs as NSString).appendingPathComponent("linuxvm/share")
         let exists = FileManager.default.fileExists(atPath: share)
+        let mounted = capish_share_mounted_wrapper() != 0
         call.resolve([
             "hostPath": share,
             "guestPath": "/mnt/host",
             "exists": exists,
-            "available": capish_available() != 0 && capish_start_state() == 2,
-            "note": "iOS：realfs 把 hostPath 挂到客户机 /mnt/host（双向、实时）；在“文件”App 里也能看到 Documents"
+            "mounted": mounted,
+            "available": capish_available() != 0 && mounted,
+            "note": mounted
+                ? "iOS：realfs 把 hostPath 挂到客户机 /mnt/host（双向、实时）；在“文件”App 里也能看到 Documents"
+                : "iOS：共享目录尚未挂载（VM 未 boot 成功或 no_mount）；hostPath 已创建"
         ])
     }
 
@@ -591,7 +687,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         execCounter += 1
         let id = execCounter
         let collector = ExecCollector(id: id)
-        ShellSink.shared.begin(collector)
+        guard ShellSink.shared.begin(collector) else {
+            call.reject("BUSY: 另一个 exec() 正在运行；先等它返回", "BUSY")
+            return
+        }
 
         // 标记 + 命令 + 退出码标记，一次性写进 shell 的 stdin（pty）。
         // 每个标记后面都带 \n：shell 的 stdout 现在是 tty（行缓冲），
@@ -607,6 +706,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let started = Date()
         if written < 0 {
+            // 一定要把收集器释放掉，否则后续所有 exec 都会一直 BUSY。
+            ShellSink.shared.end()
             ShellSink.shared.clearEcho()
             call.reject("WRITE_FAILED: 无法写入客户机 shell", "WRITE_FAILED")
             return
@@ -621,7 +722,16 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let execQueue = DispatchQueue(label: "com.testionic.capinux.exec")
         let timer = DispatchSource.makeTimerSource(queue: execQueue)
         timer.schedule(deadline: .now() + .milliseconds(timeoutMs))
-        timer.setEventHandler { collector.timeout() }
+        timer.setEventHandler {
+            // 超时先发 Ctrl-C：否则前台命令会一直占着控制台，后面的 exec/write 全排在它后面。
+            var ctrlC: [UInt8] = [0x03]
+            ctrlC.withUnsafeBufferPointer { buf in
+                if let base = buf.baseAddress {
+                    _ = capish_shell_write_wrapper(base, 1)
+                }
+            }
+            collector.timeout()
+        }
         timer.resume()
 
         collector.onFinish = { [weak self] ok in
@@ -633,13 +743,14 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             let outText = strip ? capishStripAnsi(collector.stdout) : collector.stdout
             let errText = strip ? capishStripAnsi(collector.stderr) : collector.stderr
             if !ok {
+                let interrupted = collector.interrupted
                 call.resolve([
-                    "code": -3,
+                    "code": interrupted ? 130 : -3,
                     "stdout": outText,
                     "stderr": errText,
                     "durationMs": durationMs,
-                    "timedOut": true,
-                    "interrupted": false
+                    "timedOut": !interrupted,
+                    "interrupted": interrupted
                 ])
                 return
             }
@@ -742,6 +853,11 @@ private func capishLog(_ message: String) {
         let dir = docs.appendingPathComponent("linuxvm")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("swift.log").path
+        // 防止长期运行把日志无限写大：超过 1.5MB 就清空重来。
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+           let size = attrs[.size] as? Int, size > 1_500_000 {
+            try? FileManager.default.removeItem(atPath: path)
+        }
         if let fh = FileHandle(forWritingAtPath: path) {
             fh.seekToEndOfFile()
             if let d = line.data(using: .utf8) { fh.write(d) }
@@ -839,9 +955,35 @@ final class ShellSink {
         pendingEcho = ""
     }
 
-    func begin(_ c: ExecCollector) {
+    /// 开始一次 exec 的收集；如果已经有一个在跑就返回 false（避免两个 exec 抢同一个 shell）。
+    func begin(_ c: ExecCollector) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        if collector != nil { return false }
         collector = c
+        return true
+    }
+
+    /// 用户按了 Ctrl-C/Ctrl-\：立刻结束当前 exec（code 130、interrupted:true），
+    /// 和 Android 的 markInterrupt() 语义一致。
+    func interruptActiveExec() {
+        lock.lock()
+        let c = collector
+        if c != nil {
+            collector = nil
+            pendingEcho = ""
+        }
+        lock.unlock()
+        c?.interrupt()
+    }
+
+    /// 中止当前 exec（stop/reset 时调用），让等待它的 Promise 立刻以超时形式返回，而不是干等到 timeout。
+    func abort() {
+        lock.lock()
+        let c = collector
+        collector = nil
+        pendingEcho = ""
+        lock.unlock()
+        c?.timeout()
     }
 
     func end() {
@@ -882,6 +1024,8 @@ final class ExecCollector {
     private(set) var code = -1
     private(set) var started = false
     private(set) var finished = false
+    /// 是否是被 Ctrl-C / Ctrl-\ 打断（code 130 的语义）
+    private(set) var interrupted = false
     /// 完成（找到结束标记或超时）时回调一次，参数 true=正常结束
     var onFinish: ((Bool) -> Void)?
 
@@ -940,6 +1084,18 @@ final class ExecCollector {
         let cb = onFinish
         lock.unlock()
         cb?(true)
+    }
+
+    /// 被用户 Ctrl-C/Ctrl-\ 打断：标记结束并回调（只生效一次）。
+    func interrupt() {
+        lock.lock()
+        if finished { lock.unlock(); return }
+        finished = true
+        interrupted = true
+        code = 130
+        let cb = onFinish
+        lock.unlock()
+        cb?(false)
     }
 
     /// 超时：标记结束并回调（只生效一次）。

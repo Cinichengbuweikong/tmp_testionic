@@ -50,6 +50,7 @@
 
 /* 0=idle 1=booting 2=ready 3=failed（跨线程读写，必须原子） */
 static _Atomic int g_capish_boot_state = 0;
+static _Atomic int g_capish_share_mounted = 0;
 static char g_capish_boot_error[512];
 
 /** 编译进库的构建标记：Swift 侧会打印，用来确认跑的是新代码而不是旧工件。 */
@@ -63,6 +64,10 @@ int capish_boot_state(void) {
 
 const char *capish_boot_error(void) {
     return g_capish_boot_error;
+}
+
+int capish_share_mounted(void) {
+    return atomic_load(&g_capish_share_mounted);
 }
 
 static void capish_fail(const char *fmt, ...) {
@@ -225,6 +230,7 @@ int capish_boot_sync(const char *rootfs_root) {
         return 0;
     }
     atomic_store(&g_capish_boot_state, 1);
+    atomic_store(&g_capish_share_mounted, 0);
     g_capish_boot_error[0] = '\0';
 
     int err;
@@ -304,6 +310,9 @@ int capish_boot_sync(const char *rootfs_root) {
     if (share != NULL && share[0] != '\0') {
         err = do_mount(&realfs, share, "/mnt/host", "", 0);
         capish_log("mount share %s -> /mnt/host: %d", share, err);
+        if (err == 0) {
+            atomic_store(&g_capish_share_mounted, 1);
+        }
     }
 
     // ⚠️ 关键：**init（pid 1）不 exec、也不 task_start**。

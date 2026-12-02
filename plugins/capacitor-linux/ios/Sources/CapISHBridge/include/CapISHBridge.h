@@ -105,6 +105,8 @@ int capish_start_sync(const char *rootfs_root);
 const char *capish_build_id(void);
 void capish_reset_state(void);
 int capish_start_state(void);          // 0 idle / 1 booting / 2 ready / 3 failed
+/** 共享目录 /mnt/host 是否挂载成功（0/1）。 */
+int capish_share_mounted(void);
 const char *capish_start_error(void);
 int capish_rootfs_install(const char *tar_gz_path, const char *dest_dir);
 const char *capish_rootfs_install_error(void);
@@ -124,3 +126,4 @@ int capish_shell_write_wrapper(const char *data, int len);
 int capish_shell_write_quiet_wrapper(const char *data, int len);
 int capish_shell_pid_wrapper(void);
 int capish_shell_kill_wrapper(int sig);
+int capish_share_mounted_wrapper(void);

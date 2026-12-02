@@ -618,13 +618,14 @@ nameserver 1.1.1.1
 | 启动/停止/重启 | 真 VM 进程（QEMU），可关机/重启 | 只启停/重启**客户机 shell**；boot 是进程级一次性初始化，真正重建 VM 需杀 App |
 | `consoleOutput` 的 stream | stdout/stderr 两条独立串口 | PTY 合并，`stream` 恒为 `stdout`；`exec().stderr` 恒空 |
 | `vmState` / `vmExited` / `engineLog` | 有 | **不发**（监听器不会触发） |
-| `exec` 超时 | 超时先发 Ctrl-C，必要时杀进程 | 只 resolve `timedOut:true`，**不杀进程**；`code=-3`；`interrupted` 恒 `false` |
+| `exec` 超时 | 超时先发 Ctrl-C，必要时杀进程 | 超时先发 Ctrl-C，能继续用；`timedOut:true`、`code=-3`；`sendKey('ctrl+c')`/`break` 返回 `code:130,interrupted:true` |
 | `write({ encoding:'base64' })` | 支持 | 只支持 UTF-8 文本 |
 | `getShareDir()` | 9p 双向 `/mnt/host` | ✅ realfs 把 `<Documents>/linuxvm/share` 挂到 `/mnt/host`（双向实时；无 `hostEntries`） |
 | `memoryMb` / `cpus` / `diskSizeMb` / `rootfsMode` / `forwardPorts` | 支持 | **忽略**（进程内模拟，固定 realfs） |
 | rootfs 持久化 | ram/disk 可选，`disk.img` | `Documents/linuxvm/ish-root` 天然持久，但**重装 App 会重新解包**；没有 `disk.img` |
-| `reset()` | 重建 VM | 只删文件 + 复位 boot 状态；**之后再次 start 未验证**，建议重启 App |
+| `reset()` | 重建 VM | 只删文件 + 杀 shell；**已 boot 时 `deleteRootfs:true` 会被拒绝**（RESTART_APP_REQUIRED），需重启 App |
 | 崩溃隔离 | QEMU 独立进程 | 客户机在 App 进程内（`isolation:none`）：**客户机用户态程序崩溃**通常只杀该 guest 任务（iSH 会模拟信号），App 还活着；但 **guest 内核级 panic / iSH 的 `die()`·assert / 解释器 bug** 等价于宿主 abort，App 会一起挂；guest 吃满内存则可能被 iOS jetsam 杀掉 |
+| `exec` 并发 | 单 worker 串行排队 | 第二个 `exec()` 立即 `BUSY` reject（不会排队） |
 | 设备节点 | init 创建 | **0/15**（iSH realfs + iOS 禁 mknod），`/dev/null` 等缺失 |
 
 #### 「Linux 崩溃不连累 App」在 iOS 上到底指什么
@@ -666,6 +667,8 @@ Android 的 `isolation:process` 才是“整个 VM 崩了 App 还在”。
 | **网络** | 客户机只有 SLIRP：能出网（NAT）、能 DNS；**外部不能直连客户机端口**（要 `hostfwd`，暂未暴露 API） | 需要就加 `-netdev user,hostfwd=...` 参数（在 `LinuxVm.start()` 里） |
 | **没有 GPU / X11** | 只能跑命令行程序 | 要图形得加 virtio-gpu + 远端桌面，工作量大 |
 | **iOS** | 模拟器已跑通 `start/exec/write/sendKey`；但设备节点仍是 0/15（realfs + 沙盒禁止 mknod），`restart()` 不可靠，真机未回归，客户机与 App 同进程（崩溃可能带走 App） | 见第 7 节；真机验证前先在模拟器回归 |
+| **Android 本轮稳定性修复未编译** | `String.join`→手写、start 状态回滚、base64 异常、disk 只增、ExecCapture 4MB 上限等只做了静态修改，本机无 Android SDK | 需要在 Android 环境构建并跑回归；iOS 已模拟器验证 |
+| **ANSI 过滤按 chunk** | 跨 chunk 的 ESC 序列可能漏出半截（iOS/Android 都有） | 后续做有状态 AnsiFilter |
 | **按键未在 Android 真机验证** | `ctrl+y` / `f1`–`f12` / `pause` / `break` / 编辑键的字节序列已与 iOS 对齐，但本机没有 Android 环境，未编译、未真机回归 | 有环境后跑一次 `sendKey` 用例（iOS 已用 `dd｜od` 逐字节验证） |
 | **Web** | 不支持（返回明确原因） | 需要 wasm 版 QEMU/v86，不在本插件范围 |
 | **API 24/25 未真机验证** | minSdk 是 24、相关 API 26+ 方法都换成了兼容实现，但手头只有 Android 10 的机器 | 需要一台 7.x 机器跑一次 autotest；CI 里没有 Android 设备 |

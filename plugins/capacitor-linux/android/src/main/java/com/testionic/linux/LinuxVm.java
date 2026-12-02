@@ -389,12 +389,30 @@ public class LinuxVm {
         return sb.toString();
     }
 
+    /** String.join 是 API 26+；minSdk 24 上会 NoSuchMethodError。 */
+    private static String joinArgs(java.util.List<String> args) {
+        StringBuilder sb = new StringBuilder();
+        for (String a : args) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(a);
+        }
+        return sb.toString();
+    }
+
     /** Ensures the disk image exists with the requested (sparse) size. */
     private void ensureDisk(int sizeMb) throws IOException {
         File disk = diskFile();
         long want = (long) sizeMb * 1024 * 1024;
-        if (disk.isFile() && disk.length() == want) {
-            return;
+        if (disk.isFile()) {
+            long current = disk.length();
+            if (current == want) {
+                return;
+            }
+            if (current > want) {
+                // truncate 会直接把客户机的 ext4 镜像截断，数据必坏。
+                throw new IOException("refusing to shrink disk.img from " + current
+                        + " to " + want + " bytes; reset({deleteDisk:true}) first");
+            }
         }
         try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(disk, "rw")) {
             raf.setLength(want);   // sparse: no blocks are allocated until written
@@ -542,6 +560,10 @@ public class LinuxVm {
         if (!dir.isDirectory() && !dir.mkdirs()) {
             throw new IOException("cannot create " + dir);
         }
+        File share = shareDir();
+        if (!share.isDirectory()) {
+            throw new IOException("cannot create share dir " + share);
+        }
         // Stale sockets from a previous run would make QEMU refuse to bind.
         for (File stale : new File[]{consoleSocketFile(), stderrSocketFile()}) {
             if (stale.exists() && !stale.delete()) {
@@ -617,7 +639,7 @@ public class LinuxVm {
         cmd.add("-append");
         cmd.add(args.toString());
         cmd.add("-no-reboot");            // panic=1 reboots -> QEMU exits, app survives
-        configSummary = "qemu " + String.join(" ", cmd);
+        configSummary = "qemu " + joinArgs(cmd);
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.directory(dir);
@@ -629,7 +651,15 @@ public class LinuxVm {
         new File(dir, "tmp").mkdirs();
 
         setState(State.STARTING, null);
-        Process p = pb.start();
+        Process p;
+        try {
+            p = pb.start();
+        } catch (Exception e) {
+            // 启动失败必须回滚状态，否则 start() 永远 ALREADY_RUNNING、stop() 永远 STOPPING。
+            lastError = "failed to start QEMU: " + e;
+            setState(State.ERROR, lastError);
+            throw new IllegalStateException(lastError, e);
+        }
         this.process = p;
         this.startedAt = System.currentTimeMillis();
 
@@ -647,7 +677,19 @@ public class LinuxVm {
             killProcess();
             throw new IllegalStateException("BOOT_TIMEOUT: " + detail);
         }
-        setState(State.RUNNING, null);
+        // stop()/崩溃可能与 ready 同时发生：不要无条件覆盖成 RUNNING。
+        if (stopRequested || !isAlive(p)) {
+            String detail = stopRequested ? "start aborted by stop()" : "VM exited during boot";
+            lastError = detail;
+            if (state == State.STARTING) {
+                setState(State.STOPPED, detail);
+            }
+            killProcess();
+            throw new IllegalStateException("START_ABORTED: " + detail);
+        }
+        if (state == State.STARTING) {
+            setState(State.RUNNING, null);
+        }
     }
 
     private void startPumps(Process p) {
@@ -783,6 +825,7 @@ public class LinuxVm {
         long uptime = startedAt > 0 ? stoppedAt - startedAt : 0;
         boolean requested = stopRequested;
         State prevState = state;
+        readyLatch.countDown();   // 进程已经退出，别让 start() 干等到 bootTimeout
         closeQuietly();
         String reason = requested ? "requested" : (code == 0 ? "guest-exit" : "engine-exit");
         if (!requested) {
@@ -866,7 +909,7 @@ public class LinuxVm {
                         + "printf '\\037B" + id + "\\037' >/dev/ttyAMA1; "
                         + "echo " + b64 + " | base64 -d > " + script + " && sh " + script
                         + " >/dev/ttyAMA0 2>/dev/ttyAMA1; "
-                        + "c=$?; "
+                        + "c=$?; rm -f " + script + "; "
                         + "printf '\\037E" + id + ":%d\\037\\n' \"$c\"; "
                         + "printf '\\037E" + id + ":%d\\037\\n' \"$c\" >/dev/ttyAMA1\n";
                 write(line.getBytes(StandardCharsets.UTF_8));
@@ -1299,6 +1342,8 @@ public class LinuxVm {
 
     /** Accumulates one stream of an exec() call and extracts the payload. */
     private static final class ExecCapture {
+        /** 单条 exec 最多捕获 4MB，超出就截断并结束（避免 OOM/正则 O(n²)）。 */
+        private static final int MAX_CAPTURE = 4 * 1024 * 1024;
         private final StringBuilder raw = new StringBuilder();
         private final String begin;
         private final Pattern endPattern;
@@ -1320,10 +1365,17 @@ public class LinuxVm {
         }
 
         synchronized void append(String chunk) {
-            raw.append(chunk);
             if (finished) {
                 return;
             }
+            if (raw.length() >= MAX_CAPTURE) {
+                finished = true;
+                payloadEnd = raw.length();
+                exitCode = -2;   // 输出被截断（未拿到结束标记）
+                return;
+            }
+            int room = MAX_CAPTURE - raw.length();
+            raw.append(chunk.length() <= room ? chunk : chunk.substring(0, room));
             if (beginIndex < 0) {
                 int i = raw.indexOf(begin);
                 if (i >= 0) {
@@ -1341,6 +1393,11 @@ public class LinuxVm {
                     payloadEnd = m.start();
                     finished = true;
                 }
+            }
+            if (!finished && raw.length() >= MAX_CAPTURE) {
+                payloadEnd = raw.length();
+                exitCode = -2;
+                finished = true;
             }
         }
 

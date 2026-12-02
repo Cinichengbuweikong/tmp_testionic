@@ -520,10 +520,15 @@ export default {
       linCommand: 'uname -a; cat /etc/alpine-release; apk --version',
       linInfo: null,
       linHandles: [],
+      linListenersPromise: null,
       linKeyGroups: [
         {
           label: '常用',
           keys: ['ctrl+c', 'ctrl+d', 'ctrl+y', 'ctrl+z', 'ctrl+l', 'enter', 'tab', 'shift+tab', 'backspace', 'escape', 'space'],
+        },
+        {
+          label: '其余 Ctrl',
+          keys: ['ctrl+a', 'ctrl+b', 'ctrl+e', 'ctrl+f', 'ctrl+g', 'ctrl+h', 'ctrl+i', 'ctrl+j', 'ctrl+k', 'ctrl+m', 'ctrl+n', 'ctrl+o', 'ctrl+p', 'ctrl+q', 'ctrl+r', 'ctrl+s', 'ctrl+t', 'ctrl+u', 'ctrl+v', 'ctrl+w', 'ctrl+x'],
         },
         {
           label: '方向/编辑',
@@ -638,27 +643,51 @@ export default {
 
     async linEnsureListeners() {
       if (this.linHandles.length) return;
-      this.linHandles.push(
-        await Linux.addListener('consoleOutput', (ev) => {
-          this.linOutput += ev.data;
-          this.linTrimOutput();
-        }),
-      );
-      this.linHandles.push(
-        await Linux.addListener('vmState', (ev) => {
-          this.linState = ev.detail ? `${ev.state} (${ev.detail})` : ev.state;
-        }),
-      );
-      this.linHandles.push(
-        await Linux.addListener('vmExited', (ev) => {
-          this.linOutput += `\n[VM 退出] code=${ev.code} uptime=${ev.uptimeMs}ms requested=${ev.requested} reason=${ev.reason}\n`;
-        }),
-      );
-      this.linHandles.push(
-        await Linux.addListener('engineLog', (ev) => {
-          this.linOutput += `[qemu] ${ev.line}\n`;
-        }),
-      );
+      // 用 in-flight Promise 防重入：快速双击启动时只注册一套监听器。
+      if (this.linListenersPromise) return this.linListenersPromise;
+      this.linListenersPromise = (async () => {
+        const handles = [];
+        try {
+          handles.push(
+            await Linux.addListener('consoleOutput', (ev) => {
+              this.linAppend(ev.data);
+            }),
+          );
+          handles.push(
+            await Linux.addListener('vmState', (ev) => {
+              this.linState = ev.detail ? `${ev.state} (${ev.detail})` : ev.state;
+            }),
+          );
+          handles.push(
+            await Linux.addListener('vmExited', (ev) => {
+              this.linAppend(
+                `\n[VM 退出] code=${ev.code} uptime=${ev.uptimeMs}ms requested=${ev.requested} reason=${ev.reason}\n`,
+              );
+            }),
+          );
+          handles.push(
+            await Linux.addListener('engineLog', (ev) => {
+              this.linAppend(`[qemu] ${ev.line}\n`);
+            }),
+          );
+          this.linHandles = handles;
+        } catch (error) {
+          // 注册失败时把已经注册的摘掉，避免留下半套监听器
+          for (const h of handles) {
+            try { void h.remove(); } catch (e) { /* ignore */ }
+          }
+          throw error;
+        }
+      })().finally(() => {
+        this.linListenersPromise = null;
+      });
+      return this.linListenersPromise;
+    },
+
+    /** 所有 Linux 输出都走这里，保证统一的滚动缓冲上限。 */
+    linAppend(text) {
+      this.linOutput += text;
+      this.linTrimOutput();
     },
 
     linTrimOutput() {
@@ -678,6 +707,7 @@ export default {
     async linShowStatus() {
       try {
         const [status, caps] = await Promise.all([Linux.getStatus(), Linux.getCapabilities()]);
+        this.linState = status.running ? `${status.state} (running)` : status.state;
         this.print('Linux 状态', { status, caps });
       } catch (error) {
         this.error('Linux.getStatus', error);
@@ -689,13 +719,14 @@ export default {
         await this.linEnsureListeners();
         const caps = await Linux.getCapabilities();
         if (!caps.supported) {
-          this.linOutput += `\n[不支持] ${(caps.reasons || []).join('; ')}\n`;
+          this.linAppend(`\n[不支持] ${(caps.reasons || []).join('; ')}\n`);
           return;
         }
         this.linState = '启动中…';
-        this.linOutput +=
+        this.linAppend(
           '\n[启动 VM] 首次启动会先把 kernel/rootfs 解压到 App 私有目录（约 15MB），' +
-          '然后 QEMU 用 TCG 引导 Alpine，真机约 10–20 秒…\n';
+          '然后 QEMU 用 TCG 引导 Alpine，真机约 10–20 秒…\n',
+        );
         const status = await Linux.start({
           memoryMb: 1024,
           cpus: 2,
@@ -703,9 +734,10 @@ export default {
           diskSizeMb: 2048,
         });
         this.linState = status.state;
-        this.linOutput += '[VM 就绪] 可以直接敲命令（at bottom）或点「执行」\n';
+        this.linAppend('[VM 就绪] 可以直接敲命令（at bottom）或点「执行」\n');
       } catch (error) {
-        this.linOutput += `\n[启动失败] ${String((error && error.message) || error)}\n`;
+        this.linState = '失败';
+        this.linAppend(`\n[启动失败] ${String((error && error.message) || error)}\n`);
       }
     },
 
@@ -713,9 +745,9 @@ export default {
       try {
         const status = await Linux.stop({ force: false });
         this.linState = status.state;
-        this.linOutput += '\n[已停止]\n';
+        this.linAppend('\n[已停止]\n');
       } catch (error) {
-        this.linOutput += `\n[停止失败] ${String((error && error.message) || error)}\n`;
+        this.linAppend(`\n[停止失败] ${String((error && error.message) || error)}\n`);
       }
     },
 
@@ -730,9 +762,9 @@ export default {
           diskSizeMb: 2048,
         });
         this.linState = status.state;
-        this.linOutput += '\n[VM 已重启]\n';
+        this.linAppend('\n[VM 已重启]\n');
       } catch (error) {
-        this.linOutput += `\n[重启失败] ${String((error && error.message) || error)}\n`;
+        this.linAppend(`\n[重启失败] ${String((error && error.message) || error)}\n`);
       }
     },
 
@@ -743,7 +775,7 @@ export default {
       try {
         await Linux.write({ data: `${text}\n` });
       } catch (error) {
-        this.linOutput += `\n[stdin 失败] ${String((error && error.message) || error)}\n`;
+        this.linAppend(`\n[stdin 失败] ${String((error && error.message) || error)}\n`);
       }
     },
 
@@ -752,7 +784,7 @@ export default {
         const share = await Linux.getShareDir();
         this.linInfo = share;
         this.print('Linux 共享目录', share);
-        this.linOutput += `\n[共享目录] 宿主 ${share.hostPath}  <->  客户机 ${share.guestPath}\n`;
+        this.linAppend(`\n[共享目录] 宿主 ${share.hostPath}  <->  客户机 ${share.guestPath}\n`);
       } catch (error) {
         this.error('Linux.getShareDir', error);
       }
@@ -762,7 +794,7 @@ export default {
       try {
         await Linux.sendKey({ key });
       } catch (error) {
-        this.linOutput += `\n[sendKey ${key} 失败] ${String((error && error.message) || error)}\n`;
+        this.linAppend(`\n[sendKey ${key} 失败] ${String((error && error.message) || error)}\n`);
       }
     },
 
@@ -770,12 +802,14 @@ export default {
       const command = this.linCommand;
       if (!command) return;
       try {
+        await this.linEnsureListeners();
         const result = await Linux.exec({ command, timeoutMs: 180000 });
         let summary = `\n[exec code=${result.code} ${result.durationMs}ms${result.timedOut ? ' TIMEOUT' : ''}]`;
+        if (result.stdout) summary += `\n${result.stdout}`;
         if (result.stderr) summary += `\n[exec stderr]\n${result.stderr}`;
-        this.linOutput += `${summary}\n`;
+        this.linAppend(`${summary}\n`);
       } catch (error) {
-        this.linOutput += `\n[exec 失败] ${String((error && error.message) || error)}\n`;
+        this.linAppend(`\n[exec 失败] ${String((error && error.message) || error)}\n`);
       }
     },
 

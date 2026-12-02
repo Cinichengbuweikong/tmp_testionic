@@ -40,6 +40,21 @@ die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 [[ "$(uname -m)" == "arm64" ]] || die "必须是 Apple Silicon（Intel Mac 没有 x86_64 模拟器切片）"
 command -v xcodebuild >/dev/null || die "缺 Xcode"
 command -v node >/dev/null || die "缺 node"
+
+# 干净 clone 上缺这两个产物时，直接说清楚该跑什么，而不是在 SPM/build 阶段报天书。
+[ -f "$PLUGIN_DIR/ios/Sources/LinuxPlugin/Resources/rootfs.tar" ] \
+  || die "缺 rootfs.tar：先跑 bash $PLUGIN_DIR/scripts/fetch-ish-ios-runtime.sh 或按 README 下载 Alpine minirootfs"
+[ -d "$PLUGIN_DIR/../capacitor-python/ios/Python.xcframework" ] \
+  || die "缺 capacitor-python 的 Python.xcframework：先跑 node plugins/capacitor-python/scripts/fetch-python-ios-runtime.mjs"
+
+# 不写死机型：优先 SIM_NAME（按名字找），否则选第一台可用的 iPhone。
+if [ -n "${SIM_NAME:-}" ]; then
+  UDID="$(xcrun simctl list devices available | grep -E "^ +${SIM_NAME} \\(" | head -1 | sed -E 's/.*\\(([0-9A-Fa-f-]{36})\\).*/\\1/')"
+else
+  UDID="$(xcrun simctl list devices available | grep -E '^ +iPhone' | head -1 | sed -E 's/.*\\(([0-9A-Fa-f-]{36})\\).*/\\1/')"
+fi
+[ -n "$UDID" ] || die "找不到可用的 iPhone 模拟器（用 xcrun simctl list devices available 看看）"
+log "模拟器 UDID: $UDID"
 # lld：iSH 的 vdso/arm64 目标要用 `clang -fuse-ld=lld` 链接客户机 ELF。
 # Homebrew 的 lld 不是唯一来源：任何能在 PATH 里提供 `ld.lld` 的都行
 # （例如 Zig 自带 LLD：`zig ld.lld` 包一层 shim 即可，见 HANDOFF）。
@@ -75,7 +90,7 @@ npx cap sync ios
 # ---- 4) 构建 ----
 log "4/5 xcodebuild（arm64 only）"
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
-  -destination "platform=iOS Simulator,name=$SIM_NAME" \
+  -destination "id=$UDID" \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=NO EXCLUDED_ARCHS=x86_64 \
   -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build
 
@@ -84,17 +99,19 @@ APP="build/ios/Build/Products/Debug-iphonesimulator/App.app"
 
 # ---- 5) 装到模拟器并跑 ----
 log "5/5 启动模拟器并安装"
-xcrun simctl boot "$SIM_NAME" 2>/dev/null || true
+xcrun simctl boot "$UDID" 2>/dev/null || true
+xcrun simctl bootstatus "$UDID" -b >/dev/null 2>&1 || true
 open -a Simulator || true
-xcrun simctl install booted "$APP"
+xcrun simctl install "$UDID" "$APP"
 
 log "启动 App（日志会实时打出来；Ctrl-C 结束查看）"
-DATA="$(xcrun simctl get_app_container booted "$BUNDLE_ID" data 2>/dev/null || true)"
+DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data 2>/dev/null || true)"
+[ -n "$DATA" ] || die "拿不到 App 数据容器（App 没装上？）"
 mkdir -p "$DATA/Documents/linuxvm" 2>/dev/null || true
 mkdir -p "$ROOT/build/ios" 2>/dev/null || true
 SIM_LOG="$ROOT/build/ios/sim-console.log"
 
-xcrun simctl launch --console-pty booted "$BUNDLE_ID" > "$SIM_LOG" 2>&1 &
+xcrun simctl launch --console-pty "$UDID" "$BUNDLE_ID" > "$SIM_LOG" 2>&1 &
 LAUNCH_PID=$!
 sleep 3
 

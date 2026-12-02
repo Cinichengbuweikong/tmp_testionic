@@ -300,6 +300,18 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final String rootfsMode = mode;
         final boolean persistent = "disk".equalsIgnoreCase(rootfsMode) || call.getBoolean("persistent", false);
         final int diskSizeMb = call.getInt("diskSizeMb", "disk".equalsIgnoreCase(rootfsMode) ? 2048 : 1024);
+        if (memoryMb < 256 || memoryMb > 4096) {
+            call.reject("INVALID_OPTION: memoryMb must be 256..4096", "INVALID_OPTION");
+            return;
+        }
+        if (cpus < 1 || cpus > 8) {
+            call.reject("INVALID_OPTION: cpus must be 1..8", "INVALID_OPTION");
+            return;
+        }
+        if (diskSizeMb < 64 || diskSizeMb > 8192) {
+            call.reject("INVALID_OPTION: diskSizeMb must be 64..8192", "INVALID_OPTION");
+            return;
+        }
         this.ansiStrip = call.getBoolean("ansiStrip", true);
         final String forwardPorts = call.getString("forwardPorts");
         vm.worker().execute(() -> {
@@ -332,7 +344,13 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         String encoding = call.getString("encoding", "utf8");
         final byte[] bytes;
         if ("base64".equals(encoding)) {
-            bytes = android.util.Base64.decode(data, android.util.Base64.DEFAULT);
+            try {
+                bytes = android.util.Base64.decode(data, android.util.Base64.DEFAULT);
+            } catch (IllegalArgumentException e) {
+                // 不捕获的话 Capacitor 会把反射调用异常包成 RuntimeException 重抛，进程直接崩。
+                call.reject("INVALID_ARGUMENT: invalid base64 data", "INVALID_ARGUMENT");
+                return;
+            }
         } else {
             bytes = data.getBytes(StandardCharsets.UTF_8);
         }

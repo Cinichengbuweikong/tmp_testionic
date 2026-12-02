@@ -264,6 +264,14 @@ int capish_shell_pid_wrapper(void) {
 #endif
 }
 
+int capish_share_mounted_wrapper(void) {
+#if CAPISH_HAS_ENGINE
+    return capish_share_mounted();
+#else
+    return 0;
+#endif
+}
+
 int capish_shell_kill_wrapper(int sig) {
 #if CAPISH_HAS_ENGINE
     return capish_shell_kill(sig);

@@ -209,17 +209,39 @@ static int capish_shell_write_impl(const char *data, int len, bool echo) {
         tty->termios.lflags &= ~ECHO_;
         unlock(&tty->lock);
     }
-    ssize_t n = tty_input(tty, data, (size_t) len, false);
+
+    /* tty_input() 在客户机还没消费、输入缓冲区满时会只写一部分（甚至返回 0）；
+     * 以前直接把它当返回值，大段粘贴会静默丢字符。这里循环写完，最多等 ~0.5s。 */
+    int total = 0;
+    int idle = 0;
+    while (total < len) {
+        ssize_t n = tty_input(tty, data + total, (size_t) (len - total), false);
+        if (n < 0) {
+            if (total > 0) {
+                break;
+            }
+            shell_log("tty_input failed: %ld errno=%d", (long) n, errno);
+            total = -1;
+            break;
+        }
+        if (n == 0) {
+            if (++idle > 500) {
+                shell_log("tty_input blocked: wrote %d/%d bytes", total, len);
+                break;
+            }
+            usleep(1000);
+            continue;
+        }
+        idle = 0;
+        total += (int) n;
+    }
+
     if (!echo) {
         lock(&tty->lock);
         tty->termios.lflags = saved_lflags;
         unlock(&tty->lock);
     }
-    if (n < 0) {
-        shell_log("tty_input failed: %ld errno=%d", (long) n, errno);
-        return -1;
-    }
-    return (int) n;
+    return total;
 }
 
 /** 往 shell 的 stdin 写（键盘输入 / 命令行），**回显**。返回写入字节数，失败 -1。 */

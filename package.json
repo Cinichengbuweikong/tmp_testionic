@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "scripts": {
     "dev": "vite",
+    "prebuild": "npm run build:plugins",
     "build": "vite build",
     "build:plugins": "node scripts/build-plugins.mjs",
     "audit:plugins": "node scripts/audit-plugins.mjs",

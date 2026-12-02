@@ -26,8 +26,8 @@ export interface LinuxCapabilities {
   platform: 'android' | 'ios' | 'web';
   /** 是否可用。false 时看 `reasons`。 */
   supported: boolean;
-  /** 运行时引擎。Android 目前只有 `qemu-tcg`；不支持时是 `none`。 */
-  engine: 'qemu-tcg' | 'none';
+  /** 运行时引擎。Android=`qemu-tcg`，iOS=`ish-arm64`；不支持时是 `none`。 */
+  engine: 'qemu-tcg' | 'ish-arm64' | 'none';
   /** 客户机架构。 */
   architecture: string;
   /** 是否直接在本机执行客户机二进制（QEMU 是模拟执行，所以是 false）。 */
@@ -36,8 +36,13 @@ export interface LinuxCapabilities {
   isolation: 'process' | 'none';
   /** 客户机里是否自带 apk 包管理器（Alpine）。 */
   apkAvailable: boolean;
-  /** 重启后数据是否保留：`none` = rootfs 在内存里，重启即恢复初始状态。 */
-  persistence: 'none' | 'disk';
+  /**
+   * 重启后数据是否保留。
+   * - `none`：rootfs 在内存里，重启即恢复初始状态；
+   * - `disk`：rootfs/data 落盘（Android `rootfsMode:'disk'`、iOS realfs）；
+   * - `data-disk`：只有数据盘落盘（Android 旧写法 `persistent:true`）。
+   */
+  persistence: 'none' | 'disk' | 'data-disk';
   /** 最低要求（超出时应当先判断 `supported`）。 */
   minimum: {
     /** Android API level。 */
@@ -46,6 +51,8 @@ export interface LinuxCapabilities {
     abis?: string[];
     /** 建议的最小物理内存（MB）。 */
     deviceRamMb?: number;
+    /** iOS 最低版本（iOS 只返回这个）。 */
+    iosVersion?: string;
     /** Web 端的最低 WebView/浏览器版本（当前不支持）。 */
     webViewMajor?: number;
   };
@@ -68,8 +75,11 @@ export interface LinuxInfo {
   /** 引擎名。 */
   engine: string;
   architecture: string;
-  /** rootfs 形态：initramfs = 解压进内存，不需要磁盘镜像。 */
-  rootfsMode: 'initramfs' | 'disk';
+  /**
+   * rootfs 形态。Android 返回 `ram`（initramfs，解压进内存）或 `disk`；
+   * 老版本类型里写的是 `initramfs`，为了兼容两种字符串都保留。
+   */
+  rootfsMode: 'ram' | 'initramfs' | 'disk';
   /** 是否直接执行客户机二进制（false = 模拟）。 */
   nativeExecution: boolean;
   /** apk 是否可用。 */
@@ -168,7 +178,13 @@ export interface LinuxStatus {
   /** stderr 侧信道设备（客户机内部路径）。 */
   stderrTty: string;
   /** 当前是否挂着持久化数据盘。 */
-  persistence?: 'none' | 'disk';
+  persistence?: 'none' | 'disk' | 'data-disk';
+  /** 客户机 rootfs 形态（Android 有值，iOS 为 `disk`）。 */
+  rootfsMode?: string;
+  /** 端口转发规则（Android）。 */
+  forwardPorts?: string;
+  /** 客户机 shell 的 pid（iOS；Android 通常没有）。 */
+  shellPid?: number;
   /** 宿主侧共享目录（客户机 `/mnt/host`）。 */
   shareDir?: string;
   /** 客户机里的共享目录挂载点。 */
@@ -272,8 +288,10 @@ export interface LinuxShareDir {
   guestPath: string;
   /** 宿主目录是否已创建。 */
   exists: boolean;
-  /** VM 是否在运行（9p 挂载只在运行期间有效）。 */
+  /** VM 是否在运行且共享目录已挂载。 */
   available: boolean;
+  /** 共享目录是否真的挂载成功（iOS 新增；Android 恒为 true/缺省）。 */
+  mounted?: boolean;
   /** 宿主目录里的条目数（方便快速确认写进去了）。 */
   hostEntries?: number;
   /** 提示/排错信息。 */
@@ -310,13 +328,19 @@ export interface LinuxResetResult {
 export interface LinuxExecOptions {
   /** 在客户机里执行的 shell 命令（可以包含引号、换行、管道等）。 */
   command: string;
-  /** 超时（ms），默认 30000。超时会向控制台发 Ctrl-C 并返回 `timedOut: true`。 */
+  /**
+   * 超时（ms），默认 30000。超时会向控制台发 Ctrl-C 并返回 `timedOut: true`。
+   * 超时时的 `code`：iOS 为 -3，Android 为进程退出码（通常 -1）；以 `timedOut` 为准。
+   */
   timeoutMs?: number;
 }
 
 /** `exec()` 的返回。 */
 export interface LinuxExecResult {
-  /** 命令退出码（被 Ctrl-C 中断时为 130）。 */
+  /**
+   * 命令退出码（被 Ctrl-C 中断时为 130）。
+   * 超时：iOS -3、Android -1（看 `timedOut`）；输出被 4MB 上限截断：Android -2。
+   */
   code: number;
   /** 标准输出。 */
   stdout: string;
@@ -327,7 +351,8 @@ export interface LinuxExecResult {
   /** 是否超时（超时会先向控制台发 Ctrl-C）。 */
   timedOut: boolean;
   /**
-   * 是否被 `sendKey('ctrl+c')` / `write('\u0003')` 中断。
+   * 是否被 `sendKey('ctrl+c')` / `write('\u0003')` 中断（Android 立即检测；
+   * iOS 从 2026-12 起也支持，不再等满 timeout）。
    *
    * 为什么需要这个字段：shell 在前台任务被 SIGINT 杀掉后会**中止整条命令列表**，
    * `exec()` 的结束标记因此永远不会打印。插件检测到这个情况会立即返回

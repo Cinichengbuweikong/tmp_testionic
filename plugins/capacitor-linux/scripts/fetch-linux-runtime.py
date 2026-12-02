@@ -447,10 +447,18 @@ def install_alpine_packages(pkgs: list[dict], dest: str) -> int:
             end = 0
             for m in members:
                 end = m.offset_data + ((m.size + 511) // 512) * 512
-                name = m.name.lstrip("./")
-                if not name or name.startswith("."):
+                # 注意：不能 lstrip("./")（会吃掉 ".hidden" 的前导点），也不允许 ../ 或绝对路径。
+                name = m.name
+                if name.startswith("./"):
+                    name = name[2:]
+                if (not name or name.startswith("/") or ".." in name.split("/")):
+                    log(f"  ! skip unsafe tar member: {m.name!r}")
                     continue
                 out = os.path.join(dest, name)
+                dest_real = os.path.realpath(dest)
+                if os.path.commonpath([os.path.realpath(out), dest_real]) != dest_real:
+                    log(f"  ! skip escaping tar member: {m.name!r}")
+                    continue
                 parent = os.path.dirname(out)
                 if parent:
                     os.makedirs(parent, exist_ok=True)
@@ -615,6 +623,8 @@ def main() -> int:
                           capture_output=True, text=True)
     log("  " + lint.stdout.strip().replace("\n", "\n  "))
     if lint.returncode != 0:
+        if lint.stderr.strip():
+            log(lint.stderr.strip())
         raise SystemExit("initramfs lint failed: the kernel would silently drop entries")
 
     # 4. QEMU for Android arm64 + its library closure.

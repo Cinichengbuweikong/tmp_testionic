@@ -182,6 +182,65 @@
   `stopped`。因此这两个问题只在 Android 上存在。
 - 本机无 Android 环境，Android 改动未编译；待真机回归。
 
+### 测试视角审计（2026-12-02 11:30）：已修 / 未修
+
+用两个只读子审计（Android Java、JS/脚本）+ 本机 iOS 实测，把插件过了一遍。**已修并验证**：
+
+iOS（模拟器实测，见 `build/ios/sim-stability*.log`）：
+- `exec()` 并发：第二个立刻 `BUSY`；写 shell 失败会释放收集器（不再永久 BUSY）。
+- 超时：先发 Ctrl-C，`timedOut:true/code:-3`，之后还能继续 exec；`sendKey('ctrl+c')`/`break`
+  立即返回 `code:130, interrupted:true`（不再等满 timeout）。
+- `write({encoding:'base64'})` 可用；tty 部分写会循环写完（大段粘贴不丢字符）。
+- `stop()/reset()` 会中止进行中的 exec；`reset({deleteRootfs:true})` 在已 boot 时明确拒绝
+  （`RESTART_APP_REQUIRED`，避免走未验证的二次 boot）；reset 会先杀 shell。
+- `start()`：shell 启动失败不再假成功；bootState=1/3 有明确错误；settle 只结算一次；
+  `getStatus().running` 按 shellPid 判断；stop 返回完整 LinuxStatus。
+- `getShareDir()` 增加 `mounted`；`getInfo()` 的 runtimeExtracted/bundled 不再恒等于 available；
+  `swift.log` 超过 1.5MB 自动轮转。
+
+Android（**静态修复，本机无 SDK 未编译**）：
+- `String.join`（API 26）→ 手写 join，修 API 24/25 的 NoSuchMethodError。
+- `ProcessBuilder.start()` 异常回滚 state=ERROR；`waitForExit` 释放 readyLatch；
+  await 后发现 stop/进程已死不再覆盖成 RUNNING；start 只在 state==STARTING 时置 RUNNING。
+- 并发 exec **仍然排队**（与 iOS 的 BUSY 不同，见下）。
+- `write(base64)` 解码异常改为 reject（不再把异常抛给 Capacitor 崩进程）。
+- `restart()` 补 memoryMb/cpus/diskSizeMb 校验。
+- `disk.img` 只允许增长，缩小直接报错（避免 truncate 坏 ext4）。
+- `ExecCapture` 上限 4MB（超了截断 code=-2，避免 OOM/正则 O(n²)）；exec 临时脚本执行完删除。
+- shareDir 创建失败直接报错；补 `android/proguard-rules.pro`。
+
+JS / 脚本 / 演示页：
+- `definitions.ts` 补齐 iOS/Android 的真实字段：`ish-arm64`、`minimum.iosVersion`、
+  `persistence:'data-disk'`、`rootfsMode:'ram'`、`getShareDir().mounted`、`shellPid/rootfsMode/forwardPorts` 等。
+- 根 `package.json` 加 `prebuild`（自动 `build:plugins`），干净 clone 直接 `npm run build` 不炸。
+- `dev-ios-local.sh`：自动挑可用 iPhone 模拟器 UDID、`bootstatus -b` 等待、检查 rootfs/Python runtime/
+  数据容器，干净环境给出明确报错。
+- `fetch-linux-runtime.py`：tar member 拒绝 `../`/绝对路径，修正 `lstrip("./")` 吃前导点的问题；
+  cpio-lint 失败时打印 stderr。
+- 演示页：监听器防重入（in-flight Promise）、`linExec` 自动挂监听器、`linShowStatus` 同步 linState、
+  启动失败重置状态、所有输出统一 60KB 截断、按键组补全所有 Ctrl 键。
+
+**没修（已知，记录在案）**：
+
+Android：
+- `start()` 的“解包/准备阶段”不在状态机里，期间 stop 可能 no-op（#2）。
+- 每一代 start 的 socket/pump/latch/ExecCapture 仍是共享字段（代际隔离没重构，#7）；
+  旧的 `closeQuietly()` 理论上可能误伤新一代。
+- exec 的“2.5s 没 BEGIN 就重发”在控制台被长任务占用时可能执行多次（#4，需要幂等锁/空闲探测）。
+- `stop()` 的 `poweroff` 可能被前台 exec 程序读走（#5，需要独立控制通道）。
+- 大输出/UTF-8 跨 chunk 解码（#8/#9）只加了 4MB 上限，没做增量解码。
+- `consoleSocket` 连不上时仍等满 bootTimeout（#13）。
+- interrupt 的 capture 安装竞态、getStatus/getInfo 的磁盘 I/O 等（#19/#20）。
+iOS：
+- exec 并发是直接 `BUSY`（不排队）；stderr 仍与 stdout 合并；不发 vmState/vmExited/engineLog。
+- ANSI strip 仍是“按 chunk”，跨 chunk 的 ESC 序列可能漏出半截。
+- consoleOutput 每 chunk 都 `DispatchQueue.main.async`，极高输出下有主线程压力。
+- 设备节点 0/15、reset 后二次 boot 不支持、真机未回归。
+脚本：
+- `fetch-linux-runtime.py` 仍先删后建（失败会丢旧 runtime），未做原子替换。
+- `fetch-ish-ios-runtime.sh` 复用已有 vendor 时不校验 `ISH_COMMIT`，也不清理半成品头文件。
+- Android 侧本轮所有改动都未编译/未真机验证。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |
