@@ -32,6 +32,8 @@ final class PortForwarder {
     private var listener: NWListener?
     private var pairs: [ObjectIdentifier: (NWConnection, NWConnection)] = [:]
     private var started = false
+    /// `.cancelled` 状态回调：stop() 用它等端口真正释放后再返回，避免紧接 bind 同一端口。
+    private var cancelledSignal: (() -> Void)?
 
     /// 监听/连接失败时回调（在内部队列上）。
     var onError: ((String) -> Void)?
@@ -75,6 +77,8 @@ final class PortForwarder {
                     ready.signal()
                 case .cancelled:
                     self.started = false
+                    self.cancelledSignal?()
+                    self.cancelledSignal = nil
                 default:
                     break
                 }
@@ -101,8 +105,26 @@ final class PortForwarder {
     /// 停止 listener 并关闭所有连接。可从主线程调用；内部用 queue.sync 串行化。
     /// QEMU 侧 stop 会直接杀 VM，iOS 侧必须显式 cancel，否则 listener 会一直占着端口。
     func stop() {
+        // 不能只在 queue.sync 里 cancel 就返回：cancel 的 .cancelled 是异步派发的，
+        // 调用方（替换同 hostPort 规则）紧接着 bind 会撞上 EADDRINUSE。
+        // 这里等最多 1s，确保 listener 真正进入 cancelled。
+        let released = DispatchSemaphore(value: 0)
+        queue.async { [weak self] in
+            guard let self else {
+                released.signal()
+                return
+            }
+            self.cancelledSignal = { released.signal() }
+            let hadListener = self.listener != nil
+            self.stopLocked()
+            if !hadListener {
+                self.cancelledSignal = nil
+                released.signal()
+            }
+        }
+        _ = released.wait(timeout: .now() + 1)
         queue.sync {
-            stopLocked()
+            self.cancelledSignal = nil
         }
     }
 

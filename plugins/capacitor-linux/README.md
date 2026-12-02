@@ -347,7 +347,10 @@ await Linux.removePortForward({ hostPort: 28080 });
 
 规则可以在 `start()` **之前**设置，start 成功后会自动启用；`stop()` 会停止监听但保留规则，
 下次 `start()` 恢复；`reset()` 会清空所有规则。最多 **64** 条规则；`hostPort` 不能等于
-`guestPort`；同一 `hostPort` 重复设置会覆盖旧规则。
+`guestPort`；同一 `hostPort` 重复设置会覆盖旧规则。iOS 侧如果 host/guest 都没变，
+重复 `setPortForward` 只更新 enabled、复用现有 listener，不会 stop/start（避免
+`NWListener.cancel()` 异步释放端口导致紧接 bind 报 `EADDRINUSE`）；只有 guestPort
+变化才重建，并等旧 listener 真正 cancelled 后再绑定。
 
 `enabled` 是**期望状态**，`active` 是**当前是否真的在监听**：`stop()` 后规则仍在，
 `enabled` 仍为 true，但 `active` 为 false。`getStatus().portForwards` 也带这两个字段。

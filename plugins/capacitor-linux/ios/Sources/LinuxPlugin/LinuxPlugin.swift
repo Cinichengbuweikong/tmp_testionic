@@ -754,6 +754,28 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("LIMIT_EXCEEDED: 最多 64 条端口转发规则", "LIMIT_EXCEEDED")
             return
         }
+        // 同 hostPort/guestPort 重复 set（页面“一键测试”会这样做）不能 stop 再 start：
+        // NWListener.cancel() 是异步释放端口，紧接着 bind 同一端口会 EADDRINUSE。
+        // 规则没变时只更新 enabled，复用现有 listener。
+        if let existing = forwardRules[host], existing.guestPort == guest {
+            var updated = existing
+            updated.enabled = enabled
+            forwardRules[host] = updated
+            if enabled && capish_shell_pid_wrapper() > 0 {
+                do {
+                    try startForwarder(host)
+                } catch {
+                    updated.enabled = false
+                    forwardRules[host] = updated
+                    call.reject("PORT_FORWARD_FAILED: \(error.localizedDescription)", "PORT_FORWARD_FAILED")
+                    return
+                }
+            } else if !enabled {
+                stopForwarder(host)
+            }
+            call.resolve(forwardRuleDict(forwardRules[host]!))
+            return
+        }
         stopForwarder(host)
         forwardRules[host] = ForwardRule(hostPort: host, guestPort: guest, enabled: enabled)
         // 允许在 start 前先配置；VM 未运行时不启动代理，start 成功后会 restoreForwarders()。
