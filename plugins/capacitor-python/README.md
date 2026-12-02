@@ -629,6 +629,195 @@ handle.destroy();
 流式输出）。实测 Android 真机：运行后实时出现 `你叫什么？ ` → 输入 `Bob` → 输出
 `0 hello, Bob …` → `[结果] 3`。
 
+## 使用例
+
+```vue
+<section class="card">
+  <h2>Python 实验台（原生 CPython 3.11）</h2>
+  <div id="python-editor" class="python-editor"></div>
+  <div id="python-editor-autotest" style="display: none"></div>
+  <div class="actions">
+    <button @click="pyRun">运行（Ctrl/Cmd+Enter）</button>
+    <button @click="pyClear">清空输出</button>
+    <button @click="pyStop">停止</button>
+    <button @click="pyRestart">重启会话</button>
+    <button @click="pythonSessions">会话列表</button>
+    <button @click="pythonEditorTest">编辑器自检</button>
+    <span class="hint">状态：{{ pyState }}</span>
+  </div>
+  <div class="py-stdin">
+    <input v-model="pyStdinText" @keyup.enter="pySendStdin" placeholder="stdin：input() 会读到这里（Android/iOS 真阻塞）" />
+    <button @click="pySendStdin">发送</button>
+  </div>
+  <pre class="py-output">{{ pyOutput }}</pre>
+  <p class="hint">
+    Android = Chaquopy、iOS = Python-Apple-support（都是原生 CPython 3.11，不依赖 WebView）；
+    Web = Pyodide。stdout/stderr 实时追加，stdin 用下面的输入框。
+  </p>
+</section>
+
+<script>
+// ---------- Python 实验台：编辑器 + 流式 stdout/stderr + 阻塞 stdin ----------
+
+pyEnsureEditor() {
+  if (this.pyEditor) return this.pyEditor;
+  this.pyEditor = initEditor('#python-editor', {
+    value: this.pySample,
+    height: '220px',
+    theme: 'light',
+    onRun: () => this.pyRun(),
+  });
+  return this.pyEditor;
+},
+
+/** 懒创建会话；句柄自带流式输出与 stdin。 */
+async pyEnsureSession() {
+  if (this.pySession) return this.pySession;
+  this.pyState = '启动中…';
+  const session = await Python.createSession({ name: 'playground' });
+  session.onStdout((text) => {
+    this.pyOutput += text;
+  });
+  session.onStderr((text) => {
+    this.pyOutput += `[stderr] ${text}`;
+  });
+  session.onState((event) => {
+    this.pyState = event.state;
+  });
+  this.pySession = session;
+  this.pyState = session.state;
+  return session;
+},
+
+pyClear() {
+  this.pyOutput = '';
+},
+
+async pyRun() {
+  try {
+    const session = await this.pyEnsureSession();
+    const code = this.pyEnsureEditor().getValue();
+    this.pyOutput += `\n>>> 运行（${session.state}）\n`;
+    try {
+      const result = await session.exec(code);
+      if (result.result !== null) this.pyOutput += `\n[结果] ${result.result}\n`;
+    } catch (error) {
+      this.pyOutput += `\n[异常] ${error.message}\n`;
+    }
+  } catch (error) {
+    this.pyOutput += `\n[启动失败] ${String((error && error.message) || error)}\n`;
+  }
+},
+
+async pySendStdin() {
+  if (!this.pyStdinText && this.pyStdinText !== '0') return;
+  const text = this.pyStdinText;
+  this.pyStdinText = '';
+  try {
+    const session = await this.pyEnsureSession();
+    this.pyOutput += `${text}\n`; // 回显，像终端一样
+    await session.writeStdin(text);
+  } catch (error) {
+    this.pyOutput += `\n[stdin 失败] ${String((error && error.message) || error)}\n`;
+  }
+},
+
+async pyStop() {
+  try {
+    if (this.pySession) {
+      await this.pySession.terminate();
+      this.pySession = null;
+    }
+    this.pyState = '已停止';
+  } catch (error) {
+    this.pyOutput += `\n[停止失败] ${String((error && error.message) || error)}\n`;
+  }
+},
+
+async pyRestart() {
+  try {
+    if (this.pySession) {
+      const session = await this.pySession.restart();
+      session.onStdout((text) => {
+        this.pyOutput += text;
+      });
+      session.onStderr((text) => {
+        this.pyOutput += `[stderr] ${text}`;
+      });
+      session.onState((event) => {
+        this.pyState = event.state;
+      });
+      this.pySession = session;
+    } else {
+      await this.pyEnsureSession();
+    }
+    this.pyOutput += '\n[会话已重启]\n';
+  } catch (error) {
+    this.pyOutput += `\n[重启失败] ${String((error && error.message) || error)}\n`;
+  }
+},
+// ---------- Python（CPython/WASM） ----------
+
+async pythonInit() {
+  try {
+    const info = await Python.initialize();
+    this.print('Python 运行时', info);
+  } catch (err) {
+    this.error('Python 初始化', err);
+  }
+},
+
+async pythonRun() {
+  try {
+    if (!Python.info) await Python.initialize();
+    if (!this.pythonSession) {
+      this.pythonSession = await Python.createSession({ name: 'demo' });
+    }
+    const out = await Python.exec(this.pythonSession.sessionId, this.pythonCode);
+    this.print('Python 执行结果', out);
+  } catch (err) {
+    this.error('Python 执行', err);
+  }
+},
+
+async pythonSessions() {
+  try {
+    const info = await Python.getInfo();
+    this.print('Python 会话', { native: info, sessions: await Python.listSessions() });
+  } catch (err) {
+    this.error('Python 会话列表', err);
+  }
+},
+
+async pythonEditorTest() {
+  try {
+    const handle = initEditor('#python-editor-autotest', { value: this.pythonCode, theme: 'light', height: '180px' });
+    const value = handle.getValue();
+    handle.insert('\n# inserted by test');
+    const after = getEditorValue('#python-editor-autotest');
+    destroyEditor('#python-editor-autotest');
+    this.print('编辑器自检', { length: value.length, inserted: after.includes('inserted by test'), destroyed: true });
+  } catch (err) {
+    this.error('编辑器自检', err);
+  }
+},
+
+mounted() {
+  // 调试/自动化入口：CDP 里可以直接驱动 Python 运行时与编辑器
+  window.__py = { Python, PythonNative, initEditor, getEditorValue, destroyEditor };
+  // 调试/自动化入口：CDP 里直接操作 Linux VM（boot / exec / write / stop）
+  window.__linux = { Linux };
+
+  // Python 实验台：编辑器先建好（会话懒创建，避免每次进页面都启动解释器）
+  try {
+    this.pyEnsureEditor();
+  } catch (error) {
+    this.pyOutput = `[编辑器初始化失败] ${String((error && error.message) || error)}\n`;
+  }
+}
+</script>
+```
+
 ---
 
 ## 维护与升级 Python 版本
