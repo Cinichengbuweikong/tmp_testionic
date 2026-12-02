@@ -645,6 +645,180 @@ async function runLinuxOnlyProbe() {
   return out;
 }
 
+
+/**
+ * 综合验收探针（VITE_AUTOTEST_ONLY=final）。
+ * 覆盖：未开机状态字段 / 端口转发 / UTF-8 乱码 / 特殊键 / ANSI 跨 chunk / apk add。
+ * 每条结果单独 console.log 一行（logcat 单行有长度上限，不能拼大 JSON）。
+ */
+async function runFinalProbe() {
+  const t0 = Date.now();
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_FINAL ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 800));
+  };
+
+  // ---------- 1) 未开机状态：status.state / caps.minimum.abis / caps.reasons ----------
+  try {
+    const st = await Linux.getStatus();
+    log('1.status_before_start', { state: st.state, running: st.running });
+  } catch (e) {
+    log('1.status_before_start_ERROR', String((e && e.message) || e));
+  }
+  try {
+    const caps = await Linux.getCapabilities();
+    log('1.caps', {
+      supported: caps.supported,
+      state: caps.state,
+      abis: caps.minimum && caps.minimum.abis,
+      abisIsArray: Array.isArray(caps.minimum && caps.minimum.abis),
+      reasons: caps.reasons,
+      reasonsIsArray: Array.isArray(caps.reasons),
+      reasonsJoined: (caps.reasons || []).join('; '),
+    });
+  } catch (e) {
+    log('1.caps_ERROR', String((e && e.message) || e));
+  }
+
+  // ---------- 启动 ----------
+  const startBegin = Date.now();
+  try {
+    const st = await Linux.start({ bootTimeoutMs: 180000 });
+    log('2.start', { ms: Date.now() - startBegin, state: st.state, running: st.running });
+  } catch (e) {
+    log('2.start_ERROR', String((e && e.message) || e));
+    return { fatal: 'start failed' };
+  }
+
+  // 收集 consoleOutput（用于 ANSI / 回显观察）
+  const chunks = [];
+  try {
+    await Linux.addListener('consoleOutput', (ev) => {
+      if (chunks.length < 2000) chunks.push(ev.data);
+    });
+  } catch (e) {
+    log('2.listener_ERROR', String((e && e.message) || e));
+  }
+
+  // ---------- 2) 乱码：UTF-8 往返 ----------
+  try {
+    const r = await Linux.exec({ command: `printf '中文测试 A\\346\\226\\207 B 🚀\\n'`, timeoutMs: 30000 });
+    log('3.utf8_exec', { code: r.code, stdout: r.stdout, hasReplacement: r.stdout.indexOf('\uFFFD') >= 0 });
+  } catch (e) {
+    log('3.utf8_exec_ERROR', String((e && e.message) || e));
+  }
+  // 用 write 走终端回显，验证 consoleOutput 侧解码
+  try {
+    await Linux.write({ data: 'echo "中文-WRITE-测试 🚀"\n' });
+    await new Promise((r) => setTimeout(r, 3500));
+    const joined = chunks.join('');
+    const idx = joined.indexOf('中文-WRITE-测试');
+    log('3.utf8_console', {
+      found: idx >= 0,
+      window: idx >= 0 ? joined.slice(idx, idx + 30) : joined.slice(-60),
+      hasReplacement: joined.indexOf('\uFFFD') >= 0,
+    });
+  } catch (e) {
+    log('3.utf8_console_ERROR', String((e && e.message) || e));
+  }
+
+  // ---------- 3) ANSI 跨 chunk：把 CSI 序列刻意拆成两次输出 ----------
+  try {
+    const r = await Linux.exec({
+      command: `printf '\\033[3'; sleep 0.05; printf '1mRED\\033[0m done\\n'`,
+      timeoutMs: 30000,
+    });
+    log('4.ansi_exec', {
+      stdout: r.stdout,
+      hasEsc: r.stdout.indexOf('\u001b') >= 0,
+      hasBracket31: r.stdout.indexOf('[31m') >= 0,
+      hasRED: r.stdout.indexOf('RED') >= 0,
+    });
+  } catch (e) {
+    log('4.ansi_exec_ERROR', String((e && e.message) || e));
+  }
+  try {
+    // 直接往控制台打带颜色的输出，看 consoleOutput 有没有漏半截
+    await Linux.write({ data: `printf '\\033[4'; sleep 0.05; printf '1mUNDERLINE\\033[0m ok\\n'\n` });
+    await new Promise((r) => setTimeout(r, 1500));
+    const joined = chunks.join('');
+    log('4.ansi_console', {
+      hasEsc: joined.indexOf('\u001b') >= 0,
+      hasBracket41: joined.indexOf('[41m') >= 0,
+      hasUnderline: joined.indexOf('UNDERLINE') >= 0,
+    });
+  } catch (e) {
+    log('4.ansi_console_ERROR', String((e && e.message) || e));
+  }
+
+  // ---------- 5) apk add（网络 + DNS 的最终验证）----------
+  try {
+    const r = await Linux.exec({
+      command: 'apk add --no-cache file 2>&1 | tail -3; echo "=== version ==="; file --version 2>&1 | head -2',
+      timeoutMs: 300000,
+    });
+    log('6.apk_add', { code: r.code, out: (r.stdout || '').slice(-400) });
+  } catch (e) {
+    log('6.apk_add_ERROR', String((e && e.message) || e));
+  }
+
+  // ---------- 6) 端口转发：保留规则，供电脑侧 adb forward + curl 验证 ----------
+  try {
+    const hostPort = 28080;
+    const guestPort = 28081;
+    const srv = await Linux.exec({
+      command:
+        `(while true; do printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\n` +
+        `Connection: close\\r\\nContent-Length: 11\\r\\n\\r\\nPORT_FWD_OK' ` +
+        `| nc -l -p ${guestPort} -w 1; done) >/dev/null 2>&1 & echo SERVER_UP`,
+      timeoutMs: 30000,
+    });
+    const rule = await Linux.setPortForward({ hostPort, guestPort });
+    log('7.port_forward', { server: (srv.stdout || '').trim(), rule, hint: 'PC: adb forward tcp:28080 tcp:28080 && curl http://127.0.0.1:28080/' });
+  } catch (e) {
+    log('7.port_forward_ERROR', String((e && e.message) || e));
+  }
+
+  // ---------- 4) 特殊键：逐个 sendKey，记录写入字节数 ----------
+  // keys are tested LAST：ctrl+d 会退出 shell、ctrl+z 会挂起它、ctrl+c 会打断前台，
+  // 所以这些"有破坏性"的键不放进通配测试（ctrl+c 有单独的语义测试）。
+  const keys = [
+    'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12',
+    'pause', 'break', 'insert', 'delete', 'home', 'end', 'pageup', 'pagedown',
+    'up', 'down', 'left', 'right', 'tab', 'shift+tab', 'backspace', 'escape', 'space',
+    'ctrl+a', 'ctrl+l', 'ctrl+u', 'ctrl+@',
+  ];
+  const keyResult = {};
+  for (const k of keys) {
+    try {
+      const r = await Linux.sendKey({ key: k });
+      keyResult[k] = r && typeof r.written === 'number' ? r.written : 'no-written';
+    } catch (e) {
+      keyResult[k] = 'ERR:' + String((e && e.message) || e).slice(0, 40);
+    }
+  }
+  log('5.keys', keyResult);
+
+  // ---------- 7) Ctrl-C 语义：中断正在跑的 exec（正确用法）----------
+  try {
+    const p = Linux.exec({ command: 'sleep 25', timeoutMs: 60000 });
+    await new Promise((r) => setTimeout(r, 2000));
+    await Linux.sendKey({ key: 'ctrl+c' });
+    const r = await p;
+    log('8.ctrl_c_exec', {
+      code: r.code, interrupted: r.interrupted, timedOut: r.timedOut,
+      durationMs: r.durationMs, stdout: (r.stdout || '').slice(0, 40),
+    });
+    const after = await Linux.exec({ command: 'echo ALIVE-$((4+4))', timeoutMs: 20000 });
+    log('8.after_interrupt', { code: after.code, stdout: after.stdout, timedOut: after.timedOut });
+  } catch (e) {
+    log('8.ctrl_c_exec_ERROR', String((e && e.message) || e));
+  }
+
+  log('9.total_ms', Date.now() - t0);
+  return { done: true, totalMs: Date.now() - t0 };
+}
+
 export default {
   data() {
     return {
@@ -766,6 +940,17 @@ export default {
       this.pyEnsureEditor();
     } catch (error) {
       this.pyOutput = `[编辑器初始化失败] ${String((error && error.message) || error)}\n`;
+    }
+
+    // 综合验收探针：VITE_AUTOTEST_ONLY=final
+    if ((import.meta.env.VITE_AUTOTEST_ONLY || '') === 'final') {
+      try {
+        const r = await runFinalProbe();
+        console.log('PLUGIN_FINAL done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_FINAL fatal ' + String((err && err.message) || err));
+      }
+      return;
     }
 
     // CI 提速：VITE_AUTOTEST_ONLY=linux 时只跑 Linux 探针，跳过其它插件的用例

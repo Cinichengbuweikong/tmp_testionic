@@ -1116,6 +1116,18 @@ public class LinuxVm {
             ExecCapture out = new ExecCapture(begin, id);
             ExecCapture err = new ExecCapture(begin, id);
             execInterrupted = false;
+            // 上一次是 Ctrl-C 打断的话，先让 shell 回到干净提示符（否则它的行编辑缓冲里
+            // 可能还留着被打断的那一行，新命令会被拼上去）。
+            if (lastInterruptAt > 0 && System.currentTimeMillis() - lastInterruptAt < 30000) {
+                try {
+                    write(new byte[]{0x03});
+                    Thread.sleep(80);
+                    write(new byte[]{'\n'});
+                    Thread.sleep(150);
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
             synchronized (captureLock) {
                 outCapture = out;
                 errCapture = err;
@@ -1166,11 +1178,25 @@ public class LinuxVm {
                     // Only the first case is worth failing fast.
                     boolean justInterrupted = System.currentTimeMillis() - lastInterruptAt < 30000;
                     if (justInterrupted) {
-                        throw new IllegalStateException("CONSOLE_UNRESPONSIVE: the guest shell did "
-                                + "not pick up the command line after an interrupt; call restart() "
-                                + "to get a clean console");
+                        // Ctrl-C 之后 tty 可能丢掉我们刚写进去的那一行（行规程 flush）。
+                        // 以前这里直接抛 CONSOLE_UNRESPONSIVE，导致一次中断之后**后续所有 exec
+                        // 都失败**（实测 apk/端口转发全被连带）。现在改成：先补一个换行把
+                        // shell 的残留行清掉，再重发一次；仍不行就按"客户机忙"继续等超时。
+                        Log.w(TAG, "exec line lost after interrupt, sending newline and retrying");
+                        write(new byte[]{'\n'});
+                        Thread.sleep(120);
+                        write(line.getBytes(StandardCharsets.UTF_8));
+                        long retryDeadline = System.currentTimeMillis() + 2500;
+                        while (System.currentTimeMillis() < retryDeadline) {
+                            if (out.hasBegun() || execInterrupted || !isRunning()) {
+                                break;
+                            }
+                            Thread.sleep(20);
+                        }
                     }
-                    Log.w(TAG, "exec line still queued (guest busy); waiting for the timeout");
+                    if (!out.hasBegun() && !execInterrupted && isRunning()) {
+                        Log.w(TAG, "exec line still queued (guest busy); waiting for the timeout");
+                    }
                 }
 
                 long deadline = t0 + Math.max(1000, timeoutMs);
@@ -1201,6 +1227,20 @@ public class LinuxVm {
                 synchronized (captureLock) {
                     outCapture = null;
                     errCapture = null;
+                }
+                // 被 Ctrl-C 打断/超时时，tty 的行规程里可能还留着我们写进去的半行；
+                // 不冲掉的话下一次 exec 的命令会拼在它后面，BEGIN 标记永远不出现
+                // （实测：中断后紧接着的 exec 必定超时）。补一个 Ctrl-C + 换行收尾。
+                if (execInterrupted || lastInterruptAt > 0) {
+                    try {
+                        write(new byte[]{0x03});
+                        Thread.sleep(60);
+                        write(new byte[]{'\n'});
+                        Thread.sleep(120);
+                        execInterrupted = false;
+                    } catch (Exception ignored) {
+                        // 停机过程中写失败是正常的
+                    }
                 }
             }
         }

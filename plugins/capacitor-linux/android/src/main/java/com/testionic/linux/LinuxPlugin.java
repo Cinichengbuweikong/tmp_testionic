@@ -438,7 +438,10 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
                         Thread.sleep(30);
                     }
                 }
-                call.resolve();
+                // 与 iOS 保持一致：返回实际写入的字节数（调用方可以据此确认按键生效）
+                JSObject ret = new JSObject();
+                ret.put("written", bytes.length * repeat);
+                call.resolve(ret);
             } catch (Exception e) {
                 call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "SEND_KEY_FAILED");
             }
