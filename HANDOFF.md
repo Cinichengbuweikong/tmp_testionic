@@ -152,6 +152,19 @@
 - README 的 `sendKey` 一节补了：分组键盘条说明、iOS 逐字节实测结果、
   Android「代码已对齐但本机无环境、未编译/未真机验证」的状态。
 
+### 追加（2026-12-02 10:45）：iOS 共享目录 `/mnt/host`（realfs 挂载）
+
+- realfs 下客户机 `/` 就是 `<Documents>/linuxvm/ish-root`；共享目录单独建
+  `<Documents>/linuxvm/share`，在 `capish_boot_sync()` 里用
+  `do_mount(&realfs, share, "/mnt/host", ...)` 挂进客户机（和 Android 的 9p 等价）。
+- `start()`：创建 share 目录 + `<ish-root>/mnt/host` 挂载点，`setenv("CAPISH_SHARE", ...)`；
+  `getShareDir()` 返回 `hostPath=<...>/linuxvm/share`、`guestPath=/mnt/host`、
+  `available = 引擎存在 && boot 完成`。
+- 实测（模拟器）：宿主放 `from-host.txt` → 客户机 `cat /mnt/host/from-host.txt` 得到
+  `HOST-TO-GUEST-OK`；客户机 `echo FROM-GUEST > /mnt/host/from-guest.txt` → 宿主读回；
+  `/proc/mounts` 里是 `…/linuxvm/share /mnt/host real rw 0 0`。
+- share 目录在 `ish-root` **外面**，重装 App / 重新解包 rootfs 不会丢文件。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

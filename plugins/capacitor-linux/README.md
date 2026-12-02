@@ -55,7 +55,7 @@ await Linux.stop();
 
 | 需求 | 实现 |
 |---|---|
-| **和 rootfs 交换文件** | `getShareDir()`：宿主目录 ↔ 客户机 `/mnt/host`（9p over virtio，双向、实时、不是拷贝）。见 [API](#46-getsharedir) |
+| **和 rootfs 交换文件** | `getShareDir()`：宿主目录 ↔ 客户机 `/mnt/host`（Android 用 9p over virtio；iOS 用 realfs 挂载）。双向、实时、不是拷贝。见 [API](#46-getsharedir) |
 | **rootfs 持久化** | `start({ rootfsMode: 'disk' })`：**整个 rootfs 落到一块 raw ext4 镜像**（App 私有目录里），客户机首次启动自己 `mkfs.ext4` + 从只读 tar 载荷解包 + `switch_root` 到磁盘 → `apk add` 的包、改过的文件、家目录全都保留（实测重启后 `file-5.46` 还在）。见 [rootfs 落盘](#47-rootfs-落盘--持久化start-rootfsmode-disk) |
 
 ### 为什么 Android 上"原生"只能是 QEMU 模拟
@@ -303,6 +303,23 @@ await Linux.exec({ command: 'echo hello > /mnt/host/out.txt' });
 
 > 如果 `/mnt/host` 是空的：客户机里 `mount | grep 9p` 看有没有挂载；没有就是 9p 模块没加载
 > （内核包和模块版本不匹配，见[升级 Alpine](#升级-alpine例如到-324x)）。
+
+**iOS（realfs 挂载，2026-12-02 已实现）**
+
+客户机 `/mnt/host` 由 iSH 的 **realfs** 直接挂到宿主 `<Documents>/linuxvm/share`：
+
+| 字段 | iOS 值 |
+|---|---|
+| `hostPath` | `<App 容器>/Documents/linuxvm/share`（在“文件”App 的 App 文件夹里可见） |
+| `guestPath` | `/mnt/host` |
+| `exists` / `available` | 目录存在 / boot 完成 |
+
+- 双向实时：宿主写 `from-host.txt` → 客户机 `cat /mnt/host/from-host.txt` 立刻能读；
+  客户机 `echo FROM-GUEST > /mnt/host/from-guest.txt` → 宿主直接读 `…/share/from-guest.txt`。
+- 实现：`start()` 里创建 share 目录和客户机挂载点，boot 时 `do_mount(&realfs, share, "/mnt/host", ...)`；
+  `/proc/mounts` 里能看到 `…/share /mnt/host real rw 0 0`。
+- 与 Android 的差别：不走 9p、不需要内核模块；没有 `hostEntries` 字段。
+- share 目录在 `ish-root` **外面**，所以重装 App/重新解包 rootfs 不会丢里面的文件。
 
 ### 4.7 rootfs 落盘 / 持久化（`start({ rootfsMode: 'disk' })`）
 
@@ -603,7 +620,7 @@ nameserver 1.1.1.1
 | `vmState` / `vmExited` / `engineLog` | 有 | **不发**（监听器不会触发） |
 | `exec` 超时 | 超时先发 Ctrl-C，必要时杀进程 | 只 resolve `timedOut:true`，**不杀进程**；`code=-3`；`interrupted` 恒 `false` |
 | `write({ encoding:'base64' })` | 支持 | 只支持 UTF-8 文本 |
-| `getShareDir()` | 9p 双向 `/mnt/host` | 只返回宿主 `Documents`，`guestPath` 为空（realfs 下可直接读写 `…/ish-root`） |
+| `getShareDir()` | 9p 双向 `/mnt/host` | ✅ realfs 把 `<Documents>/linuxvm/share` 挂到 `/mnt/host`（双向实时；无 `hostEntries`） |
 | `memoryMb` / `cpus` / `diskSizeMb` / `rootfsMode` / `forwardPorts` | 支持 | **忽略**（进程内模拟，固定 realfs） |
 | rootfs 持久化 | ram/disk 可选，`disk.img` | `Documents/linuxvm/ish-root` 天然持久，但**重装 App 会重新解包**；没有 `disk.img` |
 | `reset()` | 重建 VM | 只删文件 + 复位 boot 状态；**之后再次 start 未验证**，建议重启 App |
@@ -611,8 +628,8 @@ nameserver 1.1.1.1
 | 设备节点 | init 创建 | **0/15**（iSH realfs + iOS 禁 mknod），`/dev/null` 等缺失 |
 
 对照上面「1. 六个需求」：iOS 满足 **1 / 3 / 4 / 6**；**2 只有 stdout 流式（stderr 合并）**；
-**5 崩溃隔离不满足**。另外两个追加能力：**共享目录未实现**；
-**rootfs 持久化只是 realfs 的副作用**（重装 App 会丢）。
+**5 崩溃隔离不满足**。两个追加能力：**共享目录已用 realfs 实现**（`/mnt/host`）；
+**rootfs 持久化仍是 realfs 的副作用**（reinstall 会重新解包，`share/` 不受影响）。
 
 ### 还没做
 
@@ -622,7 +639,6 @@ nameserver 1.1.1.1
 2. **进程内“重新 boot VM”仍不支持**：`stop()` 只杀客户机 shell/进程，`start()` 只重启 shell；
    真正的 VM 重建（重新 `mount_root` / `become_first_process`）需要杀掉 App 重开。
    `reset({deleteRootfs:true})` 之后同理，建议重启 App。
-3. bind mount 版 `getShareDir()`（现在只返回宿主 Documents 目录）。
 4. 真机（非模拟器）回归：代码签名、沙盒限制、看门狗行为都可能不同。
 5. 低端机的解释器 CPU 占用 / 内存观察（iSH 是进程内解释执行，和 Android QEMU 的
    “独立进程 + 崩溃隔离”不同，客户机崩溃仍可能带走 App）。

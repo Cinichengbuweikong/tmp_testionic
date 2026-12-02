@@ -253,6 +253,13 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             // rootfs 就绪后补 DNS（apk 在线安装 python3 等依赖它）
             LinuxPlugin.ensureGuestResolvConf(rootDir)
 
+            // 共享目录：<Documents>/linuxvm/share ↔ 客户机 /mnt/host（realfs 挂载）
+            let shareDir = linuxDir.appendingPathComponent("share")
+            try? FileManager.default.createDirectory(at: shareDir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(
+                atPath: rootDir + "/mnt/host", withIntermediateDirectories: true)
+            setenv("CAPISH_SHARE", shareDir.path, 1)
+
             // 2) 同步 boot（单线程；C 里 mount_root → become_first_process → do_execve
             //    → create_piped_stdio → task_start，全部在这条线程上顺序做完）
             let bootLog = linuxDir.appendingPathComponent("boot.log").path
@@ -547,15 +554,17 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     // ------------------------------------------------------------------- share
 
     @objc func getShareDir(_ call: CAPPluginCall) {
-        // iSH 的客户机是进程内的，宿主目录通过它的 bind mount 映射；这一步先返回 App 的
-        // Documents 目录（用户可在"文件"App 里看到），等接入 real tty / bind mount 后再补 guestPath。
-        let documents = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? ""
+        // realfs 下客户机的 / 就是 <Documents>/linuxvm/ish-root；
+        // 共享目录单独放在 <Documents>/linuxvm/share，并在 boot 时用 realfs 挂到 /mnt/host。
+        let docs = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? ""
+        let share = (docs as NSString).appendingPathComponent("linuxvm/share")
+        let exists = FileManager.default.fileExists(atPath: share)
         call.resolve([
-            "hostPath": documents,
-            "guestPath": "",
-            "exists": FileManager.default.fileExists(atPath: documents),
-            "available": capish_available() != 0,
-            "note": "iOS 侧共享目录待接入 iSH 的 bind mount；现在可用宿主 Documents 目录"
+            "hostPath": share,
+            "guestPath": "/mnt/host",
+            "exists": exists,
+            "available": capish_available() != 0 && capish_start_state() == 2,
+            "note": "iOS：realfs 把 hostPath 挂到客户机 /mnt/host（双向、实时）；在“文件”App 里也能看到 Documents"
         ])
     }
 

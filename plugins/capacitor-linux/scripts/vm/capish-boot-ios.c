@@ -297,6 +297,15 @@ int capish_boot_sync(const char *rootfs_root) {
     err = do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
     capish_log("mount /dev/pts -> %d", err);
 
+    // 共享目录：宿主 <Documents>/linuxvm/share ↔ 客户机 /mnt/host。
+    // realfs 允许把任意宿主目录挂到客户机路径（来源是宿主绝对路径），
+    // Swift 侧在 start() 前会创建好 share 目录和 /mnt/host 挂载点。
+    const char *share = getenv("CAPISH_SHARE");
+    if (share != NULL && share[0] != '\0') {
+        err = do_mount(&realfs, share, "/mnt/host", "", 0);
+        capish_log("mount share %s -> /mnt/host: %d", share, err);
+    }
+
     // ⚠️ 关键：**init（pid 1）不 exec、也不 task_start**。
     //
     // 2026-12-01 本地实测：以前这里 exec `/bin/sh -l` + create_piped_stdio() + task_start，
