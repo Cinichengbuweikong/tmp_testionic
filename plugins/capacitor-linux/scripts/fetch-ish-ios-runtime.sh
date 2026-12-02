@@ -26,7 +26,6 @@
 #
 # 用法：
 #   bash scripts/fetch-ish-ios-runtime.sh
-#   ISH_DEBUG=1 bash scripts/fetch-ish-ios-runtime.sh
 #   ISH_COMMIT=<sha> bash scripts/fetch-ish-ios-runtime.sh
 
 set -euo pipefail

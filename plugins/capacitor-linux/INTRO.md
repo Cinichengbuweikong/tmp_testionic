@@ -49,4 +49,5 @@ bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
 npx cap sync ios
 ```
 
-详细 API、平台差异、Android 稳定性审计、维护地图见 [README.md](README.md)。
+详细 API、平台差异、Android 稳定性审计、维护地图见 [README.md](README.md)；
+iSH 引擎的下载/修改/裁剪/补丁/升级见 [docs/ISH-IOS.md](docs/ISH-IOS.md)。

@@ -19,6 +19,129 @@
 
 ## 1. 安装与构建
 
+### 1.0 从 0 开始配置（checklist）
+
+下面假设你已经有一个 **Capacitor 8** 的 App（Vue/React/原生壳都行），并且要在里面加
+Linux 能力。按顺序做，每一步都有验收标准。
+
+#### 0. 环境
+
+| 要做的事 | 需要的环境 |
+|---|---|
+| 只写 JS / 跑 Android | Node 22+、npm、Android Studio/SDK、JDK 21、arm64 真机或模拟器 |
+| 跑 iOS | **macOS** + Xcode 26（或兼容版本）、iOS 15+ 模拟器/真机 |
+| 构建 Android 运行时 | Python 3.10+、网络（下载 Alpine/QEMU，产物约 85MB） |
+| 构建 iOS 引擎 | macOS、Homebrew、`git`、网络（首次 5–10 分钟；详见 [docs/ISH-IOS.md](docs/ISH-IOS.md)） |
+
+> iOS 的引擎和 Android 的 QEMU 都是**构建期产物**，不入库；干净 clone 必须先跑运行时脚本，
+> 否则插件能编译但 `getCapabilities().supported === false`。
+
+#### 1. 把插件装进宿主 App
+
+```bash
+# 仓库内开发：根目录已经用 file: 依赖引用了插件
+npm install
+npm run build          # prebuild 会先 build:plugins（生成各插件 dist/）
+
+# 如果你在自己的 App 里用：
+npm install ./plugins/capacitor-linux
+npx cap sync
+```
+
+验收：`npx cap sync` 的输出里出现 `capacitor-linux`；iOS 还会打印 21 个插件。
+
+#### 2. 生成 Android 运行时
+
+```bash
+cd plugins/capacitor-linux
+python3 scripts/fetch-linux-runtime.py
+```
+
+产物在 `plugins/capacitor-linux/runtime/android/`（gitignore）：
+
+- `assets/linux/{kernel,rootfs.cpio.gz,rootfs.tar,manifest.json}`
+- `jniLibs/arm64-v8a/libqemu-system-aarch64.so` + 依赖库
+
+然后必须让宿主 App 允许 QEMU 原生库被解压执行（Capacitor 8 / AGP 默认可能不解压）：
+
+```gradle
+// android/app/build.gradle
+android {
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+```
+
+同时确认 `minSdk >= 24`、`abiFilters` 包含 `arm64-v8a`。
+
+验收：`npx cap sync android` 后 APK 里能看到 `lib/arm64-v8a/libqemu-system-aarch64.so`；
+`Linux.getCapabilities()` 返回 `supported:true, engine:'qemu-tcg'`。
+
+#### 3. 生成 iOS 运行时
+
+```bash
+# 1) iSH-ARM64 引擎（macOS + Xcode；产物 ios/CapISH.xcframework）
+bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
+
+# 2) Alpine rootfs（SPM 资源）
+curl -fL -o plugins/capacitor-linux/ios/Sources/LinuxPlugin/Resources/rootfs.tar \
+  https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.8-aarch64.tar.gz
+
+# 3) 如果用了 capacitor-python，还要生成 Python iOS 运行时
+node plugins/capacitor-python/scripts/fetch-python-ios-runtime.mjs
+
+# 4) 生成 SPM 插件清单（必须 sync，不能只 copy）
+npx cap sync ios
+```
+
+宿主 App 的架构必须设 `ARCHS=arm64` 且 `EXCLUDED_ARCHS=x86_64`（iSH-ARM64 没有 x86_64 切片）：
+
+```bash
+xcodebuild -project ios/App/App.xcodeproj -scheme App \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  ARCHS=arm64 ONLY_ACTIVE_ARCH=NO EXCLUDED_ARCHS=x86_64 \
+  -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build
+```
+
+验收：App 启动后 `Linux.getCapabilities()` 返回 `supported:true, engine:'ish-arm64'`；
+`start()` 成功，`getStatus().running === true`。
+
+#### 4. 最小可用 JS
+
+```ts
+import { Linux } from 'capacitor-linux';
+
+const caps = await Linux.getCapabilities();
+if (!caps.supported) throw new Error(caps.reasons.join('; '));
+
+const consoleOut = await Linux.addListener('consoleOutput', (e) => {
+  console.log(e.stream, e.data);
+});
+
+await Linux.start({ bootTimeoutMs: 180000 });   // iOS 首次解包 rootfs
+const r = await Linux.exec({ command: 'uname -a; cat /etc/alpine-release' });
+console.log(r.code, r.stdout, r.stderr);
+
+const share = await Linux.getShareDir();
+console.log(share.hostPath, share.guestPath);   // 宿主目录 <-> /mnt/host
+
+await Linux.stop();
+await consoleOut.remove();
+```
+
+验收：`r.code === 0`，stdout 里有 `aarch64` 和 Alpine 版本；`share.hostPath` 存在。
+
+#### 5. 按需继续
+
+- 交互式终端：`write()` / `sendKey()` + `consoleOutput`；
+- 文件交换：往 `share.hostPath` 写，客户机 `/mnt/host` 读；
+- 持久化（仅 Android）：`start({ rootfsMode: 'disk' })`；
+- 状态：轮询 `getStatus()`（iOS 没有 `vmState` 事件）；
+- 打包/签名：iOS 引擎是 GPLv3，商用前看 [docs/ISH-IOS.md](docs/ISH-IOS.md) 的许可证说明。
+
 ### 1.1 宿主 App
 
 ```bash
@@ -46,6 +169,7 @@ android.packaging.jniLibs.useLegacyPackaging = true
 
 ```bash
 # 1) 编译 iSH-ARM64 引擎 -> ios/CapISH.xcframework（macOS + Xcode）
+#    下载/修改/裁剪/补丁/升级的完整说明：docs/ISH-IOS.md
 bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
 
 # 2) Alpine rootfs（SPM 资源，~4MB gzip）
@@ -397,13 +521,131 @@ boot 是进程级一次性的；上次 boot 失败或已 boot 后换 rootfs，�
 | `android/.../LinuxVm.java` | QEMU 进程、执行、9p、disk |
 | `scripts/fetch-linux-runtime.py` | Android 运行时下载/校验 |
 | `scripts/fetch-ish-ios-runtime.sh` | iSH 引擎构建 |
+| `docs/ISH-IOS.md` | iSH 下载/修改/裁剪/补丁/调试/升级完整说明 |
 
 > iOS 的 Swift/C 代码已经按“文件头 + 维护地图 + 函数注释”整理；改动前先读
 > `LinuxPlugin.swift` 顶部注释和两个 C 文件顶部的维护地图。
 
 ---
 
-## 11. 许可证
+## 11. 升级 Linux / QEMU / iSH
+
+升级不是“改一个版本号”这么简单：Android 的内核和模块必须来自同一个 Alpine 包，
+QEMU 依赖 Termux 的库闭包，iOS 的 rootfs/引擎必须和 iSH 的 ABI 对得上。下面按顺序做。
+
+### 11.1 当前锁定版本
+
+| 组件 | 当前 | 锁定位置 |
+|---|---|---|
+| Alpine | 3.23.8 | `runtime.lock.json → alpine.version` |
+| Linux kernel | 6.18.65-r0（release `6.18.65-0-virt`） | `runtime.lock.json → alpine.kernel` |
+| Alpine minirootfs | 3.23.8 aarch64 | `runtime.lock.json → alpine.artifacts.minirootfs`；iOS 是单独下载的 `Resources/rootfs.tar` |
+| Android QEMU | 1:11.1.3（Termux `qemu-system-aarch64-headless`） | `runtime.lock.json → qemu` |
+| iOS 引擎 | `OpenMinis/ish-arm64` 当前 HEAD（本地 vendor 实测 c5c264d） | `scripts/fetch-ish-ios-runtime.sh` 的 `ISH_COMMIT` 默认 `HEAD` |
+
+### 11.2 升级 Alpine / Linux kernel（Android + iOS rootfs）
+
+Alpine 的 `linux-virt` 包一升级，旧版本包会从 main 仓库消失，所以 `sha256` 校验失败通常就是
+在提醒你更新 lock。步骤：
+
+1. 打开 `runtime.lock.json`，更新：
+   - `alpine.version` / `alpine.releaseBase`（例如 `v3.23` → `v3.24`）；
+   - `alpine.kernel.package/version/url/bytes/sha256/image/release`；
+   - `alpine.artifacts.minirootfs.path/bytes/sha256`；
+   - `alpine.persist.packages` 里 e2fsprogs 及其依赖的版本/sha（只有 Android disk 模式用）；
+   - `alpine.modules` 的条目是相对 `lib/modules/<release>/` 的路径；只要新内核的模块布局不变就不用改，变了要同步。
+2. 下载新包并算 sha256：
+   ```bash
+   curl -fLO https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/linux-virt-<ver>.apk
+   shasum -a 256 linux-virt-<ver>.apk
+   ```
+3. 重新生成 Android 运行时：
+   ```bash
+   python3 scripts/fetch-linux-runtime.py
+   ```
+   脚本会校验 kernel/modules 来自同一个包；不一致时客户机会表现为“没网卡 / `/mnt/host` 空”，
+   所以不要只替换 kernel 不换 modules。
+4. 更新 iOS 的 rootfs（独立于 lock）：
+   ```bash
+   curl -fL -o ios/Sources/LinuxPlugin/Resources/rootfs.tar \
+     https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.x-aarch64.tar.gz
+   npx cap sync ios
+   ```
+   iOS 不需要 Alpine 内核/模块（iSH 自己模拟内核），但 minirootfs 的 musl/ABI 要能跑在
+   iSH 的 arm64 上；先小版本升级，别跨太多。
+5. 构建 + 回归：
+   - Android：`apk` 可用、`uname -r` 与 `manifest.kernelRelease` 一致、9p `/mnt/host`、
+     `rootfsMode:'disk'` 首次 mkfs 成功；
+   - iOS：`start()`、`exec('uname -a')`、`apk --version`、`/mnt/host`、autotest。
+
+### 11.3 升级 Android QEMU
+
+QEMU 来自 Termux 的 bionic 构建（不是官方 QEMU Android 包），版本号带 epoch（`1:`）。
+
+1. 看 Termux 当前版本：
+   ```bash
+   curl -fsSL https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz \
+     | gzip -dc | awk '/^Package: qemu-system-aarch64-headless$/{f=1} f&&/^Version:/{print;exit}'
+   ```
+2. 更新 `runtime.lock.json → qemu.version`（包含 `1:` 前缀）；
+3. 重新跑：
+   ```bash
+   python3 scripts/fetch-linux-runtime.py
+   ```
+   脚本会重新解析 Termux index、解包 binary + `usr/lib/*.so*` 闭包，并写
+   `runtime/android/assets/linux/manifest.json`。如果 Termux 的版本和 lock 不一致，脚本会警告，
+   按提示更新 lock 后再跑，避免 manifest 里的版本和实际产物不一致。
+4. 回归：
+   - APK 的 `lib/arm64-v8a/` 里有 QEMU 和所有依赖库；
+   - `start()` 能 boot（QEMU 版本变化可能影响 chardev/9p 参数）；
+   - `exec`、`write`、`sendKey`、共享目录、disk 模式；
+   - 如果 QEMU 新版需要新的 `.so`，`DT_NEEDED` 闭包会自动带上；缺库会在 logcat 里
+     `CANNOT LINK EXECUTABLE`。
+
+### 11.4 升级 iOS iSH 引擎
+
+完整步骤、原理、补丁和裁剪见 **[docs/ISH-IOS.md](docs/ISH-IOS.md)**。最短流程：
+
+```bash
+cd plugins/capacitor-linux
+rm -rf ios/ish-vendor ios/ish-build ios/CapISH.xcframework
+ISH_COMMIT=<new-sha> bash scripts/fetch-ish-ios-runtime.sh
+npx cap sync ios
+# xcodebuild + 模拟器 autotest
+```
+
+注意：
+
+- **必须删 `ios/ish-vendor`**：脚本对已有 vendor 只复用、不会自动 checkout 新 commit；
+- 先看 `scripts/patches/*.patch` 是否还能 apply；不能 apply 就要按新源码重做补丁；
+- iSH 是 **GPLv3**，升级/分发前确认许可证义务；
+- 升级后如果 `ISHShellExecutor.h` 的接口变了，`CapISHBridge` 可能要跟着改；
+- 回归：`getCapabilities()`、`start()`、`exec`、`write/sendKey`、`/mnt/host`、autotest。
+
+### 11.5 升级后的统一验收
+
+```bash
+npm run build:plugins
+npx cap sync            # 注意不是 copy
+# Android
+cd android && ./gradlew assembleDebug
+# iOS
+xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
+```
+
+- `npm run verify:ios` / `npm run audit:plugins` 通过；
+- iOS 全量 autotest `ok:true`；
+- Android 真机启动 + `apk add` + 共享目录 + disk 模式；
+- 记录新版本到 README 的「当前锁定版本」和 `runtime.lock.json` 的注释。
+
+### 11.6 回滚
+
+- Android：`git checkout -- runtime.lock.json`，重新跑 `fetch-linux-runtime.py`，重装 APK；
+- iOS：`git checkout -- runtime.lock.json` 不恢复引擎；重新用旧 `ISH_COMMIT` 构建
+  （删 vendor/build/xcframework），rootfs 也要回到对应 Alpine 版本；
+- 保留上一版 APK/IPA 或模拟器 App 容器，避免升级失败后无法对照。
+
+## 12. 许可证
 
 MIT。QEMU（GPLv2）、Alpine（MIT 等）、iSH（GPLv3）等第三方许可证见各上游仓库与
 仓库根目录的许可证说明。
