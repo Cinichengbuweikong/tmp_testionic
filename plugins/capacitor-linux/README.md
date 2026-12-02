@@ -355,6 +355,34 @@ await Linux.removePortForward({ hostPort: 28080 });
 `enabled` 是**期望状态**，`active` 是**当前是否真的在监听**：`stop()` 后规则仍在，
 `enabled` 仍为 true，但 `active` 为 false。`getStatus().portForwards` 也带这两个字段。
 
+#### 推荐调用顺序（最重要）
+
+```ts
+// 1. 先启动 VM（boot/shell 就绪）
+await Linux.start();
+
+// 2. 再在客户机里启动服务，确认它真的在 listen
+await Linux.exec({ command: 'nc -l -p 18080' }); // 或 nginx/python -m http.server 等
+
+// 3. 最后设置转发（默认 enabled=true）
+await Linux.setPortForward({ hostPort: 28080, guestPort: 18080 });
+
+// 4. 宿主访问
+//    http://127.0.0.1:28080/
+
+// 5. 用完关闭/删除
+await Linux.setPortForwardEnabled({ hostPort: 28080, enabled: false });
+await Linux.removePortForward({ hostPort: 28080 });
+```
+
+为什么这个顺序最好：
+
+- `start()` 之前设置也能工作（规则会被保存，boot 后恢复监听），但此时宿主端口已经被
+  代理占住，而 guest 服务还没起来，浏览器会“连上但没响应”；
+- `setPortForward()` 默认 `enabled:true`，**不需要**再点一次“开启转发”；
+  再点只是幂等更新，不会重新绑定；
+- 先确认 guest 服务已启动，再设置转发，最容易定位“是转发问题还是服务没起来”。
+
 #### 平台实现
 
 | | Android | iOS |
@@ -383,6 +411,14 @@ await Linux.setPortForward({ hostPort: 28080, guestPort: 18080 });
 - `setPortForwardEnabled(false)` → curl `Failed to connect`；
 - 再 `enable` → curl 恢复；
 - `removePortForward` 后 `listPortForwards().forwards === []`。
+
+Safari 长时间转圈时先检查两点：
+
+1. 测试服务是否返回了**合法的 `Content-Length`** 和 `Connection: close`。页面旧版的一键测试
+   声明 `Content-Length: 10` 但实际 body 是 11 字节（`PORT-FWD-OK`），Safari 会一直等；
+   现已改为 11，并加 `Connection: close` + `nc -w 1`。
+2. 如果 Safari 开在 **iOS 模拟器里**，切到 Safari 会让 App 进入后台，iOS 可能挂起
+   `NWListener`；请用 **Mac 上的 Safari/curl** 访问模拟器共享的 `127.0.0.1`，或保持 App 在前台。
 
 Android 的 monitor 路径已实现但本机没有 Android 环境，未编译/未真机验证。
 

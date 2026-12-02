@@ -888,10 +888,14 @@ export default {
         // 客户机里的最小 HTTP 服务：每接受一次连接就回一次 200，然后继续监听。
         // 用 CORS 头让 WebView 的 fetch 能读到响应；用 nc 而不是 httpd，因为
         // 精简 rootfs 的 busybox 没有 httpd applet。
+        // Content-Length 必须和 body 完全一致；加 Connection: close 并让 nc 在
+        // 1s 空闲后退出，否则 Safari 会按 HTTP/1.1 keep-alive 一直转圈。
         const command =
           `(while true; do printf 'HTTP/1.1 200 OK\\r\\n` +
-          `Access-Control-Allow-Origin: *\\r\\nContent-Length: 10\\r\\n\\r\\nPORT-FWD-OK' ` +
-          `| nc -l -p ${guest}; done) >/dev/null 2>&1 & echo PORT_FORWARD_SERVER_STARTED`;
+          `Content-Type: text/plain; charset=utf-8\\r\\n` +
+          `Access-Control-Allow-Origin: *\\r\\nConnection: close\\r\\n` +
+          `Content-Length: 11\\r\\n\\r\\nPORT-FWD-OK' ` +
+          `| nc -l -p ${guest} -w 1; done) >/dev/null 2>&1 & echo PORT_FORWARD_SERVER_STARTED`;
         const server = await Linux.exec({ command, timeoutMs: 30000 });
         this.linAppend(`\n[端口转发测试] 客户机服务：${server.stdout.trim()}\n`);
         const rule = await Linux.setPortForward({ hostPort: host, guestPort: guest });
