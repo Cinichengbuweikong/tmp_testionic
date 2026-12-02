@@ -91,6 +91,26 @@
   - exec 的 `printf '\037B…'` 不再出现；
   - `exec("printf 'A\tB\nC\n'")` → `stdout = "A\tB\nC\n"`。
 
+### 追加验证（2026-12-02 09:40）：apk 在线装 Python + 其它程序的 stdin 都通
+
+- **iSH 客户机网络是通的**（socket 走宿主）：raw IP、DNS、HTTPS 都能用。
+  唯一缺的是 `/etc/resolv.conf` —— Alpine minirootfs 里它是**空文件**，所以 `apk` 一开始报
+  `DNS: transient error`。现在 `LinuxPlugin.ensureGuestResolvConf()` 在 rootfs 解包后自动补
+  默认 DNS（223.5.5.5 / 119.29.29.29 / 1.1.1.1）；用户自己改过（非空）就不覆盖。
+- **全新安装 + 模拟器实测**：
+  - `apk add --no-cache python3` → `APKADD=0`（走 dl-cdn HTTPS，在线安装）
+  - `python3 -c "print(6*7)"` → `42`；`sys.stdin.isatty()` → `True`
+  - 交互式 `python3` REPL：`>>> print(6*7)` → `42`，`exit()` 正常退出
+  - `read x` + `write('hello-stdin\n')` → `GOT-hello-stdin`（shell 内建也能读 stdin）
+  - `cat` + `write('line-ABC\n')` → 回显 + 输出（**注意**：`cat` 里 Ctrl-D 偶尔不结束；
+    `read` 的 Ctrl-D 正常，见下）
+  - `apk add file` → `file-5.46`，`file --version` 正常
+- **tty 状态实测**（跑子进程时 `stty -a`）：`isig icanon iexten echo ...`
+  —— ash 的行编辑器在子进程运行时会恢复 canonical 模式，所以 Ctrl-C / Ctrl-D / 行规程都有效。
+  （`cat` 的 Ctrl-D 偶发问题还需要单独看，可能是 iSH tty_read 的 EOF 时序。）
+- 未做：apk 安装出来的 **绝对符号链接**在 realfs 下目前能正确解析（python3 可用），
+  但如果遇到某个包的链接指到宿主路径，需要后续在 rootfs 解包/安装后做一次 `make_link_relative`。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

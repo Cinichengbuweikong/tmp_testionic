@@ -56,6 +56,27 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     private var ansiStrip = true
 
 
+    /// iSH 客户机的网络走宿主 socket，但 musl 的 DNS 解析只读 `/etc/resolv.conf`；
+    /// Alpine minirootfs 里这个文件是**空**的，所以 `apk add` / `wget` 一律 DNS 失败。
+    /// 首次启动时补一份默认 DNS；用户自己改过（非空）就不覆盖。
+    static func ensureGuestResolvConf(_ rootDir: String) {
+        let fm = FileManager.default
+        let path = rootDir + "/etc/resolv.conf"
+        let existing = (try? String(contentsOfFile: path, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !existing.isEmpty { return }
+        try? fm.createDirectory(atPath: rootDir + "/etc", withIntermediateDirectories: true)
+        let text = """
+        # 由 capacitor-linux 写入：iSH 客户机的网络走宿主 socket，需要 DNS 服务器
+        nameserver 223.5.5.5
+        nameserver 119.29.29.29
+        nameserver 1.1.1.1
+
+        """
+        try? text.write(toFile: path, atomically: true, encoding: .utf8)
+        capishLog("guest resolv.conf written -> \(path)")
+    }
+
     /// 找到打进 App 的 `rootfs.tar`。
     ///
     /// 不能用 `Bundle.module`：Capacitor 的 iOS 工程是**用 Xcode 集成 SPM 包**的方式构建的，
@@ -228,6 +249,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
                 try? archivePath.write(toFile: marker, atomically: true, encoding: .utf8)
             }
+
+            // rootfs 就绪后补 DNS（apk 在线安装 python3 等依赖它）
+            LinuxPlugin.ensureGuestResolvConf(rootDir)
 
             // 2) 同步 boot（单线程；C 里 mount_root → become_first_process → do_execve
             //    → create_piped_stdio → task_start，全部在这条线程上顺序做完）

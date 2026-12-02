@@ -520,6 +520,9 @@ Asbestos 线程码解释器（不生成机器码）+ **AArch64
 - ✅ **`ansiStrip`（与 Android 对齐）**：`consoleOutput` 与 `exec` 的 stdout/stderr 默认剥掉
   ANSI/控制字符（CSI、OSC、`\r`、退格、BEL、exec 标记的 `0x1f`），只留 `\n`/`\t`；
   `start({ ansiStrip:false })` 可关闭。
+- ✅ **网络 + apk**：客户机 socket 走宿主；启动时自动补 `/etc/resolv.conf`。
+  实测全新安装后 `apk add --no-cache python3` 成功（Python 3.12.16，REPL/`input()` 都正常），
+  `apk add file` 也能用。
 - ✅ **stdin 回显 + 换行/Tab**：`write()`/`sendKey()` 的输入会在终端里回显（busybox 行编辑器自带）；
   exec 的包装命令行不会回显（ShellSink 过滤）。输出里的 `\n`/`\t` 原样保留，
   UI 的 `<pre>` 用 `tab-size: 8` 固定制表位。
