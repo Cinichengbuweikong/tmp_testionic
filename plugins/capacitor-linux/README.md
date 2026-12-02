@@ -412,13 +412,34 @@ await Linux.setPortForward({ hostPort: 28080, guestPort: 18080 });
 - 再 `enable` → curl 恢复；
 - `removePortForward` 后 `listPortForwards().forwards === []`。
 
-Safari 长时间转圈时先检查两点：
+#### ⚠️ 测试注意事项：不要在 iOS 模拟器里打开 Safari
 
-1. 测试服务是否返回了**合法的 `Content-Length`** 和 `Connection: close`。页面旧版的一键测试
-   声明 `Content-Length: 10` 但实际 body 是 11 字节（`PORT-FWD-OK`），Safari 会一直等；
-   现已改为 11，并加 `Connection: close` + `nc -w 1`。
-2. 如果 Safari 开在 **iOS 模拟器里**，切到 Safari 会让 App 进入后台，iOS 可能挂起
-   `NWListener`；请用 **Mac 上的 Safari/curl** 访问模拟器共享的 `127.0.0.1`，或保持 App 在前台。
+**正确做法（iOS 模拟器）：**
+
+1. App 保持在 Linux 实验台前台；
+2. 点“一键 HTTP 测试”，或先启动 guest 服务并设置转发；
+3. 在 **Mac 的 Safari/终端** 访问：
+   ```bash
+   curl -i http://127.0.0.1:28080/
+   # 或 open -a Safari http://127.0.0.1:28080/
+   ```
+
+**错误做法：**
+
+- **不要切到 iOS 模拟器里的 Safari 打开 `http://127.0.0.1:28080/`**。
+  一旦切到 Safari，App 进入后台，iOS 可能挂起 `NWListener`/App 进程，端口转发就会停，
+  Safari 会一直转圈；这不是转发逻辑失败。
+- 同理，测试期间不要把 App 切到后台，也不要锁屏。
+
+**如果 Mac Safari 仍然一直加载：**
+
+1. 先用 `curl -v http://127.0.0.1:28080/` 确认是否有响应；
+2. 检查 guest 服务的 HTTP 头：`Content-Length` 必须和实际 body 一致，并加
+   `Connection: close`，否则 HTTP/1.1 keep-alive 会让 Safari 等；
+3. 页面旧版“一键 HTTP 测试”曾声明 `Content-Length: 10` 但 body 是 11 字节
+   （`PORT-FWD-OK`），Safari 会一直等；现已改为 11，并加 `Connection: close` + `nc -w 1`；
+4. 确认宿主 `127.0.0.1:28080` 没有被其它程序占用；
+5. 用 `listPortForwards()` 看规则 `active` 是否为 true。
 
 Android 的 monitor 路径已实现但本机没有 Android 环境，未编译/未真机验证。
 
