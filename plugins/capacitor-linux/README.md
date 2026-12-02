@@ -668,7 +668,7 @@ Android 的 `isolation:process` 才是“整个 VM 崩了 App 还在”。
 | **没有 GPU / X11** | 只能跑命令行程序 | 要图形得加 virtio-gpu + 远端桌面，工作量大 |
 | **iOS** | 模拟器已跑通 `start/exec/write/sendKey`；但设备节点仍是 0/15（realfs + 沙盒禁止 mknod），`restart()` 不可靠，真机未回归，客户机与 App 同进程（崩溃可能带走 App） | 见第 7 节；真机验证前先在模拟器回归 |
 | **Android 本轮稳定性修复未编译** | `String.join`→手写、start 状态回滚、base64 异常、disk 只增、ExecCapture 4MB 上限等只做了静态修改，本机无 Android SDK | 需要在 Android 环境构建并跑回归；iOS 已模拟器验证 |
-| **ANSI 过滤按 chunk** | 跨 chunk 的 ESC 序列可能漏出半截（iOS/Android 都有） | 后续做有状态 AnsiFilter |
+| **ANSI 过滤** | iOS 已改为有状态 `AnsiStreamFilter`（跨 chunk 的 CSI/OSC/0x1f 不再漏出）；**Android 仍有**：`onOutput()` 按 chunk 调无状态 `stripAnsi` | Android 修法见 [第 13 节](#13-android-稳定性审计2026-12-02) |
 | **按键未在 Android 真机验证** | `ctrl+y` / `f1`–`f12` / `pause` / `break` / 编辑键的字节序列已与 iOS 对齐，但本机没有 Android 环境，未编译、未真机回归 | 有环境后跑一次 `sendKey` 用例（iOS 已用 `dd｜od` 逐字节验证） |
 | **Web** | 不支持（返回明确原因） | 需要 wasm 版 QEMU/v86，不在本插件范围 |
 | **API 24/25 未真机验证** | minSdk 是 24、相关 API 26+ 方法都换成了兼容实现，但手头只有 Android 10 的机器 | 需要一台 7.x 机器跑一次 autotest；CI 里没有 Android 设备 |
@@ -799,3 +799,66 @@ QEMU 模式则要**从零引导一台机器**：
 | 运行时内存 | 默认 1024MB guest RAM | `start({ memoryMb: 512 })`（客户机里跑 node/python 建议 ≥1GB） |
 
 所以"2GB"是**镜像容量上限**而不是真实占用；真实占用 = APK ~85MB + 磁盘实占（几十 MB）+ 运行时的 guest RAM。
+
+## 13. Android 稳定性审计（2026-12-02）
+
+> 本节是 Android 的**静态审计**记录：本机没有 Android SDK/真机，下面所有 Android 修复都**未编译、未回归**。
+> iOS 侧对应的 ANSI 跨 chunk 问题已修（见 13.1）。
+
+### 13.1 ANSI 跨 chunk：iOS 已修，Android 确认仍有
+
+原生输出是按 socket/PTY 的 chunk 到达的。无状态过滤器遇到 `ESC [ 3`（第一块）会直接丢掉，
+下一块 `1mred` 就把 `1m` 当普通文本漏出来；OSC 标题、exec 的 `0x1f … 0x1f` 标记同理。
+
+- **iOS（已修）**：新增 `ios/Sources/LinuxPlugin/AnsiStreamFilter.swift`，有状态暂存未完成的
+  CSI / OSC / 0x1f / 单字符 ESC 序列；`emitConsole()` 的流式输出和 `capishStripAnsi()` 的整段
+  输出共用它。单测覆盖：CSI 拆块、OSC 拆块、0x1f 拆块、退格（含 emoji）、lone ESC、
+  `strip:false` 时 flush 暂存、CRLF/制表符——14 条全过。
+- **Android（未修，已确认）**：`LinuxPlugin.onOutput()` 对每个 chunk 调用无状态的
+  `stripAnsi(data)`（`LinuxPlugin.java:115`）。`[3` + `1mred` 会漏出 `1m`；`B<id>`
+  跨 chunk 也会漏。修法同 iOS：每路输出持有一个 `AnsiFilter` 实例，保留末尾不完整序列到下一块。
+  在修复前，Android 的 `consoleOutput` 只应视为“尽力过滤”，不能假设转义序列一定被剥干净。
+
+### 13.2 本轮已修复的 Android 问题（静态修改，未编译）
+
+| 问题 | 修复 |
+|---|---|
+| `getCapabilities()` 把 Java `String[]` 放进 `JSObject`，序列化成 `[Ljava.lang.String;@...` | `minimum.abis` / `reasons` 改用 `JSArray` |
+| boot 失败/超时后 `waitForExit()` 把 `ERROR` 覆盖成 `CRASHED`（“没开机却 crashed”） | `prevState==ERROR` 时保持 `ERROR` |
+| `String.join` 是 API 26，`minSdk 24` 上 `NoSuchMethodError` | 手写 `joinArgs()` |
+| `ProcessBuilder.start()` 抛异常后 state 永远停在 `STARTING` | catch 后回滚 `ERROR` 并抛出 |
+| QEMU 在启动中退出时 `readyLatch` 不释放，`start()` 等满 `bootTimeout` | `waitForExit()` 里 `countDown()` |
+| ready 后无条件 `setState(RUNNING)`，覆盖 stop/崩溃 | 仅在 `state==STARTING` 且未 stop、进程存活时置 `RUNNING` |
+| `write({encoding:'base64'})` 非法输入抛 `IllegalArgumentException`，可能崩进程 | catch 后 `reject INVALID_ARGUMENT` |
+| `restart()` 不校验 `memoryMb/cpus/diskSizeMb` | 与 `start()` 相同校验 |
+| `disk.img` 缩容直接 `setLength` 截断 ext4 | 只允许增长，缩容报错 |
+| `ExecCapture` 无上限（大输出 OOM / 正则 O(n²)） | 4MB 上限，超出截断 `code=-2` |
+| exec 临时脚本不清理 | 执行后 `rm -f` |
+| shareDir 创建失败无感知，QEMU 起不来只报 boot timeout | 失败直接 `IOException` |
+| 缺 `proguard-rules.pro` | 补空文件 |
+
+### 13.3 仍存在的 Android 问题（优先级从高到低）
+
+| # | 问题 | 影响 | 建议 |
+|---|---|---|---|
+| 1 | `start()` 的解包/准备阶段不在状态机里，期间 `stop()` 可能 no-op | 用户以为停了，VM 随后照常启动 | 入口置 `startRequested/cancelRequested`，各阶段检查点中止 |
+| 2 | 每代 start 的 socket/pump/`readyLatch`/`ExecCapture` 是共享字段 | 旧 waiter 的 `closeQuietly()` 可能误伤新一代，导致新一代等不到 ready | 每代建不可变上下文，按 generation 更新共享字段 |
+| 3 | exec 的“2.5s 没 BEGIN 就重发” | 控制台被长任务占用时同一条命令可能执行 2~3 次 | 幂等锁或先探测 shell 空闲/提示符 |
+| 4 | `stop()` 的 `poweroff` 可能被前台 exec 程序读走 | 关不了机、污染程序 stdin、disk 模式未 sync | exec 进行中先 Ctrl-C/等待，或独立控制通道 |
+| 5 | console socket 连不上时只打日志 | 仍等满 `bootTimeout` 才失败 | `null` 时立即 kill + 抛 `CONSOLE_UNAVAILABLE` |
+| 6 | 每个 socket chunk 独立 `new String(..., UTF_8)` | 中文/emoji 跨 8KB 边界变 `�` | 增量 `CharsetDecoder` 或保留残尾 |
+| 7 | `reset()` 尽力 kill 后立刻删 disk/rootfs，不确认 QEMU 已死 | 已删除 inode 仍被 QEMU 写，数据错乱 | 等 `state==STOPPED`，否则 `RESET_FAILED` |
+| 8 | interrupt 判定有竞态；任何含 `0x03` 的 write 都算 Ctrl-C | 中断丢失或误判 `code=130` | capture 与 flag 同锁按 exec id 安装；write 不主动标记 |
+| 9 | ANSI 过滤按 chunk | 半截转义漏到终端（见 13.1） | 有状态 filter |
+| 10 | exec 命令行超过 guest tty 4KB 行缓冲会被截断 | 大脚本只执行半截，还可能触发重发 | 长度上限校验，或分块/写共享目录再执行 |
+| 11 | `getInfo()/getStatus()/getShareDir()` 在 Capacitor 串行线程做磁盘 I/O | 轮询 status 时挡住其它插件调用 | 缓存 manifest/只读 volatile 字段 |
+| 12 | stderr pump 退出后 `stderrAvailable` 不更新 | 之后每次 exec 等满 timeout，或 stderr 永远为空 | pump 退出时置 false，exec 以 stdout 标记为准 |
+| 13 | exec 并发在 Android 是排队，iOS 是 `BUSY` | 跨平台行为不一致 | 统一为 BUSY 或都在文档说明 |
+
+### 13.4 验证状态
+
+- **iOS**：`xcodebuild` 通过；`AnsiStreamFilter` 单测 14/14；模拟器回归（并发 exec、超时 Ctrl-C、
+  Ctrl-C 中断、base64 write、reset 拒绝、stop 中止 exec、重启后 exec）全部通过。
+- **Android**：以上均为静态修改/静态审计，**没有编译过，也没有真机回归**。建议先在 Android 环境
+  构建，再按 13.3 的 #1/#2/#3/#7 优先补真机测试（启动中 stop、崩溃后重启、长任务后 exec、
+  reset 后数据完整性）。

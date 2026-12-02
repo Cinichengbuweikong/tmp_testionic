@@ -241,6 +241,16 @@ iOS：
 - `fetch-ish-ios-runtime.sh` 复用已有 vendor 时不校验 `ISH_COMMIT`，也不清理半成品头文件。
 - Android 侧本轮所有改动都未编译/未真机验证。
 
+### 追加（2026-12-02 12:05）：ANSI 跨 chunk
+
+- iOS 新增 `ios/Sources/LinuxPlugin/AnsiStreamFilter.swift`：有状态暂存未完成的
+  CSI / OSC / 0x1f / 单字符 ESC，`emitConsole()`（流式）和 `capishStripAnsi()`（整段）共用；
+  start/stop/restart/reset 时 reset。单测 14/14（CSI/OSC/0x1f 拆块、退格含 emoji、lone ESC、
+  strip:false flush、CRLF/tab）。
+- Android 确认有同样问题：`LinuxPlugin.onOutput()` 每个 chunk 调无状态 `stripAnsi(data)`；
+  本轮未修，已记录在 README 第 13 节（13.1 现象、13.3 #9）。
+- README 新增第 13 节：Android 稳定性审计（13.1 ANSI、13.2 本轮已修、13.3 仍存在、13.4 验证状态）。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

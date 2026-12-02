@@ -54,6 +54,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     private var execCounter = 0
     /// 是否剥掉 ANSI 控制字符（默认 true；start({ ansiStrip:false }) 可看原始字节）。
     private var ansiStrip = true
+    /// 跨 chunk 的 ANSI/OSC/0x1f 序列由它暂存，避免半截转义漏到终端。
+    private let ansiFilter = AnsiStreamFilter()
 
 
     /// iSH 客户机的网络走宿主 socket，但 musl 的 DNS 解析只读 `/etc/resolv.conf`；
@@ -224,6 +226,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         ansiStrip = call.getBool("ansiStrip", true)
+        ansiFilter.reset()
         let bootTimeoutMs = max(5000, call.getInt("bootTimeoutMs", 120000))
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let linuxDir = docs.appendingPathComponent("linuxvm")
@@ -426,6 +429,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         ShellSink.shared.abort()
+        ansiFilter.reset()
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
@@ -463,6 +467,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         ShellSink.shared.abort()
+        ansiFilter.reset()
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
@@ -514,6 +519,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         ShellSink.shared.abort()
+        ansiFilter.reset()
         for pid in runningPids {
             _ = capish_kill(pid, 9)
         }
@@ -668,8 +674,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// 把客户机输出转发成 `consoleOutput` 事件（终端 UI 用）。
     fileprivate func emitConsole(data: String, isStderr: Bool) {
+        let text = ansiFilter.feed(data, strip: ansiStrip)
+        guard !text.isEmpty else { return }
         notifyListeners("consoleOutput", data: [
-            "data": ansiStrip ? capishStripAnsi(data) : data,
+            "data": text,
             "stream": isStderr ? "stderr" : "stdout"
         ])
     }
@@ -773,67 +781,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 /// （包括 exec 协议的 0x1f 标记）；只保留 `\n` 和 `\t`。
 /// `start({ ansiStrip:false })` 可以关掉，拿原始字节。
 func capishStripAnsi(_ input: String) -> String {
-    if input.isEmpty { return input }
-    var out = String()
-    out.reserveCapacity(input.count)
-    let chars = Array(input.unicodeScalars)
-    var i = 0
-    while i < chars.count {
-        let c = chars[i]
-        if c.value == 0x1b {
-            if i + 1 >= chars.count { break }
-            let next = chars[i + 1]
-            if next == "[" {
-                i += 2
-                while i < chars.count {
-                    let cc = chars[i].value
-                    i += 1
-                    if cc >= 0x40 && cc <= 0x7e { break }
-                }
-                continue
-            }
-            if next == "]" {
-                i += 2
-                while i < chars.count {
-                    let ch = chars[i]
-                    if ch.value == 0x07 { i += 1; break }
-                    if ch.value == 0x1b && i + 1 < chars.count && chars[i + 1] == "\\" {
-                        i += 2
-                        break
-                    }
-                    i += 1
-                }
-                continue
-            }
-            i += 2
-            continue
-        }
-        // exec 协议标记：0x1f ... 0x1f（内部是 B<id> / E<id>:<code>）。
-        // 整段跳过，避免终端里看到 "B1" / "E1:0" 这种残渣。
-        if c.value == 0x1f {
-            i += 1
-            while i < chars.count {
-                let cc = chars[i]
-                i += 1
-                if cc.value == 0x1f { break }
-            }
-            continue
-        }
-        if c.value == 0x0d || c.value == 0x07 { i += 1; continue }
-        if c.value == 0x08 {
-            if !out.isEmpty { out.removeLast() }
-            i += 1
-            continue
-        }
-        // 其余控制字符（BEL、其它不可见字节）一律不进展示：只保留 \n 和 \t。
-        if c.value < 0x20 && c.value != 0x0a && c.value != 0x09 {
-            i += 1
-            continue
-        }
-        out.unicodeScalars.append(c)
-        i += 1
-    }
-    return out
+    // 整段文本（exec 的 stdout/stderr）用一次性过滤器即可；
+    // 流式 console 走 LinuxPlugin 里的长期实例。
+    AnsiStreamFilter().feed(input, strip: true)
 }
 
 /// 打诊断日志到 **stderr**：`simctl launch --console-pty` 只把 stderr 收进
