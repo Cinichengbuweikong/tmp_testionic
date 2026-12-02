@@ -419,3 +419,10 @@ npm run verify:ios
 - **源码 + 构建脚本（推荐）**：使用方需要装 NDK；更新 C++ 代码直接重新编译。
 - 预编译 `.so`（可选，本文档不采用）：把各 ABI 的 `.so` 放进 `android/src/main/jniLibs/<abi>/`，
   使用方无需 NDK，但仓库体积变大，且必须覆盖 `arm64-v8a`。
+
+## 已知限制 / 暂不修复（iOS）
+
+- `nativeCreate/nativeFree` 的 native 内存句柄是**危险示例**，生命周期完全由调用方负责；
+  生产代码不要照抄裸指针跨桥传递。
+- iOS 只提供 C/C++ 核心 + Swift 薄桥；没在 iOS 真机上做过性能/ASan 回归（模拟器构建通过）。
+- C++ ABI/异常跨边界仍按平台默认；不要跨桥抛 C++ 异常。

@@ -44,10 +44,10 @@ await Linux.stop();
 ```bash
 # Android
 cd plugins/capacitor-linux && python3 scripts/fetch-linux-runtime.py
-# iOS 引擎（macOS）
-bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
-# 重新生成 SPM 清单
+# iOS：仓库已提交预编译 ios/CapISH.xcframework + rootfs.tar，直接 sync 即可
 npx cap sync ios
+# 只有升级 iSH / 改 scripts/vm/*.c / 改补丁时才需要（macOS + Xcode）
+# bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
 ```
 
 详细 API、平台差异、Android 稳定性审计、维护地图见 [README.md](README.md)；

@@ -119,3 +119,10 @@ npm run build   # tsc → dist/esm
 
 - `backgroundDuration` 在 `background → inactive → active` 路径上正确计算
   （此前只在直接 `background → active` 时计算，iOS 实际路径永远命中不了）。
+
+## 已知限制 / 暂不修复（iOS）
+
+- App 被系统杀死/用户强杀后无法再派发 `stateChanged`；只能在下次启动时读到当前状态。
+- `backgroundDuration` 在正常 `background → inactive → active` 路径计算；异常终止或
+  系统直接恢复时可能为 0/不准确。
+- iOS 没有 Android 的 `vmState` 类事件，轮询 `getState()` 仍是兜底。

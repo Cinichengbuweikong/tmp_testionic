@@ -217,3 +217,11 @@ npm run build        # tsc → dist/esm
   `ROTATION_UNAVAILABLE`，不再返回“locked 但屏幕没转”的假成功；
 - `requestGeometryUpdate` 失败会回滚 `lockedOrientation`；
 - iOS 15 仍走 KVC 兼容路径。
+
+## 已知限制 / 暂不修复（iOS）
+
+- iOS 16+ 依赖 `requestGeometryUpdate`；ViewController 未挂到 `windowScene` 时返回
+  `ROTATION_UNAVAILABLE`，不会假成功。
+- iOS 15 仍走 `UIDevice` KVC 兼容路径，行为受系统版本影响。
+- 只能锁到 App 支持的 orientations；Info.plist 没声明的方向无法强制旋转。
+- 没有真机回归（模拟器验证）。

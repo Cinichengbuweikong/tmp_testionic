@@ -358,7 +358,7 @@ npx cap sync
 
 ## 设备实测数据（2026-11-03）
 
-| 字段 | 红米 K30S Ultra（MIUI 12, Android 10, WebView 87, 手势导航） | Pixel 6 模拟器（Android 16, WebView 133, 三键） | iPhone 17 Pro 模拟器（iOS 26.4.1，CI） |
+| 字段 | 红米 K30S Ultra（MIUI 12, Android 10, WebView 87, 手势导航） | Pixel 6 模拟器（Android 16, WebView 133, 三键） | iPhone 17 Pro 模拟器（iOS 26.4.1，本机 macOS） |
 | --- | --- | --- | --- |
 | screen | 1080×2400 px / 392.73×872.73 css，density 2.75 (440dpi) | 1080×2400 px / 411.43×914.29 css，density 2.625 (420dpi) | 1206×2622 px / 402×874 css，density 3 (480dpi) |
 | viewport（默认） | 1080×2310 px / 840 css | 1080×2146 px / 817.52 css | 1206×2622 px / 402×874 css（iOS 默认满屏） |
@@ -385,3 +385,10 @@ npm run build        # tsc → dist/esm
 - `getBatteryInfo()` 在关闭 `isBatteryMonitoringEnabled` 之前读取 `batteryState`，
   `charging` 不再恒为 false；
 - 横屏时交换 `nativeBounds` 宽高，保证 `px = css × density`。
+
+## 已知限制 / 暂不修复（iOS）
+
+- WebView 版本靠 UA 解析，iOS 26 可能返回空字符串；不要把它当强保证。
+- 电池 `level/charging` 在模拟器/未开启监控时可能是 -1/unknown。
+- 内存是 App/宿主进程可获取的近似值，不是设备总内存的精确实时值。
+- 屏幕 px/css 依赖安全区与当前方向；横竖屏切换后需要重新调用。

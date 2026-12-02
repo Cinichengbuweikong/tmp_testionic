@@ -85,7 +85,7 @@ console.log(await CppBridge.getBufferStats()); // { count: 0, bytes: 0 }
 | 平台 | 要求 |
 | --- | --- |
 | Android | **NDK 27.1.12297006**（已固定）+ CMake 3.22.1；ABI：arm64-v8a / armeabi-v7a / x86_64 |
-| iOS | Xcode 自带 clang；SwiftPM 自动编译 C++ target（本仓库用 GitHub Actions 验证） |
+| iOS | Xcode 自带 clang；SwiftPM 自动编译 C++ target（本机 Xcode 26 / macOS 模拟器已验证） |
 
 ## 实测
 

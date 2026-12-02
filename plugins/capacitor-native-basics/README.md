@@ -68,3 +68,9 @@ capacitor-native-basics/
 - 改了 `src/*.ts`：先在插件目录 `npm run build`（tsc 输出到 `dist/`），再构建应用。
 - 改了 `package.json` 的 `capacitor` 字段 / 增删插件：需要 `npx cap sync android`（或 `ios`）。
 - 改了 Swift：在 macOS 上直接 `xcodebuild`/Xcode 验证；也可先 `npm run verify:ios` 做静态检查。
+
+## 已知限制 / 暂不修复（iOS）
+
+- Toast/设备信息是演示能力；Toast 的时长、位置、样式由各平台原生控件决定，三端不会完全一致。
+- `getDeviceInfo()` 只返回公开字段，不包含唯一设备标识（iOS 不允许）。
+- 没有真机回归；模拟器上 Toast 的视觉与真机可能略有差异。

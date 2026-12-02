@@ -1315,3 +1315,11 @@ npm run build   # tsc → dist/esm
   `SECURITY_SCOPE_MISSING`，不再静默执行后返回 `Operation not permitted`；
 - 选择器前会检查是否已有 modal，避免 `pendingPick` 永久占用导致后续 `PICKER_BUSY`；
 - security-scoped bookmarks 的读写加了锁，避免选择器与后台文件操作并发改字典。
+
+## 已知限制 / 暂不修复（iOS）
+
+- 沙盒外路径依赖 security-scoped bookmark；没有 bookmark 时抛 `SECURITY_SCOPE_MISSING`。
+- iCloud/第三方 File Provider 的文件可能尚未下载到本地，读取会失败或拿到占位文件；
+  插件不会主动触发下载。
+- 选择器目前是单选；`mimeTypes` 在 iOS 被忽略（统一 `UTType.item`）。
+- 列目录时 iOS 跳过隐藏文件，Android 不跳过；跨平台 UI 不要假设条目完全一致。

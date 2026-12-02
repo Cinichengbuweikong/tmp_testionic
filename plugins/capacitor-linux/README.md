@@ -83,18 +83,13 @@ android {
 #### 3. 生成 iOS 运行时
 
 ```bash
-# 1) iSH-ARM64 引擎（macOS + Xcode；产物 ios/CapISH.xcframework）
-bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
-
-# 2) Alpine rootfs（SPM 资源）
-curl -fL -o plugins/capacitor-linux/ios/Sources/LinuxPlugin/Resources/rootfs.tar \
-  https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.8-aarch64.tar.gz
-
-# 3) 如果用了 capacitor-python，还要生成 Python iOS 运行时
-node plugins/capacitor-python/scripts/fetch-python-ios-runtime.mjs
-
-# 4) 生成 SPM 插件清单（必须 sync，不能只 copy）
+# 1) 仓库已提交预编译 ios/CapISH.xcframework + ios/ish-headers + rootfs.tar；
+#    clone 后不需要编译 iSH，直接生成 SPM 清单。
+#    产物来源/校验和/重建方式：ios/PREBUILT.md、ISH-IOS.md
 npx cap sync ios
+
+# 2) 如果用了 capacitor-python，仍要生成 Python iOS 运行时
+node plugins/capacitor-python/scripts/fetch-python-ios-runtime.mjs
 ```
 
 宿主 App 的架构必须设 `ARCHS=arm64` 且 `EXCLUDED_ARCHS=x86_64`（iSH-ARM64 没有 x86_64 切片）：
@@ -168,19 +163,15 @@ android.packaging.jniLibs.useLegacyPackaging = true
 ### 1.3 iOS 运行时
 
 ```bash
-# 1) 编译 iSH-ARM64 引擎 -> ios/CapISH.xcframework（macOS + Xcode）
-#    下载/修改/裁剪/补丁/升级的完整说明：ISH-IOS.md
-bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
+# 1) 仓库已带预编译引擎（ios/CapISH.xcframework）和 rootfs.tar，直接 sync：
+npx cap sync ios
 
-# 2) Alpine rootfs（SPM 资源，~4MB gzip）
-curl -fL -o plugins/capacitor-linux/ios/Sources/LinuxPlugin/Resources/rootfs.tar \
-  https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64/alpine-minirootfs-3.23.8-aarch64.tar.gz
-
-# 3) Python 插件 iOS 运行时（如果用了 capacitor-python）
+# 2) 如果用了 capacitor-python：
 node plugins/capacitor-python/scripts/fetch-python-ios-runtime.mjs
 
-# 4) 重新生成 SPM 插件清单（必须用 sync，不是 copy）
-npx cap sync ios
+# 3) 只有升级 iSH / 改 scripts/vm/*.c / 改补丁 / 换 rootfs 才重建：
+#    bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
+#    完整说明：ISH-IOS.md；产物来源/校验和：ios/PREBUILT.md
 ```
 
 > `npx cap copy ios` 不会生成 `packageClassList`，会导致所有插件报
@@ -650,6 +641,10 @@ Android 侧没有本机环境，改动均为静态修复；需要 Android SDK/�
 | Web 不支持 | `UNSUPPORTED_PLATFORM` |
 | Android 只支持 arm64-v8a / API 24+ | 32 位设备不可用 |
 | iOS 真机未回归 | 模拟器 26.5 通过 |
+| iOS 引擎是预编译二进制 | `ios/CapISH.xcframework` 已入库（GPLv3），升级/改 C 才需重建；见 `ios/PREBUILT.md` |
+| iOS 端口转发只支持 TCP + loopback | 宿主 `127.0.0.1`；UDP 不支持；guest 服务需监听 `127.0.0.1`/`0.0.0.0` |
+| iOS 端口转发会被后台挂起 | 切到后台/Safari 模拟器可能暂停 listener；用 Mac Safari/curl 测试 |
+| Android 端口转发未真机验证 | monitor hostfwd 已实现但本机无 Android SDK |
 | iOS 无独立进程隔离 | 内核级崩溃会带走 App |
 | iOS 无 `lib-dynload` | C 扩展（ssl/sqlite3 等）不可用 |
 | iOS 无事件 | 轮询 `getStatus()` |

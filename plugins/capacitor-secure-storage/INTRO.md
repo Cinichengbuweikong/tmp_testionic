@@ -45,7 +45,7 @@ SecureStorage.authenticate({ reason })                // 只做一次身份验�
    建议在 `allowBackup` 里排除本插件的 prefs；
 3. **iOS 卸载 App 不会清 Keychain**（Apple 的设计），但 `keys()` 的索引会被清 → 重装后
    `keys()` 为空、`get()` 仍能读到旧数据；
-4. **iOS `set()` 是"先删后加"**（改 ACL 必须重建条目），极小概率丢旧值 → 不要存唯一副本。
+4. **iOS 需要改 ACL 的条目仍是"先删后加"**（普通条目已改为 `SecItemUpdate`）；极小概率丢旧值 → 不要存唯一副本。
 
 ## 定位
 

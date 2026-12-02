@@ -307,3 +307,12 @@ BackButton.addListener('backButton', (event) => {
 | iOS 侧滑 | `enable()` 后左边缘右滑 → 派发 `backButton`；监听器 `router.back()` → 回上一级 ✅ |
 | 真机：完整 autotest | `ok: true`（首次偶发 data-channel 超时，重跑通过） |
 | iOS 侧滑返回 | 模拟器实测：`enable()` 后左边缘侧滑派发 `backButton`，JS 监听器执行路由后退 |
+
+## 已知限制 / 暂不修复（iOS）
+
+- iOS 侧滑**只派发 `backButton` 事件**，不做 Safari 式交互转场，也不会自动 `goBack()`；
+  JS 必须监听事件并调用 `router.back()` / `goBack()`。
+- 触发条件：起点在左边缘 24pt 内、水平位移 >60pt 或速度 >500pt/s、垂直位移 <80pt；
+  不是任意位置都能触发。
+- `canGoBack` 来自 WKWebView 历史，不等于前端路由栈；前端仍需自己判断。
+- `minimizeApp()` 在 iOS 上不做任何动作；`exitApp()` 在 iOS 上 reject（Apple 不允许）。

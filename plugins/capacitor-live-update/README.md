@@ -1280,3 +1280,11 @@ if __name__ == "__main__":
 - zip 解压前按条目校验 `uncompressedSize`：单条目 >64MB 或总量 >200MB 直接拒绝，
   避免按声明长度一次性分配导致 OOM；
 - `verifyBundle().valid` 现在要求解压产物里存在 `index.html`，与下载安装路径一致。
+
+## 已知限制 / 暂不修复（iOS）
+
+- 解压仍需要把 zip 读入内存/临时文件；已限制单条目 64MB/总量 200MB，超大包仍有内存压力。
+- 更新后 WebView 整页 reload：所有插件 `addListener` 失效，需要重新注册；不是增量/热替换。
+- iOS 用 Capacitor 的 `serverBasePath` KeyValueStore，和 Ionic Appflow/Capgo/宿主直接调用
+  `setServerBasePath` 会互相覆盖，只能选一个 OTA 方案。
+- 原生 App 升级后会丢弃 OTA 包（设计如此），不会尝试跨 native 版本复用。

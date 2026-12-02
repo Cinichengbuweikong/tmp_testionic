@@ -191,3 +191,10 @@ npm run build        # tsc → dist/esm
 
 - `toggle()` 切到主线程读取 `fullscreen`，修复 `enable()` 后立即 `toggle()` 读到旧状态、
   退不出全屏的竞态。
+
+## 已知限制 / 暂不修复（iOS）
+
+- iOS 没有系统导航栏，`navigationBarHidden` 只是与 `fullscreen` 同步的状态字段；
+  实际视觉由状态栏 + Home Indicator 决定。
+- Home Indicator 只能请求“自动隐藏”，系统仍可能短暂显示/在交互后出现，无法强制永久隐藏。
+- 拿不到 Capacitor 内置 `SystemBars` 插件时会降级为只隐藏状态栏（README 已写）。

@@ -242,3 +242,10 @@ await Fullscreen.enable();
 
 另外，演示页的 `#app { padding: 2rem }` 也会让内容看起来没到边；插件只改 WebView 的
 `contentInset`，不会改页面自己的 CSS。
+
+## 已知限制 / 暂不修复（iOS）
+
+- 如果 NativeStatusBar 绘制了不透明背景，它会盖住 WebView 顶部，视觉上像“没贴边”；
+  这是两个插件叠加的效果，不是 WebViewToEdge 失效（README 已说明）。
+- 页面整页 reload 后 CSS 变量/安全区注入会丢，需要重新 `getInsets()`/`enable()`。
+- iOS 只切 `contentInsetAdjustmentBehavior`，不改变状态栏图标颜色，也不处理键盘。

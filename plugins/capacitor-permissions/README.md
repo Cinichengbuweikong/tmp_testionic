@@ -369,8 +369,10 @@ async permissionsOpenSettings() {
   再立刻释放（`getUserMedia` 成功后 `stop()`）。
 - **`tracking`（iOS）**：必须配 `NSUserTrackingUsageDescription`；拒绝后系统设置里可以改，
   `check()` 会返回 `restricted`（系统级）或 `denied`。
-- **`bluetooth` / `motion`（iOS）**：系统没有"请求回调"，插件用"实例化/启动监听 + 等 1.0~1.5 秒 + 读状态"
-  的方式近似，所以 `request()` 会**慢一点**（~1.5s），且用户取消时可能仍显示上一次状态。
+- **`bluetooth`（iOS）**：系统没有"请求回调"，插件实例化 `CBCentralManager` 后轮询
+  `CBManager.authorization`，直到用户作答或 **15s** 超时；超时返回 `prompt`，不会假称授权。
+- **`motion`（iOS）**：同样没有回调，启动 `CMMotionActivityManager` 后约 1s 读状态；
+  用户取消时可能仍返回上一次状态。
 
 ## 实测记录
 
@@ -421,3 +423,10 @@ async permissionsOpenSettings() {
 - 蓝牙授权不再固定等 1.5s：轮询 `CBManager.authorization`，直到用户作答或 15s 超时；
 - `check()` 放到后台队列执行，通知权限的首次 XPC 查询不再阻塞 Capacitor bridge；
 - 两个组件同时申请定位时，第二个返回 `prompt`，不会覆盖第一个请求导致 Promise 挂起。
+
+## 已知限制 / 暂不修复（iOS）
+
+- iOS 权限一旦被拒绝，插件无法替用户重新弹窗；只能引导去系统设置。
+- 蓝牙/运动等没有“请求完成”回调，插件用轮询（蓝牙最多等 15s）；超时可能返回 `prompt`。
+- `tracking` 必须配置 `NSUserTrackingUsageDescription`；缺 Info.plist 描述会由系统直接终止。
+- 并发 `request()` 会被串行化；不要依赖多个权限弹窗同时出现。

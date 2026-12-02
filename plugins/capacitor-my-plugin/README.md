@@ -48,3 +48,8 @@ npx cap sync
 npm run android:deploy -- -Device <id>
 # iOS：推 CI 或 Xcode 构建
 ```
+
+## 已知限制 / 暂不修复（iOS）
+
+- 这是学习/骨架插件，只有 `hello()`；没有生产级错误处理、权限、生命周期。
+- iOS 只验证编译/基本调用，没有真机回归；复制后请按自己的业务补测试。

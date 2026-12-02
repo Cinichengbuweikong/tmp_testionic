@@ -209,3 +209,10 @@ npm run build        # tsc → dist/esm
 
 - `disable()` 清空 baseline，下一次 `enable()` 重新采样当前 `contentInset`；
   避免把上次/其它插件改过的 inset 当成 baseline 恢复。
+
+## 已知限制 / 暂不修复（iOS）
+
+- 通过 `scrollView.contentInset.bottom` 让内容可滚动，不是压缩 WebView viewport；
+  固定定位的底部栏仍建议用 `keyboardChanged` 自行调整。
+- 多个插件/业务同时修改 contentInset 会互相覆盖；本项目约定只启用一个键盘避让实现。
+- `disable()` 恢复进入前的 baseline；如果期间别的代码改过 inset，恢复值可能不是最新的。
