@@ -31,7 +31,7 @@ Linux 能力。按顺序做，每一步都有验收标准。
 | 只写 JS / 跑 Android | Node 22+、npm、Android Studio/SDK、JDK 21、arm64 真机或模拟器 |
 | 跑 iOS | **macOS** + Xcode 26（或兼容版本）、iOS 15+ 模拟器/真机 |
 | 构建 Android 运行时 | Python 3.10+、网络（下载 Alpine/QEMU，产物约 85MB） |
-| 构建 iOS 引擎 | macOS、Homebrew、`git`、网络（首次 5–10 分钟；详见 [docs/ISH-IOS.md](docs/ISH-IOS.md)） |
+| 构建 iOS 引擎 | macOS、Homebrew、`git`、网络（首次 5–10 分钟；详见 [ISH-IOS.md](ISH-IOS.md)） |
 
 > iOS 的引擎和 Android 的 QEMU 都是**构建期产物**，不入库；干净 clone 必须先跑运行时脚本，
 > 否则插件能编译但 `getCapabilities().supported === false`。
@@ -140,7 +140,7 @@ await consoleOut.remove();
 - 文件交换：往 `share.hostPath` 写，客户机 `/mnt/host` 读；
 - 持久化（仅 Android）：`start({ rootfsMode: 'disk' })`；
 - 状态：轮询 `getStatus()`（iOS 没有 `vmState` 事件）；
-- 打包/签名：iOS 引擎是 GPLv3，商用前看 [docs/ISH-IOS.md](docs/ISH-IOS.md) 的许可证说明。
+- 打包/签名：iOS 引擎是 GPLv3，商用前看 [ISH-IOS.md](ISH-IOS.md) 的许可证说明。
 
 ### 1.1 宿主 App
 
@@ -169,7 +169,7 @@ android.packaging.jniLibs.useLegacyPackaging = true
 
 ```bash
 # 1) 编译 iSH-ARM64 引擎 -> ios/CapISH.xcframework（macOS + Xcode）
-#    下载/修改/裁剪/补丁/升级的完整说明：docs/ISH-IOS.md
+#    下载/修改/裁剪/补丁/升级的完整说明：ISH-IOS.md
 bash plugins/capacitor-linux/scripts/fetch-ish-ios-runtime.sh
 
 # 2) Alpine rootfs（SPM 资源，~4MB gzip）
@@ -521,7 +521,7 @@ boot 是进程级一次性的；上次 boot 失败或已 boot 后换 rootfs，�
 | `android/.../LinuxVm.java` | QEMU 进程、执行、9p、disk |
 | `scripts/fetch-linux-runtime.py` | Android 运行时下载/校验 |
 | `scripts/fetch-ish-ios-runtime.sh` | iSH 引擎构建 |
-| `docs/ISH-IOS.md` | iSH 下载/修改/裁剪/补丁/调试/升级完整说明 |
+| `ISH-IOS.md` | iSH 下载/修改/裁剪/补丁/调试/升级完整说明 |
 
 > iOS 的 Swift/C 代码已经按“文件头 + 维护地图 + 函数注释”整理；改动前先读
 > `LinuxPlugin.swift` 顶部注释和两个 C 文件顶部的维护地图。
@@ -604,7 +604,7 @@ QEMU 来自 Termux 的 bionic 构建（不是官方 QEMU Android 包），版本
 
 ### 11.4 升级 iOS iSH 引擎
 
-完整步骤、原理、补丁和裁剪见 **[docs/ISH-IOS.md](docs/ISH-IOS.md)**。最短流程：
+完整步骤、原理、补丁和裁剪见 **[ISH-IOS.md](ISH-IOS.md)**。最短流程：
 
 ```bash
 cd plugins/capacitor-linux
