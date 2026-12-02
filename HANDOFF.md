@@ -1,3 +1,275 @@
+# HANDOFF（最新交接，2026-12-02 20:30 CST）
+
+> **先读这一节。** 下面的旧章节是 2026-11-28 ~ 12-02 的过程记录，很多中间结论
+> （例如“引擎不入库”“必须 fakefs”“iOS 不可用”）已经被后续工作推翻；若与本节或
+> 各插件 README 冲突，**以本节 + README 为准**。旧章节保留是为了记录“为什么”。
+
+## 0. 一句话状态
+
+仓库已收尾：20 个插件完成 iOS 侧复查/修复/文档校准；`capacitor-linux` 的
+**预编译 iSH xcframework + Alpine rootfs 已入库**，clone 后不需要再编译 iSH；
+端口转发（iOS 宿主代理 / Android QEMU hostfwd）已实现并在 iOS 模拟器实测；
+GitHub Actions 最新 run 已 **success**。代码与文档均已推送到 `origin/main`。
+
+由于这台 Mac 是租的（约 2026-12-02 23:00 到期），**本机不再作为长期环境**；
+接手者应优先用远程仓库 + GitHub Actions，Android 需要另找真机/SDK。
+
+## 1. 仓库与远程
+
+| 项 | 值 |
+|---|---|
+| 本地路径 | `/Users/mac412/Desktop/dshScope/repo` |
+| remote | `https://github.com/Cinichengbuweikong/tmp_testionic.git` |
+| 当前 HEAD | `101c3bb`（`fix(linux): 修复 Package.swift 块注释里的嵌套 /* ...`） |
+| 远程 HEAD | 与本地一致 |
+| 工作区 | 干净 |
+| CI | run `46870806806` / commit `101c3bb`：**success** |
+
+> 这台机器上的 GitHub 网络经常超时。push 失败时用
+> `git -c http.version=HTTP/1.1 push` 重试，并用 `ls-remote origin main` 确认
+> 远端确实包含本地 HEAD，不要只看 push 命令是否返回。
+
+## 2. 本轮到底做了什么
+
+### 2.1 插件 iOS 复查与修复
+
+此前已修、并在本轮复查中保留/验证的内容：
+
+- `capacitor-back-button`：iOS 左边缘侧滑**只派发 `backButton` 事件**，不自动
+  `goBack()`；路由由 JS 监听器决定。触发阈值/去重/原生+JS 兜底见 README。
+- `capacitor-secure-storage`：普通条目用 `SecItemUpdate` 原子更新；ACL 条目仍是
+  先删后加（已文档化）；`get()` 在后台队列；未签名模拟器 Keychain 会
+  `MISSING_ENTITLEMENT` → autotest skip，正常签名 App 不受影响。
+- `capacitor-native-files`：无 security-scoped bookmark 时抛
+  `SECURITY_SCOPE_MISSING`；picker/modal 防重入；bookmark 读写加锁。
+- `capacitor-native-rotation`：无 `windowScene` 时 reject
+  `ROTATION_UNAVAILABLE`；几何更新失败回滚。
+- `capacitor-permissions`：蓝牙授权轮询到用户作答或 15s 超时；`check()` 后台；
+  定位请求去重。文档已从旧的“固定等 1.5s”修正。
+- `capacitor-data-channel`：HTTP 空闲超时、WS 分片 64MB 上限；OTP/端口状态仍有
+  跨队列读写，已记录为暂不修复。
+- `capacitor-live-update`：zip 单条目 64MB/总量 200MB 上限；
+  `verifyBundle` 要求 `index.html`；iOS reload 后 listener 需重注册等已记录。
+- `capacitor-foreground-state`：`backgroundDuration` 在
+  `background → inactive → active` 路径正确计算。
+- `capacitor-system-info`：电量状态读取顺序、横屏 px 交换。
+- `capacitor-fullscreen`：toggle 主线程竞态修复。
+- `capacitor-keyboard-avoiding`：`disable()` 重置 baseline。
+- `capacitor-python`：GIL（`PyEval_SaveThread` / `PyGILState_Ensure`）、exec 后
+  80ms 排空输出、`typing_extensions` 运行时；并行会话实测通过。
+- `capacitor-native-statusbar` / `webview-to-edge`：主线程、iOS inset 语义、
+  overlay 行为已记录（NativeStatusBar 不透明层会遮住 edge-to-edge 的视觉效果）。
+- `capacitor-background-keepalive`：`stop()`/`isRunning()`/音频中断回调切主线程。
+
+### 2.2 capacitor-linux：iOS 引擎已入库
+
+这是本轮最重要的可移交成果：
+
+| 文件 | 大小 | 说明 |
+|---|---:|---|
+| `plugins/capacitor-linux/ios/CapISH.xcframework/` | ~2.2MB | iSH-ARM64 静态引擎，device + simulator arm64 |
+| `plugins/capacitor-linux/ios/ish-headers/ISHShellExecutor.h` | ~3.6KB | iSH 头文件 |
+| `plugins/capacitor-linux/ios/Sources/CapISHBridge/include/ISHShellExecutor.h` | ~3.6KB | 桥的 `__has_include` 副本 |
+| `plugins/capacitor-linux/ios/Sources/LinuxPlugin/Resources/rootfs.tar` | ~3.8MB | Alpine 3.23.8 aarch64 minirootfs |
+
+来源/校验和/重建方式：`plugins/capacitor-linux/ios/PREBUILT.md`
+（iSH fork `OpenMinis/ish-arm64`，commit `c5c264d`，Xcode 26.6，GPLv3；
+许可证已随 `ios/CAPISH-LICENSE*.md` 提交）。
+
+**验证过**：把 `ios/ish-vendor/` 和 `ios/ish-build/` 临时移走后，
+`npx cap sync ios` + `xcodebuild` 仍然成功；`git clone` 后这些文件也在。
+常规流程不再需要 `fetch-ish-ios-runtime.sh`。
+
+> 升级 iSH、修改 `scripts/vm/*.c`、修改补丁、换 rootfs 时才需要 macOS 重建。
+> 没有 Mac 时不要尝试重建引擎；用仓库里的预编译产物即可。
+> 没有 x86_64 切片：宿主必须 `ARCHS=arm64 EXCLUDED_ARCHS=x86_64`。
+
+### 2.3 端口转发（capacitor-linux）
+
+API：
+
+```ts
+setPortForward({ hostPort, guestPort, enabled? })
+setPortForwardEnabled({ hostPort, enabled })
+removePortForward({ hostPort })
+listPortForwards()
+```
+
+语义：
+
+- 宿主 `127.0.0.1:<hostPort>` → 客户机 `127.0.0.1:<guestPort>`；
+- **只支持 TCP、只绑 loopback**，不暴露局域网，不支持 UDP；
+- 规则可在 `start()` 前设置；`stop()` 停监听但保留规则，`start()` 恢复；
+  `reset()` 清空；
+- 最多 64 条；`hostPort != guestPort`；
+- 返回 `enabled`（期望）与 `active`（实际是否监听）；
+- iOS：`Network.framework` 宿主代理，等待 listener `.ready`；同 host/guest
+  重复 set 会复用 listener（避免 `NWListener.cancel()` 异步释放端口的
+  `EADDRINUSE` 竞态）；旧 forwarder 的延迟错误不会误停新 forwarder；
+- Android：QEMU `-monitor unix:...` + HMP `hostfwd_add/remove`，已启用规则也写入
+  `-netdev`；**本机无 Android SDK/真机，Android 未编译/未验证**。
+
+推荐顺序（README 3.7 也写了）：
+
+```ts
+await Linux.start();
+await Linux.exec({ command: 'nc -l -p 18080' }); // 或真实服务
+await Linux.setPortForward({ hostPort: 28080, guestPort: 18080 });
+// Mac Safari/curl: http://127.0.0.1:28080/
+```
+
+**不要在 iOS 模拟器里用 Safari 测这个地址**：切到 Safari 会让 App 进入后台，
+iOS 可能挂起 `NWListener`。请用 Mac Safari/curl，且测试期间保持 App 前台。
+
+页面「Linux 实验台 → 端口转发」已有 `设置/开启/关闭/列表/删除` 和
+「一键 HTTP 测试」。测试服务的响应必须是合法 HTTP（`Content-Length` 正确、
+建议 `Connection: close`）；旧版声明 10 字节但 body 11 字节导致 Safari 一直转圈，
+已修复。
+
+### 2.4 文档
+
+- 20 个插件都有 `README.md` + `INTRO.md`；
+- 本轮给 14 个此前没有独立限制章节的插件补了
+  `## 已知限制 / 暂不修复（iOS）`，其余插件已有对应章节；
+- 修正过时说法：permissions 蓝牙 15s、secure-storage 仅 ACL 先删后加、
+  system-info 非 CI、cpp-bridge 非 GitHub Actions、Linux 引擎已预编译；
+- `plugins/README.md`、Linux README/INTRO/ISH-IOS 均已同步；
+- 暂不修复项优先看各插件 README 的「已知限制」和 Linux README `## 8`。
+
+## 3. 本机环境 / 复现命令
+
+```bash
+cd /Users/mac412/Desktop/dshScope/repo
+export PATH="/Users/mac412/Desktop/dshScope/tools/node/bin:$PATH"
+
+npm install
+npm run build              # prebuild 会 build:plugins
+npx cap sync ios           # 必须 sync，不能只 copy
+```
+
+模拟器：
+
+- UDID：`01D6828C-F962-45D9-90E8-A96017F1B9FC`
+- bundle：`com.myapp.testionic`
+- App 已安装为**普通构建**（不是 autotest 资产），模拟器仍在运行。
+
+构建 App：
+
+```bash
+xcodebuild -project ios/App/App.xcodeproj -scheme App   -configuration Debug   -destination 'id=01D6828C-F962-45D9-90E8-A96017F1B9FC'   ARCHS=arm64 ONLY_ACTIVE_ARCH=NO EXCLUDED_ARCHS=x86_64   -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build
+```
+
+安装（未签名模拟器）：
+
+```bash
+APP=build/ios/Build/Products/Debug-iphonesimulator/App.app
+codesign --force --sign - "$APP"
+xcrun simctl install booted "$APP"
+xcrun simctl launch booted com.myapp.testionic
+```
+
+静态检查：
+
+```bash
+npm run verify:ios
+npm run audit:plugins
+swift package dump-package --package-path plugins/capacitor-linux
+```
+
+全量 iOS autotest：
+
+```bash
+VITE_AUTOTEST=1 npm run build
+APP=$(xcrun simctl get_app_container booted com.myapp.testionic app)
+rm -rf "$APP/public" && cp -R dist "$APP/public"
+xcrun simctl terminate booted com.myapp.testionic
+xcrun simctl launch --console-pty booted com.myapp.testionic
+# 等待 PLUGIN_AUTOTEST_SUMMARY；应为 ok:true
+```
+
+最近结果：`ok:true`，`secure-storage` 因未签名模拟器 Keychain skip。
+（日志样例：`build/ios/sim-finalaudit.log`；端口转发实测：
+`build/ios/sim-pf4.log`、`sim-pf5.log`。）
+
+## 4. CI
+
+工作流：
+
+- `.github/workflows/ios.yml`：GitHub macOS runner，构建 + 模拟器 autotest；
+- `.github/workflows/ios-ish.yml`：手动/改引擎脚本时重建 iSH（20–40 分钟），
+  上传 `CapISH-xcframework` artifact。
+
+**上次失败根因（已修）**：
+
+```
+plugins/capacitor-linux/Package.swift:83:2:
+error: unterminated '/*' comment
+```
+
+`Package.swift` 的块注释里写了 `scripts/vm/*.c`，其中的 `/*` 会开启 Swift
+嵌套块注释；唯一的 `*/` 只关闭内层，外层到 EOF 未闭合。改成
+“`scripts/vm/` 下的 C 文件”后修复。
+
+**为什么本地没报**：本地 Xcode 用了已解析的 SwiftPM 缓存/DerivedData，
+没有重新从头解析 manifest；CI 是全新 checkout + resolve。以后改
+`Package.swift` 一定要跑：
+
+```bash
+swift package dump-package --package-path plugins/capacitor-linux
+xcodebuild -project ios/App/App.xcodeproj -scheme App   -derivedDataPath build/ios -resolvePackageDependencies
+```
+
+CI 最新 run `46870806806`（HEAD `101c3bb`）**success**。
+`ios.yml` 目前仍会下载/覆盖 rootfs 和可选 CapISH artifact；这是历史流程，
+不是失败原因。若后续想缩短 CI，可以改成直接使用仓库内预编译产物，但这属于
+优化，不是当前阻塞。
+
+## 5. 已知限制 / 不要重复踩的坑
+
+- **Android 全部未编译/未真机验证**：本机没有 Android SDK；Java 代码只做静态修复。
+  Linux Android 需要 `fetch-linux-runtime.py` 生成的 ~85MB runtime，不入库。
+- **iOS 只在模拟器验证**，真机未回归；iSH 是进程内引擎，内核级崩溃会带走 App。
+- **secure-storage** 在未签名模拟器上 Keychain `MISSING_ENTITLEMENT`，autotest
+  skip；不是业务失败。
+- **端口转发** 只 TCP/loopback；后台会挂起；Android 未验证；
+  iOS 同 host/guest 重复 set 已修，若改端口仍可能短暂受端口释放影响。
+- **back-button** 不是 Safari 式交互转场；只发事件，不自动导航。
+- **NativeStatusBar 不透明层**会盖住 WebViewToEdge 的视觉；这是叠加效果。
+- **iOS `reset({deleteRootfs:true})`** 只能在当前进程未 boot 时用；已 boot 必须杀
+  App 重开，否则 `RESTART_APP_REQUIRED`。
+- **iSH GPLv3**：预编译引擎已入库，分发/商用前确认 GPL 义务；许可证在
+  `plugins/capacitor-linux/ios/CAPISH-LICENSE*.md`。
+- **`npx cap copy ios` 不够**：必须 `npx cap sync ios`，否则 `packageClassList`
+  不更新，所有插件会报 `not implemented on ios`。
+- **不要在块注释里写 `/*`**（本次 CI 坑）。
+
+## 6. 接手建议（按优先级）
+
+1. 先 `git clone`，确认 `plugins/capacitor-linux/ios/CapISH.xcframework` 和
+   `rootfs.tar` 存在（见 `ios/PREBUILT.md`），**不要**先跑 iSH 构建脚本。
+2. `npm install && npm run build && npx cap sync ios`；
+   需要真机/Android 时再补对应环境。
+3. 跑 `npm run verify:ios`、`npm run audit:plugins`；有 Mac 时跑一次
+   `xcodebuild` + 全量 autotest。
+4. 需要改 iSH 才看 `plugins/capacitor-linux/ISH-IOS.md`；需要升级
+   Alpine/QEMU 看 README 第 11 节；需要改端口转发看 README 3.7。
+5. 不要重复本轮的大规模审计；先看各插件 README 的「已知限制」。
+6. 改完任何 `Package.swift` 都跑 manifest 解析检查（见第 4 节）。
+
+## 7. 本文件旧章节说明
+
+`HANDOFF.md` 下方是 2026-11-28 起的长篇过程记录，包含：
+
+- iSH 从 fakefs 到 realfs、init 不 exec、PTY shell、ANSI、Ctrl-D 等根因；
+- Android QEMU 的早期调试；
+- 旧的项目概览/设备/命令/CI 记录。
+
+其中“引擎不入库 / 必须在 Mac 上重建 / iOS 不可用 / fakefs 必须”等说法
+**已经被 2026-12-02 的预编译产物和 realfs 方案推翻**。把旧章节当“历史原因”
+阅读，当前事实以本节、各 README、`ios/PREBUILT.md` 为准。
+
+---
+
 ## ✅ 突破（2026-12-02 00:00，Mac + iOS 26.5 模拟器）：iOS 的 exec / write / sendKey 全通了
 
 一句话：**iOS 侧不再卡在 exec 结果回传**。模拟器 autotest `ok:true`，实测：
