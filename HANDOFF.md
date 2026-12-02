@@ -143,6 +143,15 @@
   break 成功打断 `sleep 20` 并回到提示符。**Android 侧未编译**（本机没有 Android 环境），
   代码与 iOS 对齐，待真机验证。
 
+### 追加（2026-12-02 10:50）：演示页按键分组 + README 记录测试状态
+
+- 「Linux 实验台」的键盘条从原来 10 个常用键改成 4 组：
+  **常用**（ctrl+c/d/y/z/l、enter、tab、shift+tab、backspace、escape、space）、
+  **方向/编辑**（方向、home/end、pageup/pagedown、insert/delete）、
+  **功能键**（f1–f12）、**特殊**（pause/break）。
+- README 的 `sendKey` 一节补了：分组键盘条说明、iOS 逐字节实测结果、
+  Android「代码已对齐但本机无环境、未编译/未真机验证」的状态。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

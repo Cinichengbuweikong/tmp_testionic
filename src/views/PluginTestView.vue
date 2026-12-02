@@ -368,8 +368,13 @@
         />
         <button @click="linSendStdin">发送</button>
       </div>
-      <div class="actions">
-        <button v-for="key in linKeys" :key="key" @click="linSendKey(key)">{{ key }}</button>
+      <div
+        v-for="group in linKeyGroups"
+        :key="group.label"
+        class="actions key-group"
+      >
+        <span class="hint key-group-label">{{ group.label }}</span>
+        <button v-for="key in group.keys" :key="key" @click="linSendKey(key)">{{ key }}</button>
       </div>
       <pre class="py-output">{{ linOutput }}</pre>
       <p class="hint">
@@ -425,7 +430,7 @@ import { BackgroundKeepalive } from 'capacitor-background-keepalive';
 import { LiveUpdate } from 'capacitor-live-update';
 import { Python, PythonNative, checkPythonSupport } from 'capacitor-python';
 import { destroyEditor, getEditorValue, initEditor } from 'capacitor-python/editor';
-import { Linux, LINUX_COMMON_KEYS } from 'capacitor-linux';
+import { Linux } from 'capacitor-linux';
 import { LIVE_UPDATE_FIXTURE } from '../plugin-test-fixtures';
 
 /**
@@ -515,7 +520,24 @@ export default {
       linCommand: 'uname -a; cat /etc/alpine-release; apk --version',
       linInfo: null,
       linHandles: [],
-      linKeys: LINUX_COMMON_KEYS,
+      linKeyGroups: [
+        {
+          label: '常用',
+          keys: ['ctrl+c', 'ctrl+d', 'ctrl+y', 'ctrl+z', 'ctrl+l', 'enter', 'tab', 'shift+tab', 'backspace', 'escape', 'space'],
+        },
+        {
+          label: '方向/编辑',
+          keys: ['up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown', 'insert', 'delete'],
+        },
+        {
+          label: '功能键',
+          keys: ['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12'],
+        },
+        {
+          label: '特殊',
+          keys: ['pause', 'break'],
+        },
+      ],
       linRootfsMode: 'ram',
       pySample: [
         'import sys',
@@ -3809,6 +3831,15 @@ export default {
   font-size: 12px;
   border: 1px solid rgba(127, 127, 127, 0.35);
   border-radius: 6px;
+}
+
+.key-group {
+  align-items: center;
+}
+
+.key-group-label {
+  min-width: 5.2em;
+  color: #6b7280;
 }
 
 .py-output {

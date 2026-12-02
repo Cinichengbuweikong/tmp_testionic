@@ -239,6 +239,13 @@ await Linux.sendKey({ key: 'tab' });             // 命令补全
 | 功能键 | `f1` … `f12`（xterm 序列：F1–F4=`ESC O P…S`，F5–F12=`ESC [ 15~…24~`） |
 | 特殊 | `pause`（0x13 / Ctrl-S / XOFF）、`break`（0x03 / Ctrl-C / SIGINT；终端里没有统一的 Break 序列，这是插件约定） |
 
+- 演示 App 的「Linux 实验台」把按键分成 **常用 / 方向·编辑 / 功能键 / 特殊** 四组按钮，
+  上面表里的键都能直接点（Ctrl+Y、F1–F12、Pause/Break、Insert/Delete、Home/End、PgUp/PgDn…）。
+- **测试状态**：iOS 模拟器已用 `stty raw; dd | od` 逐字节验证：
+  `ctrl+y=19`、`f5=1b 5b 31 35 7e`、`insert=1b 5b 32 7e`、`delete=1b 5b 33 7e`、
+  `esc=1b`、`home=1b 5b 48`、`end=1b 5b 46`、`pageup=1b 5b 35 7e`、
+  `pagedown=1b 5b 36 7e`、`pause=13`；`break` 实测能打断 `sleep`。
+  **Android 侧代码已与 iOS 对齐，但本机没有 Android 环境，未编译/未真机验证**，需要后续回归。
 - 键名大小写不敏感；还接受别名 `return`/`esc`/`pgup`/`pgdn`/`del`/`ins`。
 - `repeat` 默认 1，最大 100（多次发送之间隔 30ms，避免 TUI 里被合并成一次按键）。
 - 键名清单也导出成 `LINUX_KEY_NAMES` / `LINUX_COMMON_KEYS`（`import { LINUX_COMMON_KEYS } from 'capacitor-linux'`），方便做键盘条。
@@ -600,6 +607,7 @@ nameserver 1.1.1.1
 | **网络** | 客户机只有 SLIRP：能出网（NAT）、能 DNS；**外部不能直连客户机端口**（要 `hostfwd`，暂未暴露 API） | 需要就加 `-netdev user,hostfwd=...` 参数（在 `LinuxVm.start()` 里） |
 | **没有 GPU / X11** | 只能跑命令行程序 | 要图形得加 virtio-gpu + 远端桌面，工作量大 |
 | **iOS** | 模拟器已跑通 `start/exec/write/sendKey`；但设备节点仍是 0/15（realfs + 沙盒禁止 mknod），`restart()` 不可靠，真机未回归，客户机与 App 同进程（崩溃可能带走 App） | 见第 7 节；真机验证前先在模拟器回归 |
+| **按键未在 Android 真机验证** | `ctrl+y` / `f1`–`f12` / `pause` / `break` / 编辑键的字节序列已与 iOS 对齐，但本机没有 Android 环境，未编译、未真机回归 | 有环境后跑一次 `sendKey` 用例（iOS 已用 `dd｜od` 逐字节验证） |
 | **Web** | 不支持（返回明确原因） | 需要 wasm 版 QEMU/v86，不在本插件范围 |
 | **API 24/25 未真机验证** | minSdk 是 24、相关 API 26+ 方法都换成了兼容实现，但手头只有 Android 10 的机器 | 需要一台 7.x 机器跑一次 autotest；CI 里没有 Android 设备 |
 | **PID 1 不回收孤儿子进程** | `/init` 用 `wait` 只等直接子进程；客户机里 daemonize 出来的进程退出后会留僵尸 | 长期跑 daemon 的场景需要 `init` 换成 openrc/tini |
