@@ -80,7 +80,7 @@ await Promise.all([a.exec('import time; time.sleep(1)'), b.exec('import time; ti
 | **C 扩展包（numpy 等）** | ✅ 构建期 `pip { install 'numpy' }`（Chaquopy 有 Android wheel） | ⚠️ 需要宿主 App 加 Run Script + 自备 iOS wheel | ✅ 用 Pyodide 已编译的 numpy 轮子 |
 
 实测：Android 构建期打包 `requests 2.34.2`（清数据后仍可 `import`）、运行时装 `six 1.17.0`；
-iOS 构建期嵌入 `six 1.17.0`（autotest 断言通过）；Web 走 micropip。
+iOS 构建期嵌入 `typing_extensions 4.12.2`（autotest 断言通过）；Web 走 micropip。
 详细命令见 **[pip 包：三个平台的完整示例](#pip-包三个平台的完整示例)**。
 
 ### 5. 代码编辑器 —— 做到了
@@ -463,8 +463,7 @@ await s.exec('import six; six.__version__');   // 实测 '1.17.0'
 
 ```bash
 # plugins/capacitor-python/ios/requirements.txt
-six==1.17.0
-requests==2.34.2
+typing_extensions==4.12.2
 ```
 
 ```bash
@@ -473,7 +472,8 @@ node plugins/capacitor-python/scripts/fetch-python-ios-runtime.mjs
 #       --only-binary=:all: -r requirements.txt → 扫描并拒绝任何 .so/.dylib
 ```
 
-装好后随 SPM 资源进 App，直接 `import`。CI 的 autotest 已断言 `six.__version__ == 1.17.0`。
+装好后随 SPM 资源进 App，直接 `import`。iOS autotest 会断言 `typing_extensions` 能导入；
+`six` 这类 import 时依赖 `_struct` 的包在 iOS 上不可用（没有 lib-dynload）。
 
 **（B）C 扩展包（numpy 等）：需要宿主 App 的 Run Script**
 

@@ -3,20 +3,27 @@ import Capacitor
 import CapISHBridge
 
 /**
- * iOS 侧的 capacitor-linux：引擎是 **iSH-ARM64**（AArch64 用户态 Linux 模拟器）。
+ * iOS 侧的 capacitor-linux：引擎是 **iSH-ARM64**（AArch64 用户态 Linux 模拟器，
+ * 跑在 App 进程内；隔离级别是 `none`，不是 Android 的独立 QEMU 进程）。
  *
- * 现状（第 1 步）：
- * - `ISHShellExecutor` 提供的是**命令级**执行：`executeCommand:lineCallback:completion:`
- *   逐行回调（stdout / stderr 分开）+ 退出码 + pid，正好映射到 `exec()` 与
- *   `consoleOutput` 事件；
- * - 它**没有**交互式 stdin（没有长驻 shell + 写 stdin 的接口），所以 `write()` /
- *   `sendKey()` 这一步先明确拒绝，下一步用 iSH 的 real tty（`fs/dev.c` 的 tty 设备）
- *   或 `openpty` 接一个长驻 shell；
- * - 引擎本身要用 `scripts/fetch-ish-ios-runtime.sh` 在 macOS 上构建成 xcframework
- *   并链接进宿主 App；没链接时 `CapISHBridge` 是桩，这里会返回明确错误。
+ * 三层结构：
+ * - `CapISHBridge`：Swift ↔ C 的稳定边界（编译时没有引擎就退化成桩，返回明确错误）；
+ * - `scripts/vm/capish-boot-ios.c`：一次性 boot（mount realfs rootfs、挂 /mnt/host、
+ *   become_first_process），之后不能再 `mount_root`；
+ * - `scripts/vm/capish-shell-ios.c`：在客户机里用 `pty_open_fake()` 造 PTY、跑常驻
+ *   `/bin/sh -i`，Swift 的 `write()`/`sendKey()` 写 tty，`exec()` 用 BEGIN/END 标记
+ *   在同一个 shell 里执行命令并收集 stdout。
  *
- * 与 Android 的差异要如实反映在 `getCapabilities()` 里：隔离级别是 `none`
- * （iSH 的客户机跑在 App 进程内），不是 `process`。
+ * 对外能力：
+ * - `start/stop/restart/reset`、`getStatus/getInfo/getCapabilities/getShareDir`；
+ * - `write/sendKey`（PTY stdin）、`exec`（单命令）、`consoleOutput`（流式 stdout）；
+ * - realfs：客户机 `/` 就是 `<Documents>/linuxvm/ish-root`，共享目录另外挂在
+ *   `<Documents>/linuxvm/share` → `/mnt/host`。
+ *
+ * 关键限制（详见 README/第 7 节）：
+ * - boot 是进程级一次性的，已 boot 后不能换/重解 rootfs，必须重启 App；
+ * - 没有独立进程隔离：iSH `die()`/assert/内核级崩溃会带走 App；
+ * - 没有 `vmState/vmExited/engineLog` 事件，状态要轮询 `getStatus()`。
  */
 @objc(LinuxPlugin)
 public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -36,12 +43,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "reset", returnType: CAPPluginReturnPromise)
     ]
 
-    /// 没有交互式 stdin 的统一说明（下一步用 real tty 实现）。
-    private static let noStdinReason =
-        "iOS 暂不支持交互式 stdin：iSH-ARM64 目前只暴露命令级执行（ISHShellExecutor），" +
-        "下一步要接 iSH 的 real tty / openpty 才能做长驻 shell 的 write()。现在请用 exec()。"
-
-    private var engineReady = false
     /// boot 用**专用串行队列**：
     /// iSH 的 `current` 是线程局部（__thread），`become_first_process()` 会把它设在
     /// 调用者线程上。如果借用 GCD 的全局池线程，那条线程之后可能被用来跑别的任务，
@@ -49,8 +50,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     private let bootQueue = DispatchQueue(label: "com.testionic.capinux.boot", qos: .userInitiated)
     private var state = "stopped"
     private var startedAt: Date?
-    private var runningPids: Set<Int32> = []
-    private var counter = 0
     private var execCounter = 0
     /// 是否剥掉 ANSI 控制字符（默认 true；start({ ansiStrip:false }) 可看原始字节）。
     private var ansiStrip = true
@@ -119,6 +118,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // ------------------------------------------------------------ capabilities
 
+    /// 返回平台能力/引擎/最低要求。iOS 的 `isolation` 恒为 `none`、`engine` 为 `ish-arm64`；
+    /// 没有链接引擎时 `supported:false` 并在 `reasons` 里给出原因。
     @objc func getCapabilities(_ call: CAPPluginCall) {
         let available = capish_available() != 0
         var reasons: [String] = []
@@ -141,6 +142,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         ])
     }
 
+    /// 运行时信息（不启动 VM）：发行版/引擎、rootfs 是否已解包、共享目录是否挂载。
+    /// `runtimeExtracted`/`runtimeBundled` 是真实文件检查，不是 `supported` 的别名。
     @objc func getInfo(_ call: CAPPluginCall) {
         let available = capish_available() != 0
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -193,12 +196,19 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         return payload
     }
 
+    /// VM/shell 状态。iOS 没有 `vmState` 事件，UI 应轮询这里；
+    /// `running` 以真实 shell pid 为准，`state` 在 shell 意外退出后会回落 `stopped`。
     @objc func getStatus(_ call: CAPPluginCall) {
         call.resolve(statusPayload())
     }
 
     // --------------------------------------------------------------- lifecycle
 
+    /// 启动 VM（Android）或 iSH boot + 常驻 shell（iOS）。
+    ///
+    /// 关键顺序：先解包 rootfs → 补 DNS/share → `capish_start_sync()` → `capish_shell_start()`。
+    /// iOS 的 boot 是进程级一次性的：已 boot 且状态正常时只重拉 shell；
+    /// 需要换/重解 rootfs 时直接 `RESTART_APP_REQUIRED`，绝不删正在用的 `ish-root`。
     @objc func start(_ call: CAPPluginCall) {
         guard capish_available() != 0 else {
             call.reject(String(cString: capish_unavailable_reason()), "ENGINE_MISSING")
@@ -250,7 +260,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let archivePath = archive ?? linuxDir.appendingPathComponent("rootfs.tar").path
 
         state = "starting"
-        engineReady = false
         startedAt = nil
         capishLog("start() called, archive=\(archivePath)")
 
@@ -373,7 +382,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             capishLog("schedule resolve (main + 3s fallback)")
             DispatchQueue.main.async {
                 guard settle.claim() else { return }
-                self.engineReady = true
                 self.state = "running"
                 self.startedAt = Date()
                 call.resolve([
@@ -394,8 +402,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3.0) {
                 if settle.claim() {
                     capishLog("!!! 主线程 3s 内没发出 start() 结果 -> 从后台兜底 resolve")
-                    self.engineReady = true
-                    self.state = "running"
+                        self.state = "running"
                     self.startedAt = Date()
                     call.resolve([
                         "state": "running",
@@ -453,12 +460,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         ShellSink.shared.abort()
         ansiFilter.reset()
-        for pid in runningPids {
-            _ = capish_kill(pid, 9)
-        }
-        runningPids.removeAll()
         _ = capish_shell_kill_wrapper(9)
-        engineReady = false
         state = "stopped"
         startedAt = nil
         call.resolve(statusPayload())
@@ -491,15 +493,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         ShellSink.shared.abort()
         ansiFilter.reset()
-        for pid in runningPids {
-            _ = capish_kill(pid, 9)
-        }
-        runningPids.removeAll()
         _ = capish_shell_kill_wrapper(9)
         if !booted {
             capish_reset_state()
         }
-        engineReady = false
         state = "stopped"
         startedAt = nil
 
@@ -543,12 +540,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         ShellSink.shared.abort()
         ansiFilter.reset()
-        for pid in runningPids {
-            _ = capish_kill(pid, 9)
-        }
-        runningPids.removeAll()
         _ = capish_shell_kill_wrapper(9)
-        engineReady = false
         state = "stopped"
         startedAt = nil
         // start() 会走 capish_start_sync()（state=2 时直接跳过）→ 重新拉 shell
@@ -557,6 +549,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // ------------------------------------------------------------------- stdin
 
+    /// 往客户机 shell 的 stdin 写字节（UTF-8 或 base64）。返回实际写入字节数；
+    /// pty 缓冲区满时 C 层会循环写最多 0.5s，仍写不完则 reject `WRITE_PARTIAL`。
     @objc func write(_ call: CAPPluginCall) {
         guard capish_shell_pid_wrapper() > 0 else {
             call.reject("NOT_RUNNING: 先 start()（客户机 shell 还没起来）", "NOT_RUNNING")
@@ -595,6 +589,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve(["written": Int(written)])
     }
 
+    /// 发送特殊键。键名 → 字节序列的映射集中在 `keyBytes(for:)`；
+    /// `ctrl+c`/`break` 还会立即结束正在运行的 `exec()`（返回 code 130）。
     @objc func sendKey(_ call: CAPPluginCall) {
         guard capish_shell_pid_wrapper() > 0 else {
             call.reject("NOT_RUNNING: 先 start()（客户机 shell 还没起来）", "NOT_RUNNING")
@@ -675,6 +671,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // ------------------------------------------------------------------- share
 
+    /// 共享目录信息。iOS 是 realfs 挂载（`<Documents>/linuxvm/share` ↔ `/mnt/host`），
+    /// `mounted` 反映 boot 时 do_mount 是否成功；`available` 还要求引擎存在。
     @objc func getShareDir(_ call: CAPPluginCall) {
         // realfs 下客户机的 / 就是 <Documents>/linuxvm/ish-root；
         // 共享目录单独放在 <Documents>/linuxvm/share，并在 boot 时用 realfs 挂到 /mnt/host。
@@ -706,6 +704,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         ])
     }
 
+    /// 在常驻 shell 里执行一条命令，返回 stdout/退出码。
+    ///
+    /// 实现协议：先写 `\x1fB<id>\x1f`，再写 `{ command ; }`，最后写
+    /// `\x1fE<id>:<code>\x1f`；`ShellSink` 从 console 流里识别标记并回调。
+    /// 同一时刻只允许一个 exec（Busy 直接 reject）；超时/用户 Ctrl-C 都会 resolve。
     @objc func exec(_ call: CAPPluginCall) {
         guard let command = call.getString("command"), !command.isEmpty else {
             call.reject("INVALID_ARGUMENT: command is required", "INVALID_ARGUMENT")

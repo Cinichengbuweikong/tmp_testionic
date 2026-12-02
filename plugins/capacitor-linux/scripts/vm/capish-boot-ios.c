@@ -48,6 +48,19 @@
 #include "fs/real.h"
 #include "fs/tty.h"
 
+/*
+ * 维护地图（自上而下）：
+ *   capish_engine_build_id     构建标记（Swift 启动时打印，确认不是旧工件）
+ *   capish_boot_state/error    跨线程 boot 状态（0 idle/1 booting/2 ready/3 failed）
+ *   capish_share_mounted       /mnt/host 是否挂载成功
+ *   capish_log/fail            写 boot.log（宿主 Documents/linuxvm/boot.log）
+ *   capish_create_device_nodes 补 /dev/null、/dev/zero、tty 等（realfs + iOS 无 mknod 的兜底）
+ *   capish_install_crash_handlers  iSH die()/信号 -> boot.log 堆栈
+ *   capish_exit_hook           guest 任务退出日志（诊断用）
+ *   capish_boot_sync           唯一入口：mount_root -> proc/devpts -> /mnt/host
+ *                              -> become_first_process -> create_piped_stdio -> task_start
+ */
+
 /* 0=idle 1=booting 2=ready 3=failed（跨线程读写，必须原子） */
 static _Atomic int g_capish_boot_state = 0;
 static _Atomic int g_capish_share_mounted = 0;

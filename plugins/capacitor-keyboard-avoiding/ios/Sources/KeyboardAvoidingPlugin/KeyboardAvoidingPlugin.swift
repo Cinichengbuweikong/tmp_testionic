@@ -95,11 +95,17 @@ public class KeyboardAvoidingPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func setAutoAvoid(_ enabled: Bool, _ call: CAPPluginCall) {
         DispatchQueue.main.async {
+            let wasEnabled = self.autoAvoid
             self.autoAvoid = enabled
             if enabled {
+                // 每次从 off -> on 都重新采样 baseline，避免沿用上次/其它插件改过的旧值。
+                if !wasEnabled {
+                    self.baselineContentInset = nil
+                }
                 self.applyAutoAvoid(self.keyboardHeightCss)
             } else {
                 self.restoreBaselineInset()
+                self.baselineContentInset = nil
             }
             call.resolve(self.stateDict())
         }

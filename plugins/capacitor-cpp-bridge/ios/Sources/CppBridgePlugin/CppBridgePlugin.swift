@@ -49,9 +49,18 @@ public class CppBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve(info)
     }
 
+    /// 读 32 位参数；缺省 0，但显式超出 Int32 范围时返回 nil（不要静默截断）。
+    private func readInt32(_ call: CAPPluginCall, _ key: String) -> Int32? {
+        guard let value = readInt64(call, key) else { return 0 }
+        guard value >= Int64(Int32.min), value <= Int64(Int32.max) else { return nil }
+        return Int32(value)
+    }
+
     @objc func add(_ call: CAPPluginCall) {
-        let a = Int32(truncatingIfNeeded: readInt64(call, "a") ?? 0)
-        let b = Int32(truncatingIfNeeded: readInt64(call, "b") ?? 0)
+        guard let a = readInt32(call, "a"), let b = readInt32(call, "b") else {
+            call.reject("OUT_OF_RANGE: a/b must be 32-bit integers", "OUT_OF_RANGE")
+            return
+        }
         call.resolve([
             "a": Int(a),
             "b": Int(b),
@@ -61,8 +70,10 @@ public class CppBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func cAdd(_ call: CAPPluginCall) {
-        let a = Int32(truncatingIfNeeded: readInt64(call, "a") ?? 0)
-        let b = Int32(truncatingIfNeeded: readInt64(call, "b") ?? 0)
+        guard let a = readInt32(call, "a"), let b = readInt32(call, "b") else {
+            call.reject("OUT_OF_RANGE: a/b must be 32-bit integers", "OUT_OF_RANGE")
+            return
+        }
         call.resolve([
             "a": Int(a),
             "b": Int(b),

@@ -500,9 +500,17 @@ private final class WSConnection {
                 finish()
                 return
             case 0x1, 0x2:
+                if assembled.count + payload.count > 64 * 1024 * 1024 {
+                    closeFrame(code: 1009)
+                    return
+                }
                 assembledOpcode = opcode
                 assembled.append(contentsOf: payload)
             case 0x0:
+                if assembled.count + payload.count > 64 * 1024 * 1024 {
+                    closeFrame(code: 1009)
+                    return
+                }
                 assembled.append(contentsOf: payload)
             default:
                 break

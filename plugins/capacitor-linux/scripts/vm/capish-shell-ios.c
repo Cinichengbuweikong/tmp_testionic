@@ -44,6 +44,20 @@
 #include "fs/real.h"
 #include "fs/tty.h"
 
+/*
+ * 维护地图（自上而下）：
+ *   capish_shell_set_output_cb  宿主注册 stdout 回调（Swift 的 ShellSink）
+ *   capish_shell_pid/alive      查询常驻 shell；pid 会顺手校验任务表，死 pid 清 -1
+ *   capish_tty_*                自定义 tty driver：guest 写 -> 宿主回调；无 mknod
+ *   capish_shell_start          创建 PTY + /bin/sh -i；已存活则幂等返回
+ *   capish_shell_write[_quiet]  宿主写 tty；循环写完，最多等 0.5s
+ *   capish_shell_kill           向 shell 发信号；处理 current==NULL 的权限检查
+ *
+ * 生命周期：boot 成功后由 Swift 调 capish_shell_start；shell 退出时 tty cleanup
+ * 把 g_shell_pid 清成 -1，下一次 start 会重建。g_tty 故意多持一个引用（不 release），
+ * 保证 shell 退出后宿主仍可安全 write/kill；pty 槽位会缓慢增长，属于已知取舍。
+ */
+
 typedef void (*capish_shell_out_cb)(const char *data, int len, int is_stderr);
 
 static capish_shell_out_cb g_out_cb = NULL;

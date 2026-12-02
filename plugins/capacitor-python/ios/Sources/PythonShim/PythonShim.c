@@ -174,10 +174,14 @@ int cp_init(const char *home, const char *stdlib, const char *runtime_src) {
     }
     Py_DECREF(result);
     PyDict_SetItemString(PyImport_GetModuleDict(), "capython_runtime", module);
+
+    /* 初始化完成后释放 GIL：之后 exec 可能来自任意 GCD 线程，
+     * 每次进入 CPython 都必须 PyGILState_Ensure/Release。 */
+    PyEval_SaveThread();
     return 0;
 }
 
-char *cp_run(const char *session, const char *source) {
+static char *cp_run_locked(const char *session, const char *source) {
     if (g_runtime_dict == NULL) {
         return copy_cstring("{\"ok\":false,\"type\":\"RuntimeError\",\"message\":\"python not initialized\"}");
     }
@@ -211,8 +215,17 @@ char *cp_run(const char *session, const char *source) {
     return json;
 }
 
+char *cp_run(const char *session, const char *source) {
+    PyGILState_STATE gil = PyGILState_Ensure();
+    char *result = cp_run_locked(session, source);
+    PyGILState_Release(gil);
+    return result;
+}
+
 void cp_shutdown(void) {
     if (Py_IsInitialized()) {
+        /* Finalize 必须在持有 GIL 的线程上做；结束后不再 Release。 */
+        (void) PyGILState_Ensure();
         Py_Finalize();
     }
     g_runtime_dict = NULL;

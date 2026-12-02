@@ -120,7 +120,7 @@ public class SetForceDarkPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             var info = self.themeState()
-            info["forceDarkEnabled"] = false
+            info["forceDarkEnabled"] = self.forceDarkEnabled
             info["themeInjected"] = self.themeInjected
             // iOS 上取 UA 需要执行 JS（WKWebView 没有公开的 userAgent 属性），这里不折腾
             info["webViewUserAgent"] = self.bridge?.webView?.customUserAgent ?? ""
