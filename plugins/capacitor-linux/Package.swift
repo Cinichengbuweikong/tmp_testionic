@@ -8,7 +8,7 @@ import PackageDescription
  * 引擎是 **OpenMinis/ish-arm64**（`ish-app/ish` 的 AArch64 分支，Asbestos 线程码解释器，
  * AArch64 客户机）。**预编译的 `ios/CapISH.xcframework` 已提交到仓库**（见
  * `ios/PREBUILT.md`），clone 后直接 `npx cap sync ios` 就能用；只有升级引擎或改
- * `scripts/vm/*.c` / 补丁时才需要 macOS 跑 `scripts/fetch-ish-ios-runtime.sh` 重建。
+ * `scripts/vm/` 下的 C 文件 / 补丁时才需要 macOS 跑 `scripts/fetch-ish-ios-runtime.sh` 重建。
  *
  * "有没有引擎"是**构建期**决定的（见文件末尾的 `linuxTargets()`）：
  * - framework 存在 → 加一个 binaryTarget（模块名 CapISH），桥走真引擎；
