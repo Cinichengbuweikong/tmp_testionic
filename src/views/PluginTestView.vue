@@ -492,6 +492,23 @@ async function runLinuxOnlyProbe() {
   step('begin');
   const t0 = Date.now();
   out.start = await Linux.start({ bootTimeoutMs: 180000 });
+  // 客户机网络/模块诊断（DNS 排查用；放到最前面，避免后面慢步骤把它挤掉）
+  try {
+    const nd = await Linux.exec({
+      command:
+        'echo "=== net ==="; ls /sys/class/net 2>&1; echo "=== addr ==="; ip -o addr 2>&1; ' +
+        'echo "=== route ==="; ip route 2>&1; echo "=== modules-bg ==="; ' +
+        'head -20 /etc/capinux/modules-bg.list 2>&1; echo "=== lsmod ==="; ' +
+        'grep -E "virtio|9p" /proc/modules 2>&1 | head -10; echo "=== resolv ==="; ' +
+        'cat /etc/resolv.conf 2>&1; echo "=== dmesg ==="; ' +
+        'dmesg 2>/dev/null | grep -iE "virtio|eth|net_" | tail -15; echo "=== lspci-ish ==="; ' +
+        'ls /sys/bus/virtio/devices 2>&1',
+      timeoutMs: 60000,
+    });
+    out.netdiag = nd.stdout;
+  } catch (err) {
+    out.netdiag = 'ERR ' + String((err && err.message) || err);
+  }
   step('start-done');
   out.bootMs = Date.now() - t0;
 
@@ -506,6 +523,83 @@ async function runLinuxOnlyProbe() {
       command: 'uname -m; cat /etc/alpine-release 2>/dev/null; echo IOS-$((3+4))',
       timeoutMs: 120000,
     });
+
+    // ---- 端口转发 e2e：客户机起 HTTP 服务 -> 宿主 setPortForward -> 从 JS fetch ----
+    out.portForward = { steps: [] };
+    try {
+      const hostPort = 28080;
+      const guestPort = 28081;
+      const server = await Linux.exec({
+        command:
+          `(while true; do printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n` +
+          `Connection: close\r\nContent-Length: 11\r\n\r\nPORT_FWD_OK' ` +
+          `| nc -l -p ${guestPort} -w 1; done) >/dev/null 2>&1 & ` +
+          `echo PORT_FORWARD_SERVER_STARTED`,
+        timeoutMs: 30000,
+      });
+      out.portForward.server = (server.stdout || '').trim();
+
+      const rule = await Linux.setPortForward({ hostPort, guestPort });
+      out.portForward.rule = rule;
+      await new Promise((r) => setTimeout(r, 1200));
+
+      try {
+        const resp = await fetch(`http://127.0.0.1:${hostPort}/`, { cache: 'no-store' });
+        out.portForward.httpStatus = resp.status;
+        out.portForward.body = (await resp.text()).slice(0, 64);
+      } catch (err) {
+        out.portForward.fetchError = String((err && err.message) || err);
+      }
+
+      out.portForward.list = (await Linux.listPortForwards()).forwards;
+
+      // ---- DNS / apk 联网验证（resolv.conf 顺序 + 镜像可达）----
+      out.apkDns = {};
+      try {
+        const dns = await Linux.exec({
+          command: 'cat /etc/resolv.conf; echo "--- nslookup ---"; ' +
+                   'nslookup dl-cdn.alpinelinux.org 2>&1 | head -6',
+          timeoutMs: 60000,
+        });
+        out.apkDns.resolv = (dns.stdout || '').slice(0, 400);
+      } catch (err) {
+        out.apkDns.dnsError = String((err && err.message) || err);
+      }
+      try {
+        const upd = await Linux.exec({
+          command: 'apk update 2>&1 | tail -4',
+          timeoutMs: 90000,
+        });
+        out.apkDns.update = (upd.stdout || '').slice(-400);
+        out.apkDns.updateCode = upd.code;
+      } catch (err) {
+        out.apkDns.updateError = String((err && err.message) || err);
+      }
+      try {
+        const inst = await Linux.exec({
+          command: 'apk add --no-cache file 2>&1 | tail -4; echo "=== file -v ==="; file --version 2>&1 | head -2',
+          timeoutMs: 90000,
+        });
+        out.apkDns.install = (inst.stdout || '').slice(-400);
+        out.apkDns.installCode = inst.code;
+      } catch (err) {
+        out.apkDns.installError = String((err && err.message) || err);
+      }
+
+      out.portForward.disabled = await Linux.setPortForwardEnabled({ hostPort, enabled: false });
+      await new Promise((r) => setTimeout(r, 300));
+      try {
+        await fetch(`http://127.0.0.1:${hostPort}/`, { cache: 'no-store' });
+        out.portForward.afterDisable = 'STILL_REACHABLE';
+      } catch (err) {
+        out.portForward.afterDisable = 'blocked';
+      }
+      out.portForward.removed = await Linux.removePortForward({ hostPort });
+      out.portForward.afterRemove = (await Linux.listPortForwards()).forwards.length;
+      await Linux.exec({ command: `pkill -f 'nc -l -p ${guestPort}' 2>/dev/null; true`, timeoutMs: 15000 });
+    } catch (err) {
+      out.portForward.error = String((err && err.message) || err);
+    }
     step('exec-done');
     out.write = await Linux.write({ data: 'echo WRITE-$((5+5))\n' });
     step('write-done');

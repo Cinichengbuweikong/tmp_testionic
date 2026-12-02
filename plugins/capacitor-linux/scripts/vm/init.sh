@@ -68,7 +68,10 @@ echo capinux > /etc/hostname
         ip link set "$iface" up 2>/dev/null
         ip addr add 10.0.2.15/24 dev "$iface" 2>/dev/null
         ip route add default via 10.0.2.2 dev "$iface" 2>/dev/null
-        printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 10.0.2.3\n' > /etc/resolv.conf
+        # QEMU SLIRP 的内建 DNS 代理固定是 10.0.2.3，必须放第一位：
+        # 1.1.1.1/8.8.8.8 走 SLIRP 的 UDP 53 经常被丢，放在前面会让 apk 每个域名
+        # 都要等超时，表现就是"DNS 不通、装不了包"。
+        printf 'nameserver 10.0.2.3\nnameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:1 attempts:1\n' > /etc/resolv.conf
         if ! ip addr show dev "$iface" 2>/dev/null | grep -q 'inet 10\.0\.2\.'; then
             udhcpc -q -n -t 6 -T 2 -i "$iface" -s /etc/capinux/udhcpc.sh >/dev/null 2>&1
         fi
@@ -85,7 +88,7 @@ echo capinux > /etc/hostname
 ) >/dev/null 2>&1 &
 
 # Fallback resolver so DNS resolves before the background setup finishes.
-[ -s /etc/resolv.conf ] || printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf
+[ -s /etc/resolv.conf ] || printf 'nameserver 10.0.2.3\nnameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:1 attempts:1\n' > /etc/resolv.conf
 
 # --- optional persistent data disk -----------------------------------------
 # Two persistence modes exist (see LinuxVm.java):

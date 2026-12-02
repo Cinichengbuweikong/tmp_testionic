@@ -18,6 +18,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.CharsetDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -950,6 +951,13 @@ public class LinuxVm {
             return;
         }
         byte[] buf = new byte[8192];
+        // 增量 UTF-8 解码：中文字/emoji 可能被切在两个 read 之间，
+        // 每块独立 new String(...) 会把它变成 U+FFFD（乱码）。
+        // 用 CharsetDecoder + ByteBuffer 残留，跨块保持半个字符。
+        CharsetDecoder utf8Decoder = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE);
+        java.nio.ByteBuffer utf8In = java.nio.ByteBuffer.allocate(buf.length + 16);
         // The readiness marker can straddle two reads, so match against a
         // rolling tail instead of the current chunk alone.
         StringBuilder readyTail = new StringBuilder();
@@ -963,7 +971,17 @@ public class LinuxVm {
                 if (n == 0) {
                     continue;
                 }
-                String chunk = new String(buf, 0, n, StandardCharsets.UTF_8);
+                String chunk;
+                {
+                    utf8In.put(buf, 0, n);
+                    utf8In.flip();
+                    java.nio.CharBuffer chars = java.nio.CharBuffer.allocate(
+                            (int) (utf8In.remaining() * 1.2) + 16);
+                    utf8Decoder.decode(utf8In, chars, false);
+                    chars.flip();
+                    chunk = chars.toString();
+                    utf8In.compact();
+                }
                 if (!isStderrChannel && readyLatch.getCount() > 0) {
                     readyTail.append(chunk);
                     if (readyTail.length() > 4096) {

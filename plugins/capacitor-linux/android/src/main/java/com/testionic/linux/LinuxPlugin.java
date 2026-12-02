@@ -34,6 +34,13 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
 
     /** 是否剥掉 ANSI 控制字符（默认 true；start({ ansiStrip:false }) 可关掉看到原始字节）。 */
     private volatile boolean ansiStrip = true;
+
+    /**
+     * 有状态 ANSI 过滤器：CSI/OSC 序列可能被 socket 切在两个 chunk 之间，
+     * 按 chunk 过滤会漏出半截（如 `[31m`）。所以 consoleOutput 走这个实例，
+     * exec 的完整输出走一次性的 {@link AnsiStreamFilter#stripOnce}。
+     */
+    private final AnsiStreamFilter ansiFilter = new AnsiStreamFilter();
     private static final Object LOCK = new Object();
 
     private LinuxVm vm;
@@ -68,43 +75,8 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
      * 保留 \n 和 \t。start({ ansiStrip:false }) 可关掉过滤、拿原始字节。
      */
     static String stripAnsi(String input) {
-        if (input == null || input.isEmpty()) return input;
-        StringBuilder out = new StringBuilder(input.length());
-        int i = 0;
-        while (i < input.length()) {
-            char c = input.charAt(i);
-            if (c == 0x1b) {
-                if (i + 1 >= input.length()) break;
-                char next = input.charAt(i + 1);
-                if (next == '[') {
-                    i += 2;
-                    while (i < input.length()) {
-                        char cc = input.charAt(i);
-                        i++;
-                        if (cc >= 0x40 && cc <= 0x7e) break;
-                    }
-                    continue;
-                }
-                if (next == ']') {
-                    i += 2;
-                    while (i < input.length()) {
-                        char cc = input.charAt(i);
-                        if (cc == 0x07) { i++; break; }
-                        if (cc == 0x1b && i + 1 < input.length() && input.charAt(i + 1) == '\\') { i += 2; break; }
-                        i++;
-                    }
-                    continue;
-                }
-                i += 2;
-                continue;
-            }
-            if (c == '\r') { i++; continue; }
-            if (c == 8) { if (out.length() > 0) out.setLength(out.length() - 1); i++; continue; }
-            if (c == 0x07) { i++; continue; }
-            out.append(c);
-            i++;
-        }
-        return out.toString();
+        // 兼容旧调用：一次性过滤（exec 的完整输出用它；流式的走 ansiFilter.feed）
+        return AnsiStreamFilter.stripOnce(input);
     }
 
     // ------------------------------------------------------------------ events
@@ -112,7 +84,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
     @Override
     public void onOutput(boolean stderr, String data) {
         JSObject ev = new JSObject();
-        ev.put("data", ansiStrip ? stripAnsi(data) : data);
+        ev.put("data", ansiStrip ? ansiFilter.feed(data) : data);
         ev.put("stream", stderr ? "stderr" : "stdout");
         notifyListeners("consoleOutput", ev);
     }
@@ -236,6 +208,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final boolean persistent = "disk".equalsIgnoreCase(rootfsMode) || call.getBoolean("persistent", false);
         final int diskSizeMb = call.getInt("diskSizeMb", "disk".equalsIgnoreCase(rootfsMode) ? 2048 : 1024);
         this.ansiStrip = call.getBoolean("ansiStrip", true);
+        this.ansiFilter.reset();
         final String forwardPorts = call.getString("forwardPorts");
         if (memoryMb < 256 || memoryMb > 4096) {
             call.reject("INVALID_OPTION: memoryMb must be 256..4096", "INVALID_OPTION");
@@ -313,6 +286,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
             return;
         }
         this.ansiStrip = call.getBoolean("ansiStrip", true);
+        this.ansiFilter.reset();
         final String forwardPorts = call.getString("forwardPorts");
         vm.worker().execute(() -> {
             try {
@@ -488,8 +462,8 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
                 if (ansiStrip) {
                     Object so = out.get("stdout");
                     Object se = out.get("stderr");
-                    if (so instanceof String) out.put("stdout", stripAnsi((String) so));
-                    if (se instanceof String) out.put("stderr", stripAnsi((String) se));
+                    if (so instanceof String) out.put("stdout", AnsiStreamFilter.stripOnce((String) so));
+                    if (se instanceof String) out.put("stderr", AnsiStreamFilter.stripOnce((String) se));
                 }
                 call.resolve(out);
             } catch (Exception e) {
