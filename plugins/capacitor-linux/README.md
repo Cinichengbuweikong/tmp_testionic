@@ -31,7 +31,7 @@ Linux 能力。按顺序做，每一步都有验收标准。
 | 只写 JS / 跑 Android | Node 22+、npm、Android Studio/SDK、JDK 21、arm64 真机或模拟器 |
 | 跑 iOS | **macOS** + Xcode 26（或兼容版本）、iOS 15+ 模拟器/真机 |
 | 构建 Android 运行时 | Python 3.10+、网络（下载 Alpine/QEMU，产物约 85MB） |
-| 构建 iOS 引擎 | macOS、Homebrew、`git`、网络（首次 5–10 分钟；详见 [ISH-IOS.md](ISH-IOS.md)） |
+| iOS 引擎 | **仓库已带预编译引擎/rootfs**，clone 后直接 `npx cap sync ios`；只有升级/改引擎才需要 macOS 重建（见 [ISH-IOS.md](ISH-IOS.md)、[ios/PREBUILT.md](ios/PREBUILT.md)） |
 
 > iOS 的引擎和 Android 的 QEMU 都是**构建期产物**，不入库；干净 clone 必须先跑运行时脚本，
 > 否则插件能编译但 `getCapabilities().supported === false`。

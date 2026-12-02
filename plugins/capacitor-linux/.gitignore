@@ -17,3 +17,12 @@ ios/CapISH.xcframework/
 ios/Sources/CapISHBridge/include/ISHShellExecutor.h
 # 由 fetch-linux-runtime.py 拷进 SPM 资源目录的离线 rootfs（构建产物）
 ios/Sources/LinuxPlugin/Resources/rootfs.tar
+
+# 但以下预编译产物**要入库**：租来的 Mac 过期后，clone 下来仍能直接编 iOS。
+# 重建方式见 ISH-IOS.md；升级 iSH 时替换这四组文件并更新 PREBUILT.md。
+!ios/CapISH.xcframework/
+!ios/CapISH.xcframework/**
+!ios/ish-headers/
+!ios/ish-headers/**
+!ios/Sources/CapISHBridge/include/ISHShellExecutor.h
+!ios/Sources/LinuxPlugin/Resources/rootfs.tar

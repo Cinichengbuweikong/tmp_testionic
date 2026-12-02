@@ -107,7 +107,12 @@ x86_64 模拟器不支持的根因：iSH-ARM64 的 gadget 后端只有 aarch64 �
 
 ---
 
-## 2. 下载并构建
+## 2. 下载并构建（可选：仓库已带预编译产物）
+
+> **普通 clone 不需要跑这一节。** `ios/CapISH.xcframework`、`ios/ish-headers/` 和
+> `ios/Sources/LinuxPlugin/Resources/rootfs.tar` 已提交到仓库；`npx cap sync ios` 后即可构建。
+> 只有升级 iSH、修改 `scripts/vm/*.c` / 补丁、或换 rootfs 时才需要重建。产物来源、
+> commit、sha256 见 [ios/PREBUILT.md](ios/PREBUILT.md)。
 
 ### 2.1 最短命令
 
