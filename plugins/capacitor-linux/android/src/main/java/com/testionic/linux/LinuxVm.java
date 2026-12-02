@@ -782,11 +782,18 @@ public class LinuxVm {
         stoppedAt = System.currentTimeMillis();
         long uptime = startedAt > 0 ? stoppedAt - startedAt : 0;
         boolean requested = stopRequested;
+        State prevState = state;
         closeQuietly();
         String reason = requested ? "requested" : (code == 0 ? "guest-exit" : "engine-exit");
         if (!requested) {
-            lastError = "VM exited unexpectedly (code " + code + ")";
-            setState(State.CRASHED, lastError);
+            // 启动阶段失败（BOOT_TIMEOUT / QEMU 起不来）时 start() 已经 setState(ERROR)，
+            // 这里不要把更明确的 error 覆盖成 crashed —— 否则用户会看到“没开机却 crashed”。
+            if (prevState == State.ERROR) {
+                setState(State.ERROR, lastError);
+            } else {
+                lastError = "VM exited unexpectedly (code " + code + ")";
+                setState(State.CRASHED, lastError);
+            }
         } else {
             setState(State.STOPPED, null);
         }

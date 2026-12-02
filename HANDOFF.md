@@ -165,6 +165,23 @@
   `/proc/mounts` 里是 `…/linuxvm/share /mnt/host real rw 0 0`。
 - share 目录在 `ish-root` **外面**，重装 App / 重新解包 rootfs 不会丢文件。
 
+### 追加（2026-12-02 11:10）：Android capabilities 数组序列化 + 状态误报；iOS 核查
+
+- **Android `getCapabilities()` 的数组被序列化成 `[Ljava.lang.String;@...`**：
+  `capabilities()` 里把 `new String[]{"arm64-v8a"}` / `new String[]{reason}` 直接 `put` 进
+  `JSObject`，`JSONObject.toString()` 对 Java 数组只会调用 `toString()`。
+  改用 `com.getcapacitor.JSArray`（`minimum.abis`、`reasons`）。
+- **Android “没开机却 state=crashed”**：`start()` 在 boot 超时/失败时先 `setState(ERROR)` +
+  `killProcess()`，随后 `waitForExit()` 把 `ERROR` 覆盖成 `CRASHED`。现在 `waitForExit()` 记住
+  `prevState`，`prevState==ERROR` 时保持 `ERROR`；只有 RUNNING 期间异常退出才是 `CRASHED`。
+  （另：`sharedVm` 是静态的，Activity 重建/页面刷新会复用上次的 CRASHED 状态，这是“没开机看到
+  crashed”的另一来源；重新 `start()` 会进入 STARTING/RUNNING。）
+- **iOS 核查**：`getCapabilities()` 的 `reasons` 是 Swift `[String]`、`minimum` 是字典，
+  Capacitor 正常序列化为 JSON（实测 `"reasons":[]`、`"minimum":{"iosVersion":"15.0"}`）；
+  iOS 状态机没有 `crashed`（只有 stopped/starting/running/error），初次 `getStatus()` 返回
+  `stopped`。因此这两个问题只在 Android 上存在。
+- 本机无 Android 环境，Android 改动未编译；待真机回归。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

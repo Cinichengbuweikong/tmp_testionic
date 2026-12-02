@@ -627,6 +627,17 @@ nameserver 1.1.1.1
 | 崩溃隔离 | QEMU 独立进程 | 客户机在 App 进程内（`isolation:none`）：**客户机用户态程序崩溃**通常只杀该 guest 任务（iSH 会模拟信号），App 还活着；但 **guest 内核级 panic / iSH 的 `die()`·assert / 解释器 bug** 等价于宿主 abort，App 会一起挂；guest 吃满内存则可能被 iOS jetsam 杀掉 |
 | 设备节点 | init 创建 | **0/15**（iSH realfs + iOS 禁 mknod），`/dev/null` 等缺失 |
 
+#### 「Linux 崩溃不连累 App」在 iOS 上到底指什么
+
+| 崩溃类型 | iOS 结果 |
+|---|---|
+| **客户机用户态程序崩溃**（segfault / abort / 非法指令） | iSH 把信号投递给该 guest 任务，通常只杀这个任务，shell 和 App 继续 |
+| **客户机内核级 panic / iSH 自身 `die()`·assert / 解释器 bug** | 宿主进程 abort，**App 一起退出** |
+| **guest 吃满内存** | 用的是 App 的内存，可能被 iOS jetsam 杀掉 |
+
+所以 iOS 的 `isolation:none` 只保证“普通程序崩溃不拖垮 App”，**不保证内核级崩溃或 OOM**。
+Android 的 `isolation:process` 才是“整个 VM 崩了 App 还在”。
+
 对照上面「1. 六个需求」：iOS 满足 **1 / 3 / 4 / 6**；**2 只有 stdout 流式（stderr 合并）**；
 **5 崩溃隔离不满足**。两个追加能力：**共享目录已用 realfs 实现**（`/mnt/host`）；
 **rootfs 持久化仍是 realfs 的副作用**（reinstall 会重新解包，`share/` 不受影响）。

@@ -3,6 +3,7 @@ package com.testionic.linux;
 import android.os.Build;
 import android.util.Log;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -167,16 +168,18 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         ret.put("persistence", "disk");
         JSObject minimum = new JSObject();
         minimum.put("androidSdk", 24);
-        minimum.put("abis", new String[]{"arm64-v8a"});
+        // ⚠️ 必须是 JSArray/JSONArray：直接放 Java String[] 会被 JSONObject.toString()
+        // 序列化成 "[Ljava.lang.String;@abcd"，JS 端看到的就是一串乱码。
+        JSArray abis = new JSArray();
+        abis.put("arm64-v8a");
+        minimum.put("abis", abis);
         minimum.put("deviceRamMb", 2048);
         ret.put("minimum", minimum);
+        JSArray reasons = new JSArray();
         if (!abi) {
-            ret.put("reasons", new String[]{
-                    "this device has no arm64-v8a ABI; the bundled QEMU emulator is arm64 only"
-            });
-        } else {
-            ret.put("reasons", new String[0]);
+            reasons.put("this device has no arm64-v8a ABI; the bundled QEMU emulator is arm64 only");
         }
+        ret.put("reasons", reasons);
         return ret;
     }
 
