@@ -48,7 +48,7 @@ await Linux.stop();
 | 2 | 流式 stdin/stdout/stderr | ✅ | 客户机控制台是真实的 PL011 串口（`/dev/ttyAMA0`），字节级流式；stderr 走第二条串口（`/dev/ttyAMA1`），所以两条流**不混**。不是"命令结束才返回" |
 | 3 | 能操作运行中的进程 | ✅ | 控制台是真 tty，`write()` 的字节直接进 tty；`node` / `python` / `vi` 这种交互式程序都能正常收输入、实时出输出。配套 `sendKey({key:'ctrl+c'})` 发终端控制序列（Ctrl-C 会真的给前台进程组发 SIGINT） |
 | 4 | 便于后续修改/扩展/升级 | ✅ | 版本全部固定在 `runtime.lock.json`；`scripts/fetch-linux-runtime.py` 一条命令重建运行时；`scripts/vm/init.sh` 是客户机 init（可直接改）；ELF 改名/打补丁、串口布局、QEMU 参数都在代码里有注释 |
-| 5 | Linux 崩溃不连累 App | ✅ | QEMU 是**独立进程**；客户机 kernel panic → QEMU 退出 → 插件发 `vmExited`、状态变 `crashed`，App 继续运行（真机实测：panic 后重新 `start()` 立刻恢复） |
+| 5 | Linux 崩溃不连累 App | ✅（Android） | QEMU 是**独立进程**；客户机 kernel panic → QEMU 退出 → 插件发 `vmExited`、状态变 `crashed`，App 继续运行（真机实测：panic 后重新 `start()` 立刻恢复）。**iOS 不是这个模型**：iSH 在 App 进程内跑，见第 7 节 |
 | 6 | Web 可以不做；Android/iOS 用原生、不要 wasm | ✅ | Android 用原生 QEMU；iOS 用原生 iSH-ARM64（AArch64 客户机，与 Android 用同一份 Alpine rootfs），两端都不需要 wasm，见第 7 节 |
 
 另外两个后续追加的能力：
@@ -624,7 +624,7 @@ nameserver 1.1.1.1
 | `memoryMb` / `cpus` / `diskSizeMb` / `rootfsMode` / `forwardPorts` | 支持 | **忽略**（进程内模拟，固定 realfs） |
 | rootfs 持久化 | ram/disk 可选，`disk.img` | `Documents/linuxvm/ish-root` 天然持久，但**重装 App 会重新解包**；没有 `disk.img` |
 | `reset()` | 重建 VM | 只删文件 + 复位 boot 状态；**之后再次 start 未验证**，建议重启 App |
-| 崩溃隔离 | QEMU 独立进程 | 客户机在 App 进程内，`isolation:none`，guest 崩溃可能带走 App |
+| 崩溃隔离 | QEMU 独立进程 | 客户机在 App 进程内（`isolation:none`）：**客户机用户态程序崩溃**通常只杀该 guest 任务（iSH 会模拟信号），App 还活着；但 **guest 内核级 panic / iSH 的 `die()`·assert / 解释器 bug** 等价于宿主 abort，App 会一起挂；guest 吃满内存则可能被 iOS jetsam 杀掉 |
 | 设备节点 | init 创建 | **0/15**（iSH realfs + iOS 禁 mknod），`/dev/null` 等缺失 |
 
 对照上面「1. 六个需求」：iOS 满足 **1 / 3 / 4 / 6**；**2 只有 stdout 流式（stderr 合并）**；
