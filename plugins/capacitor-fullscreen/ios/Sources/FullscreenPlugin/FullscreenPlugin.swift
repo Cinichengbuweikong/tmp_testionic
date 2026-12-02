@@ -44,7 +44,10 @@ public class FullscreenPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func toggle(_ call: CAPPluginCall) {
-        apply(!fullscreen, call)
+        // fullscreen 只在主线程写；bridge 队列直接读会拿到上一次的旧值。
+        DispatchQueue.main.async {
+            self.apply(!self.fullscreen, call)
+        }
     }
 
     @objc func isFullscreen(_ call: CAPPluginCall) {

@@ -12,7 +12,7 @@ public class MyPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     @objc public func hello(_ call: CAPPluginCall) {
-        let name = call.getString("name", "--")
+        let name = call.getString("name", "world")
         let res = "Hello " + name + " from iosPlugin!"
 
         call.resolve([

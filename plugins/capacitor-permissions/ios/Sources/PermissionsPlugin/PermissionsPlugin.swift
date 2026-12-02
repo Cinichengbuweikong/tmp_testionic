@@ -196,14 +196,18 @@ public class PermissionsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc public func check(_ call: CAPPluginCall) {
         let ids = call.getArray("permissions", String.self) ?? []
-        var results: [String: String] = [:]
-        var details: [String: String] = [:]
-        for id in ids {
-            let (state, detail) = stateOf(id)
-            results[id] = state
-            details[id] = detail
+        // 通知权限的第一次查询可能要等系统 XPC；放到后台队列，
+        // 不要用信号量堵 Capacitor 的串行 bridge 队列（会卡住所有插件）。
+        DispatchQueue.global(qos: .userInitiated).async {
+            var results: [String: String] = [:]
+            var details: [String: String] = [:]
+            for id in ids {
+                let (state, detail) = self.stateOf(id)
+                results[id] = state
+                details[id] = detail
+            }
+            call.resolve(["results": results, "details": details])
         }
-        call.resolve(["results": results, "details": details])
     }
 
     private func stateOf(_ id: String) -> (String, String) {
@@ -309,6 +313,12 @@ public class PermissionsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func requestLocation(_ completion: @escaping (String, String) -> Void) {
         ensureMain {
+            guard self.locationRequester == nil else {
+                // 两个组件同时申请：第二个直接返回当前 prompt，避免覆盖第一个 requester 导致
+                // 它的 completion 永远不回调（JS Promise 挂起）。
+                completion("prompt", "already requesting location authorization")
+                return
+            }
             let requester = LocationPermissionRequester { state in
                 completion(state, "CLLocationManager.requestWhenInUseAuthorization")
                 self.locationRequester = nil

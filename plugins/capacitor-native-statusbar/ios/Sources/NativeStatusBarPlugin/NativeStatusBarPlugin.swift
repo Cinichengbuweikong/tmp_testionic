@@ -44,6 +44,7 @@ public class NativeStatusBarPlugin: CAPPlugin, CAPBridgedPlugin {
     private var backgroundView: UIView?
     private var currentColor: UIColor?
     private var currentStyle: String = "default"
+    private var overlayInEdgeToEdge = false
 
     // MARK: - Plugin methods
 
@@ -56,6 +57,7 @@ public class NativeStatusBarPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("Invalid color: \(value) (expected #RGB, #RRGGBB, #AARRGGBB or transparent)")
             return
         }
+        let overlay = call.getBool("overlayInEdgeToEdge", false)
 
         DispatchQueue.main.async { [weak self] in
             guard let self else {
@@ -63,6 +65,7 @@ public class NativeStatusBarPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             self.currentColor = color
+            self.overlayInEdgeToEdge = overlay
             self.applyBackgroundColor(color)
             call.resolve([
                 "color": Self.toHex(color),
@@ -103,18 +106,27 @@ public class NativeStatusBarPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func getInfo(_ call: CAPPluginCall) {
-        var result: [String: Any] = [
-            "style": currentStyle,
-            "height": statusBarHeight(),
-            // iOS 侧永远是自己画的那层
-            "usingOverlay": backgroundView != nil
-        ]
-        if let color = currentColor {
-            result["color"] = Self.toHex(color)
-        } else {
-            result["color"] = NSNull()
+        // safeAreaInsets / windowScene / statusBarManager 都是 UIKit 主线程 API。
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                call.reject("Plugin deallocated")
+                return
+            }
+            var result: [String: Any] = [
+                "style": self.currentStyle,
+                "height": self.statusBarHeight(),
+                "usingOverlay": self.backgroundView != nil,
+                "overlayInEdgeToEdge": self.overlayInEdgeToEdge,
+                // WebView 从 y=0 开始即视为内容铺到状态栏下（与 WebViewToEdge 的语义一致）
+                "edgeToEdge": (self.bridge?.webView?.frame.minY ?? -1) == 0
+            ]
+            if let color = self.currentColor {
+                result["color"] = Self.toHex(color)
+            } else {
+                result["color"] = NSNull()
+            }
+            call.resolve(result)
         }
-        call.resolve(result)
     }
 
     // MARK: - Background layer

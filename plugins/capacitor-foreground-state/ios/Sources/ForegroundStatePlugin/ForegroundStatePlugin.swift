@@ -101,8 +101,11 @@ public class ForegroundStatePlugin: CAPPlugin, CAPBridgedPlugin {
             lastBackgroundAt = now
             backgroundDuration = 0
         }
-        if state == "background", newState == "active" {
-            backgroundDuration = lastBackgroundAt > 0 ? now - lastBackgroundAt : 0
+        // iOS 的回前台路径是 background -> inactive(willEnterForeground) -> active；
+        // 到 active 时 state 已经是 inactive，不能再判断 state == "background"。
+        if newState == "active", lastBackgroundAt > 0 {
+            backgroundDuration = now - lastBackgroundAt
+            lastBackgroundAt = 0
         }
         state = newState
         changedAt = now

@@ -562,6 +562,7 @@ public class LiveUpdatePlugin: CAPPlugin, CAPBridgedPlugin {
         var files = 0
         var bytes = 0
         var entries: [String] = []
+        var hasIndexHtml = false
         if shaMatches {
             let target = FileManager.default.temporaryDirectory
                 .appendingPathComponent("lu-verify-\(UUID().uuidString)")
@@ -569,6 +570,8 @@ public class LiveUpdatePlugin: CAPPlugin, CAPBridgedPlugin {
                 try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
                 let archive = try ZipArchive(data: zipData)
                 let extracted = try archive.extractAll(to: target)
+                hasIndexHtml = FileManager.default.fileExists(
+                    atPath: target.appendingPathComponent("index.html").path)
                 files = extracted.files
                 bytes = extracted.bytes
                 entries = listFiles(in: target, prefix: "", limit: 100)
@@ -579,7 +582,9 @@ public class LiveUpdatePlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         var result: [String: Any] = [
-            "valid": shaMatches && signatureValid != false && files > 0,
+            // 和下载安装路径一致：没有 index.html 的包不算有效（否则发布前自检会漏过坏包）。
+            "valid": shaMatches && signatureValid != false && files > 0 && hasIndexHtml,
+            "hasIndexHtml": hasIndexHtml,
             "sha256": digest,
             "files": files,
             "bytes": bytes,

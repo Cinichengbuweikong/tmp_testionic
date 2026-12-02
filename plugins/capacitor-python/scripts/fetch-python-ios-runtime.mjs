@@ -19,7 +19,7 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -95,6 +95,26 @@ try {
   // 1) xcframework（静态 libPython + 头文件 + lib-dynload）
   if (await exists(xcframeworkDir)) await rm(xcframeworkDir, { recursive: true, force: true });
   await cp(extracted, xcframeworkDir, { recursive: true });
+  // 官方 tar 里的 libpython3.11.dylib 是**绝对路径 symlink**，指向解压临时目录；
+  // 临时目录删掉后 symlink 就断了，`npx cap sync ios` 扫描到会直接 ENOENT。
+  // 改成指向同 slice 内 Python.framework/Python 的相对链接。
+  for (const slice of ['ios-arm64', 'ios-arm64_x86_64-simulator']) {
+    const link = join(xcframeworkDir, slice, 'lib', 'libpython3.11.dylib');
+    let isLink = false;
+    try {
+      isLink = (await lstat(link)).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (isLink) {
+      const target = join(xcframeworkDir, slice, 'Python.framework', 'Python');
+      if (!(await exists(target))) {
+        throw new Error(`Python.xcframework 缺 framework 二进制：${target}`);
+      }
+      await rm(link, { force: true });
+      await symlink('../Python.framework/Python', link);
+    }
+  }
   console.log('[python-ios] Python.xcframework copied');
 
   // 2) 裁剪 stdlib 并放进 SPM 资源目录（SWIFT_PACKAGE 的 Bundle.module 能定位到）

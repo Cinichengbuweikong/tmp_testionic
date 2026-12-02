@@ -157,8 +157,13 @@ public class SecureStoragePlugin: CAPPlugin, CAPBridgedPlugin {
 
         var attributes = baseQuery(key)
         attributes[kSecValueData as String] = data
-        if requireBiometric, let control = makeAccessControl() {
-            // 有 ACL 时不能再设置 kSecAttrAccessible（可访问性已写进 ACL）
+        if requireBiometric {
+            // 绝不能因为 ACL 创建失败就静默降级成普通条目：那会让调用方以为受生物识别保护。
+            guard let control = makeAccessControl() else {
+                call.reject("BIOMETRY_ACL_UNAVAILABLE: 无法创建生物识别 ACL（设备未设密码或受策略限制）",
+                            "BIOMETRY_ACL_UNAVAILABLE")
+                return
+            }
             attributes[kSecAttrAccessControl as String] = control
         } else {
             attributes[kSecAttrAccessible as String] = accessibility(call.getString("accessibility"))
@@ -175,6 +180,14 @@ public class SecureStoragePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc public func get(_ call: CAPPluginCall) {
+        // Keychain 读取（尤其带生物识别的条目）会同步等待 Face ID/Touch ID，
+        // 不能在 Capacitor 的串行 bridge 队列上做，否则整个 App 的插件调用都会排队。
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.getInternal(call)
+        }
+    }
+
+    private func getInternal(_ call: CAPPluginCall) {
         guard let key = call.getString("key"), !key.isEmpty else {
             call.reject("key 不能为空", "INVALID_KEY")
             return
@@ -290,9 +303,9 @@ public class SecureStoragePlugin: CAPPlugin, CAPBridgedPlugin {
         let type = available ? biometryTypeName(context.biometryType) : "none"
         // "有没有录入" ≠ "设备有没有硬件"：biometryNotAvailable（无硬件/模拟器没开 Face ID）
         // 与 biometryNotEnrolled（没录入）都必须报 enrolled:false，避免"已录入但不可用"的矛盾状态。
-        let notEnrolled = authError?.code == LAError.biometryNotEnrolled.rawValue
-            || authError?.code == LAError.biometryNotAvailable.rawValue
-        let enrolled = available || !notEnrolled
+        // 只有 canEvaluatePolicy 成功才算 enrolled：passcodeNotSet / biometryNotAvailable
+        // 都不能报"已录入"，否则会误导用户去重新录指纹。
+        let enrolled = available
         var result: [String: Any] = [
             "available": available,
             "type": type,
@@ -336,8 +349,6 @@ public class SecureStoragePlugin: CAPPlugin, CAPBridgedPlugin {
         var authError: NSError?
         let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError)
         let type = available ? biometryTypeName(context.biometryType) : "none"
-        let notEnrolled = authError?.code == LAError.biometryNotEnrolled.rawValue
-            || authError?.code == LAError.biometryNotAvailable.rawValue
         call.resolve([
             "platform": "ios",
             "backend": "Keychain (kSecClassGenericPassword)",
@@ -345,7 +356,7 @@ public class SecureStoragePlugin: CAPPlugin, CAPBridgedPlugin {
             "biometry": [
                 "available": available,
                 "type": type,
-                "enrolled": available || !notEnrolled
+                "enrolled": available
             ]
         ])
     }

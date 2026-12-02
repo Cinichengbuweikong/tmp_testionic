@@ -85,6 +85,7 @@ public class NativeFilesPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     private var pendingPick: CAPPluginCall?
     private var pendingKind: PickKind = .files
     private var bookmarks: [String: Data] = [:]
+    private let bookmarkLock = NSLock()
 
     // ================================================================ 生命周期
 
@@ -111,6 +112,11 @@ public class NativeFilesPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
             }
             guard let host = self.bridge?.viewController else {
                 call.reject("BRIDGE_UNAVAILABLE")
+                return
+            }
+            // 已有 modal 时 present 不会回调 delegate，pendingPick 会永久占住。
+            guard host.presentedViewController == nil else {
+                call.reject("PICKER_BUSY: another view controller is presented", "PICKER_BUSY")
                 return
             }
             let types: [UTType] = kind == .folders ? [.folder] : [.item]
@@ -636,15 +642,26 @@ public class NativeFilesPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
+            bookmarkLock.lock()
             bookmarks[path] = data
-            persistBookmarks()
+            let snapshot = bookmarks
+            bookmarkLock.unlock()
+            persistBookmarks(snapshot)
         } catch {
             CAPLog.print("[NativeFiles] cannot create bookmark for \(path): \(error.localizedDescription)")
         }
     }
 
-    private func persistBookmarks() {
-        UserDefaults.standard.set(bookmarks, forKey: Self.bookmarksKey)
+    private func persistBookmarks(_ snapshot: [String: Data]? = nil) {
+        let value: [String: Data]
+        if let snapshot = snapshot {
+            value = snapshot
+        } else {
+            bookmarkLock.lock()
+            value = bookmarks
+            bookmarkLock.unlock()
+        }
+        UserDefaults.standard.set(value, forKey: Self.bookmarksKey)
     }
 
     private static func loadBookmarks() -> [String: Data] {
@@ -663,9 +680,12 @@ public class NativeFilesPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     /// 找到**最长的已授权祖先路径**（用户可能拼了子路径）。
     private func scopedAncestor(for url: URL) -> (URL, Data)? {
         let target = url.standardizedFileURL.path
+        bookmarkLock.lock()
+        let snapshot = bookmarks
+        bookmarkLock.unlock()
         var bestPath: String?
         var bestData: Data?
-        for (path, data) in bookmarks {
+        for (path, data) in snapshot {
             if target == path || target.hasPrefix(path + "/") {
                 if bestPath == nil || path.count > bestPath!.count {
                     bestPath = path

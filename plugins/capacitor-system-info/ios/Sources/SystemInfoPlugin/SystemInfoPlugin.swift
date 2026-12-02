@@ -102,8 +102,15 @@ public class SystemInfoPlugin: CAPPlugin, CAPBridgedPlugin {
         let bounds = screen.bounds
         let rate = refreshRate(screen)
 
+        // nativeBounds 恒为竖屏坐标系，不随旋转变化；横屏时要交换宽高，
+        // 才能和 css（bounds 随方向旋转）保持 px = css * scale 的自洽关系。
+        var pxWidth = Double(screen.nativeBounds.width)
+        var pxHeight = Double(screen.nativeBounds.height)
+        if bounds.width > bounds.height, pxHeight > pxWidth {
+            swap(&pxWidth, &pxHeight)
+        }
         call.resolve([
-            "px": ["width": Double(screen.nativeBounds.width), "height": Double(screen.nativeBounds.height)],
+            "px": ["width": pxWidth, "height": pxHeight],
             "css": ["width": Double(bounds.width), "height": Double(bounds.height)],
             "orientation": bounds.width > bounds.height ? "landscape" : "portrait",
             "rotationDegrees": rotationDegrees(),
@@ -267,9 +274,11 @@ public class SystemInfoPlugin: CAPPlugin, CAPBridgedPlugin {
         let device = UIDevice.current
         device.isBatteryMonitoringEnabled = true
         let batteryLevel = device.batteryLevel
+        // batteryState 也必须在关闭监控**之前**读，否则会变回 .unknown。
+        let batteryState = device.batteryState
         device.isBatteryMonitoringEnabled = false
-        let level = batteryLevel < 0 ? -1 : Int(batteryLevel * 100)
-        let charging = device.batteryState == .charging || device.batteryState == .full
+        let level = batteryLevel < 0 ? -1 : Int((batteryLevel * 100).rounded())
+        let charging = batteryState == .charging || batteryState == .full
         call.resolve(["level": level, "charging": charging])
     }
 

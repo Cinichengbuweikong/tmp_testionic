@@ -44,6 +44,7 @@ enum ZipError: LocalizedError {
 final class ZipArchive {
     private static let maxEntries = 5000
     private static let maxTotalBytes = 200 * 1024 * 1024
+    private static let maxEntryBytes = 64 * 1024 * 1024
 
     private let bytes: [UInt8]
     let entries: [ZipEntry]
@@ -165,6 +166,11 @@ final class ZipArchive {
                 withIntermediateDirectories: true
             )
 
+            // 先按声明的 uncompressedSize 拒绝异常条目，别等 inflate 分配了 GB 级缓冲才检查。
+            if entry.uncompressedSize > ZipArchive.maxEntryBytes
+                || totalBytes + entry.uncompressedSize > ZipArchive.maxTotalBytes {
+                throw ZipError.tooLarge("条目 \(entry.name) 解压后过大（\(entry.uncompressedSize) 字节）")
+            }
             let payload = try payload(for: entry)
             if entry.uncompressedSize != payload.count {
                 throw ZipError.invalidArchive("\(entry.name) 解压后大小 \(payload.count) != \(entry.uncompressedSize)")

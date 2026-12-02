@@ -254,6 +254,7 @@ private final class HTTPConnection {
     private var uploadTargetURL: URL?
     private var finished = false
     private var authenticated = false
+    private var timeoutWork: DispatchWorkItem?
 
     init(
         connection: NWConnection,
@@ -288,10 +289,24 @@ private final class HTTPConnection {
             }
         }
         connection.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + Limits.receiveTimeout) { [weak self] in
-            guard let self = self, !self.finished else { return }
+        armTimeout()
+    }
+
+    /// 空闲超时：每收到一块上传数据就重挂；一旦开始回响应就取消。
+    /// 以前是连接建立后固定 20s，会把 >20s 的大文件上传/下载全部误杀。
+    private func armTimeout() {
+        timeoutWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.finished, self.phase != .sending else { return }
             self.sendAndClose(status: 408, reason: "Request Timeout", json: ["error": "timeout"], origin: nil)
         }
+        timeoutWork = work
+        queue.asyncAfter(deadline: .now() + Limits.receiveTimeout, execute: work)
+    }
+
+    private func disarmTimeout() {
+        timeoutWork?.cancel()
+        timeoutWork = nil
     }
 
     func shutdown() {
@@ -308,6 +323,7 @@ private final class HTTPConnection {
                 return
             }
             if let data = data, !data.isEmpty {
+                self.armTimeout()
                 self.handleReceived(data)
             }
             if isComplete && !self.finished {
@@ -834,6 +850,7 @@ private final class HTTPConnection {
         }
         let head = Self.responseHeader(status: partial ? 206 : 200, reason: partial ? "Partial Content" : "OK", headers: extra, origin: origin)
         phase = .sending
+        disarmTimeout()
         connection.send(content: head, completion: .contentProcessed { [weak self] error in
             guard let self = self else { return }
             if error != nil {
@@ -916,6 +933,7 @@ private final class HTTPConnection {
         ]
         let head = Self.responseHeader(status: status, reason: reason, headers: extra, origin: origin)
         phase = .sending
+        disarmTimeout()
         connection.send(content: head, completion: .contentProcessed { [weak self] error in
             guard let self = self else { return }
             if error != nil {
@@ -936,6 +954,7 @@ private final class HTTPConnection {
         }
         let head = Self.responseHeader(status: status, reason: reason, headers: [:], origin: origin)
         phase = .sending
+        disarmTimeout()
         connection.send(content: head, completion: .contentProcessed { [weak self] _ in
             self?.finish()
         })
@@ -966,6 +985,7 @@ private final class HTTPConnection {
         }
         finished = true
         phase = .done
+        disarmTimeout()
         try? uploadHandle?.close()
         uploadHandle = nil
         connection.cancel()

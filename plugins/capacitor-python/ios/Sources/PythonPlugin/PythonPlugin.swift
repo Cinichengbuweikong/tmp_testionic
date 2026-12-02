@@ -57,6 +57,8 @@ public class PythonPlugin: CAPPlugin, CAPBridgedPlugin, PythonEngineDelegate {
             "platform": "ios",
             "engine": "native",
             "systemVersion": UIDevice.current.systemVersion,
+            // TS 的 PythonNativeInfo 必填字段；iOS 上就是系统版本（WKWebView 与系统同步）
+            "webViewVersion": UIDevice.current.systemVersion,
             "supported": true
         ]
         if engine.isStarted {
@@ -160,6 +162,11 @@ public class PythonPlugin: CAPPlugin, CAPBridgedPlugin, PythonEngineDelegate {
     @objc public func run(_ call: CAPPluginCall) {
         guard let sessionId = call.getString("sessionId") else {
             call.reject("sessionId is required")
+            return
+        }
+        // 和 exec 一样先校验会话：否则已 terminate 的 id 会创建幽灵 globals。
+        guard engine.session(id: sessionId) != nil else {
+            call.reject("SESSION_NOT_FOUND: \(sessionId)", "SESSION_NOT_FOUND")
             return
         }
         let code = call.getString("code") ?? ""
