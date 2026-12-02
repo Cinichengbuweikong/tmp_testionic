@@ -313,8 +313,56 @@ const share = await Linux.getShareDir();
 ### 3.7 `reset({ deleteDisk?, deleteRootfs? })`
 
 - Android：重建 VM/删 `disk.img`；
-- iOS：只删文件 + 杀 shell；**已 boot 时 `deleteRootfs:true` 会被拒绝**
-  （`RESTART_APP_REQUIRED`），需要重启 App 后再删。
+- iOS：只删文件 + 杀 shell，**不会重新 boot**。boot 是进程级一次性初始化，所以
+  `deleteRootfs:true` 在“已 boot”的进程里会被拒绝（`RESTART_APP_REQUIRED`）。
+
+#### iOS 的状态与可执行的操作
+
+| 当前 `capish_start_state()` | 含义 | `reset({deleteRootfs:true})` |
+|---|---|---|
+| 0 | idle：App 刚启动，还没 boot | ✅ 允许；下次 `start()` 会重新解包 |
+| 1 | booting | ❌ `BUSY_STARTING`（等 start 完成） |
+| 2 | ready：boot 过（即使已经 `stop()`） | ❌ `RESTART_APP_REQUIRED`，必须杀掉 App 重开 |
+| 3 | failed：上次 boot 失败 | ⚠️ 代码会复位状态并删文件，但 iSH 可能只初始化了一半；建议重启 App |
+
+**删除并重建 iOS rootfs 的完整流程：**
+
+1. 从系统任务管理器**杀掉 App**（不是只 `stop()`）；
+2. 重新打开 App，**不要先 `start()`**；
+3. 调用：
+   ```ts
+   await Linux.reset({ deleteRootfs: true, deleteDisk: true });
+   ```
+   会删除：
+   - `Documents/linuxvm/ish-root`（客户机 `/`）
+   - `Documents/linuxvm/.rootfs-ok`（解包 marker）
+   - `Documents/linuxvm/boot.log`
+   - 不会删除 `Documents/linuxvm/share` 和 rootfs 源包；
+4. 再调用 `start()`，插件会重新解包 rootfs、重新 boot：
+   ```ts
+   await Linux.start({ bootTimeoutMs: 180000 });
+   await Linux.exec({ command: 'echo REBUILT-$((5+5))' }); // REBUILT-10
+   ```
+5. 如果 `reset()` 仍抛 `RESTART_APP_REQUIRED`，说明当前进程已经 boot 过，回到第 1 步。
+
+**只清运行时、保留 rootfs：**
+
+```ts
+await Linux.reset({ deleteRootfs: false, deleteDisk: true });
+```
+
+这会杀 shell、删 `boot.log`，保留 `ish-root`；之后 `start()` 只重新拉 shell，不会重新解包。
+
+**实测（iOS 26.5 模拟器）：**
+
+- 未 boot 时 `reset({deleteRootfs:true, deleteDisk:true})` → 删除 3 个路径，释放约 8.6MB；
+- 随后 `start()` → 重新解包 + boot，`shellPid:2`；
+- `exec('echo REBUILT-$((5+5))')` → `REBUILT-10`；
+- 已 boot 时再 `reset({deleteRootfs:true})` → `RESTART_APP_REQUIRED`。
+
+**为什么不支持进程内重建：** iSH 的 `mount_root` / `become_first_process` 只能做一次；
+同一进程二次 boot 未验证，可能直接崩 App。iOS 也不允许 App 自己终止/重启，所以只能由
+用户手动杀 App 后再 reset。
 
 ### 3.8 `getInfo()` / `getStatus()`
 
@@ -409,7 +457,7 @@ QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=host0`，客户机 `/in
 
 - **隔离 `none`**：客户机用户态程序崩溃通常只死该任务；但 iSH `die()`/assert/
   内核级 panic 会 abort 宿主进程，App 一起挂；guest 吃满内存可能被 iOS jetsam 杀；
-- **boot 一次性**：已 boot 后不能换/重解 rootfs；`reset({deleteRootfs:true})` 被拒；
+- **boot 一次性**：已 boot 后不能换/重解 rootfs；`reset({deleteRootfs:true})` 被拒，需杀 App 重开（流程见 3.7）；
 - **无 `vmState/vmExited/engineLog`**：只能轮询 `getStatus()`；
 - **stderr 合并**：`exec().stderr` 恒为空；
 - **exec 并发 BUSY**；
