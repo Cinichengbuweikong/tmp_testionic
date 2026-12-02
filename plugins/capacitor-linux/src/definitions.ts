@@ -190,9 +190,13 @@ export interface LinuxWriteOptions {
 /**
  * `sendKey()` 支持的按键名。
  *
- * - `ctrl+a` … `ctrl+z`：终端控制字符（Ctrl-C = `0x03`、Ctrl-D = `0x04`、Ctrl-Z = `0x1a` …），
+ * - `ctrl+a` … `ctrl+z`：终端控制字符（Ctrl-C = `0x03`、Ctrl-D = `0x04`、
+ *   Ctrl-Y = `0x19`（readline 的 yank）、Ctrl-Z = `0x1a` …），
  *   这些是**真正的**控制字节：客户机 tty 会把 Ctrl-C 变成 SIGINT 交给前台进程组，
  *   所以能中断 `sleep`/`node`/`cat` 这类正在运行的程序；
+ * - `f1` … `f12` 是 xterm 标准序列（F1–F4 = `ESC OP…OS`，F5–F12 = `ESC[15~…24~`）；
+ * - `pause` / `break` 没有统一序列，插件约定：pause = `0x13`（Ctrl-S/XOFF），
+ *   break = `0x03`（Ctrl-C/SIGINT，和 Windows 控制台的 Break 语义一致）；
  * - 光标/编辑键是 xterm 序列（`ESC[A` 一类），客户机 `TERM=xterm-256color`；
  * - `enter` 发的是 `\r`（CR，就是真实终端回车发的东西，客户机 `ICRNL` 会转成 `\n`）。
  */
@@ -229,6 +233,8 @@ export type LinuxKeyName =
   | 'backspace'
   | 'escape'
   | 'space'
+  | 'pause'
+  | 'break'
   | 'up'
   | 'down'
   | 'left'

@@ -40,6 +40,8 @@ export const LINUX_KEY_NAMES: LinuxKeyName[] = [
   'backspace',
   'escape',
   'space',
+  'pause',
+  'break',
   'up',
   'down',
   'left',
@@ -72,6 +74,7 @@ export const LINUX_KEY_NAMES: LinuxKeyName[] = [
 export const LINUX_COMMON_KEYS: LinuxKeyName[] = [
   'ctrl+c',
   'ctrl+d',
+  'ctrl+y',
   'ctrl+z',
   'ctrl+l',
   'tab',

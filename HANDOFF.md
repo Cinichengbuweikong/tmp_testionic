@@ -124,6 +124,25 @@
 - **实测**：`cat` → `line-ABC` → `Ctrl-D` → 回到 `root@alpine:/#`，接着 `echo AFTER-CAT1`
   正常执行；`read` 的 EOF、python3 REPL 都不受影响。
 
+### 追加（2026-12-02 10:40）：sendKey 补齐 Ctrl+Y / F1–F12 / Pause·Break / 编辑键
+
+- **iOS 之前缺键**：`LinuxPlugin.keyBytes()` 只有 enter/tab/backspace/esc/space/方向/home/end +
+  `ctrl+a…z`；Android 的 `LinuxVm.keyBytes()` 本来就有 F1–F12、翻页、insert/delete 等。
+- **iOS 现在补齐到与 Android 逐字节一致**：
+  - `shift+tab`/`backtab` = `ESC[Z`；`pageup`/`pgup` = `ESC[5~`；`pagedown`/`pgdn` = `ESC[6~`；
+  - `insert`/`ins` = `ESC[2~`；`delete`/`del` = `ESC[3~`；
+  - `f1`–`f4` = `ESC O P/Q/R/S`；`f5`–`f12` = `ESC[15~ / 17~ / 18~ / 19~ / 20~ / 21~ / 23~ / 24~`；
+  - 另外补了 `ctrl+@` / `ctrl+space` = NUL（Android 早就有）。
+  - Ctrl+Y 两端都是 `0x19`（readline 的 yank 字节）。
+- **Pause / Break**：终端没有统一序列，插件约定 `pause = 0x13`（Ctrl-S/XOFF）、
+  `break = 0x03`（Ctrl-C/SIGINT，和 Windows 控制台的 Break 语义一致）；Android/iOS 都加了。
+- 演示页常用键条加了 `ctrl+y`；`LINUX_KEY_NAMES` 增加 `pause` / `break`。
+- **iOS 实测（模拟器）**：`stty raw; dd | od` 抓到
+  `19 1b 5b 31 35 7e 1b 5b 32 7e 1b 5b 33 7e 1b 1b 5b 48 1b 5b 46 1b 5b 35 7e 1b 5b 36 7e`
+  （Ctrl+Y / F5 / Insert / Delete / Esc / Home / End / PgUp / PgDn）；pause 单独抓到 `13`；
+  break 成功打断 `sleep 20` 并回到提示符。**Android 侧未编译**（本机没有 Android 环境），
+  代码与 iOS 对齐，待真机验证。
+
 ### 改动清单（2026-12-02）
 
 | 文件 | 改了什么 |

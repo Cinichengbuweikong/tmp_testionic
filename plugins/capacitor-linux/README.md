@@ -225,16 +225,19 @@ interface LinuxCapabilities {
 ```ts
 await Linux.sendKey({ key: 'ctrl+c' });          // 0x03 -> 客户机 tty 给前台进程组发 SIGINT
 await Linux.sendKey({ key: 'ctrl+d' });          // 0x04 -> EOF
+await Linux.sendKey({ key: 'ctrl+y' });          // 0x19 -> readline yank
+await Linux.sendKey({ key: 'f5' });              // ESC[15~
 await Linux.sendKey({ key: 'up', repeat: 3 });   // ESC[A x3（xterm 序列）
 await Linux.sendKey({ key: 'tab' });             // 命令补全
 ```
 
 | 分组 | 键名 |
 |---|---|
-| 控制键 | `ctrl+a` … `ctrl+z`（终端控制字符：Ctrl-C=0x03、Ctrl-D=0x04、Ctrl-Z=0x1a、Ctrl-L=0x0c…） |
+| 控制键 | `ctrl+a` … `ctrl+z`（终端控制字符：Ctrl-C=0x03、Ctrl-D=0x04、Ctrl-Y=0x19(yank)、Ctrl-Z=0x1a、Ctrl-L=0x0c…） |
 | 编辑键 | `enter`(CR)、`tab`、`shift+tab`、`backspace`(0x7f)、`escape`、`space` |
 | 光标/翻页 | `up` `down` `left` `right` `home` `end` `pageup` `pagedown` `insert` `delete` |
-| 功能键 | `f1` … `f12` |
+| 功能键 | `f1` … `f12`（xterm 序列：F1–F4=`ESC O P…S`，F5–F12=`ESC [ 15~…24~`） |
+| 特殊 | `pause`（0x13 / Ctrl-S / XOFF）、`break`（0x03 / Ctrl-C / SIGINT；终端里没有统一的 Break 序列，这是插件约定） |
 
 - 键名大小写不敏感；还接受别名 `return`/`esc`/`pgup`/`pgdn`/`del`/`ins`。
 - `repeat` 默认 1，最大 100（多次发送之间隔 30ms，避免 TUI 里被合并成一次按键）。

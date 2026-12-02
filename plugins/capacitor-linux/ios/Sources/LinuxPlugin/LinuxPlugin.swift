@@ -500,19 +500,45 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         switch key {
         case "enter", "return": return [0x0d]
         case "tab": return [0x09]
-        case "backspace": return [0x7f]
+        case "shift+tab", "backtab": return Array("\u{1b}[Z".utf8)
+        case "backspace", "bs": return [0x7f]
         case "esc", "escape": return [0x1b]
         case "space": return [0x20]
+        // Pause/Break 在终端里没有统一序列：这里用历史约定 + Windows 控制台语义。
+        // pause = XOFF (Ctrl+S)，break = SIGINT (Ctrl+C)
+        case "pause": return [0x13]
+        case "break": return [0x03]
         case "up": return Array("\u{1b}[A".utf8)
         case "down": return Array("\u{1b}[B".utf8)
         case "right": return Array("\u{1b}[C".utf8)
         case "left": return Array("\u{1b}[D".utf8)
         case "home": return Array("\u{1b}[H".utf8)
         case "end": return Array("\u{1b}[F".utf8)
+        case "pageup", "pgup": return Array("\u{1b}[5~".utf8)
+        case "pagedown", "pgdn": return Array("\u{1b}[6~".utf8)
+        case "insert", "ins": return Array("\u{1b}[2~".utf8)
+        case "delete", "del": return Array("\u{1b}[3~".utf8)
+        // xterm 的标准 F 键序列（与 Android 侧 LinuxVm.keyBytes() 逐字节一致）
+        case "f1": return Array("\u{1b}OP".utf8)
+        case "f2": return Array("\u{1b}OQ".utf8)
+        case "f3": return Array("\u{1b}OR".utf8)
+        case "f4": return Array("\u{1b}OS".utf8)
+        case "f5": return Array("\u{1b}[15~".utf8)
+        case "f6": return Array("\u{1b}[17~".utf8)
+        case "f7": return Array("\u{1b}[18~".utf8)
+        case "f8": return Array("\u{1b}[19~".utf8)
+        case "f9": return Array("\u{1b}[20~".utf8)
+        case "f10": return Array("\u{1b}[21~".utf8)
+        case "f11": return Array("\u{1b}[23~".utf8)
+        case "f12": return Array("\u{1b}[24~".utf8)
         default:
-            if key.hasPrefix("ctrl+"), let c = key.dropFirst(5).first, let ascii = c.asciiValue,
-               ascii >= 97, ascii <= 122 {
-                return [ascii - 96]      // ctrl+a = 0x01 … ctrl+z = 0x1a
+            if key.hasPrefix("ctrl+"), key.count == 6, let c = key.dropFirst(5).first {
+                if c == "@" || c == " " {
+                    return [0x00]        // ctrl+@ / ctrl+space = NUL
+                }
+                if let ascii = c.asciiValue, ascii >= 97, ascii <= 122 {
+                    return [ascii - 96]  // ctrl+a=0x01 … ctrl+y=0x19（yank）… ctrl+z=0x1a
+                }
             }
             return nil
         }

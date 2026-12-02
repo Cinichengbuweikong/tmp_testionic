@@ -1171,6 +1171,13 @@ public class LinuxVm {
      *
      * @return the sequence, or {@code null} when the name is unknown
      */
+    /**
+     * 按键名 -> 终端字节序列（与 iOS 的 LinuxPlugin.keyBytes() 保持一致）。
+     *
+     * - `ctrl+a` … `ctrl+z` 由下面的通用分支覆盖：Ctrl+Y = 0x19（readline 的 yank 字节）；
+     * - `f1` … `f12` 用 xterm 序列：F1–F4 = `ESC O P/Q/R/S`，F5–F12 = `ESC [ 15~/17~/…/24~`；
+     * - 别名：`return` / `esc` / `bs` / `pgup` / `pgdn` / `ins` / `del` / `backtab`。
+     */
     public static byte[] keyBytes(String rawKey) {
         if (rawKey == null) {
             return null;
@@ -1202,6 +1209,12 @@ public class LinuxVm {
                 return new byte[]{0x1b};
             case "space":
                 return new byte[]{0x20};
+            // Pause/Break 在终端里没有统一序列：这里用历史约定 + Windows 控制台语义。
+            // pause = XOFF (Ctrl+S)，break = SIGINT (Ctrl+C)
+            case "pause":
+                return new byte[]{0x13};
+            case "break":
+                return new byte[]{0x03};
             case "up":
                 return new byte[]{0x1b, '[', 'A'};
             case "down":
