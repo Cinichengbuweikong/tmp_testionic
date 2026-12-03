@@ -6,7 +6,7 @@
 | 平台 | 引擎 | 隔离 | 状态 |
 |---|---|---|---|
 | Android | QEMU TCG（独立进程） | `process`：客户机崩溃不拖垮 App | ✅ 真机实测 |
-| iOS | iSH-ARM64（App 进程内） | `none`：iSH/内核级崩溃会带走 App | ✅ 模拟器实测（真机待回归） |
+| iOS | iSH-ARM64（App 进程内 是一个已用在生产环境的 有万级用户的 App (OpenMinis) 所使用的框架 - https://zhuanlan.zhihu.com/p/2045570157783807562） | `none`：iSH/内核级崩溃会带走 App | ✅ 模拟器实测（真机待回归） |
 | Web | 无 | — | ❌ `UNSUPPORTED_PLATFORM` |
 
 - Android：Alpine **3.23.8** / kernel **6.18.65** / QEMU **11.1.3**，只支持 `arm64-v8a`，

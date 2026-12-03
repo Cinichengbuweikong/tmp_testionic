@@ -819,6 +819,244 @@ async function runFinalProbe() {
   return { done: true, totalMs: Date.now() - t0 };
 }
 
+
+/**
+ * Ctrl-C 之后控制台失效的诊断探针（VITE_AUTOTEST_ONLY=diag）。
+ * 目标：判断是"shell 死了"还是"exec 的标记通道坏了"，并找出哪种恢复动作有效。
+ */
+async function runInterruptDiag() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_DIAG ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 600));
+  };
+  const chunks = [];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+  try {
+    await Linux.addListener('consoleOutput', (ev) => {
+      if (chunks.length < 4000) chunks.push(ev.data);
+    });
+  } catch (e) {
+    log('listener_ERROR', String((e && e.message) || e));
+  }
+  const mark = () => chunks.length;
+  const since = (n) => chunks.slice(n).join('').slice(-400);
+
+  // 0) 基线：一次正常 exec
+  try {
+    const r = await Linux.exec({ command: 'echo BASE-$((1+1))', timeoutMs: 20000 });
+    log('0.baseline_exec', { code: r.code, out: r.stdout });
+  } catch (e) {
+    log('0.baseline_exec_ERROR', String((e && e.message) || e));
+  }
+
+  // 1) 跑一个长命令，2 秒后 Ctrl-C
+  let ctrlc = null;
+  try {
+    const p = Linux.exec({ command: 'sleep 25', timeoutMs: 60000 });
+    await sleep(2000);
+    const m = mark();
+    await Linux.sendKey({ key: 'ctrl+c' });
+    const r = await p;
+    ctrlc = { code: r.code, interrupted: r.interrupted, durationMs: r.durationMs };
+    await sleep(600);
+    log('1.after_ctrlc_exec', ctrlc);
+    log('1.console_after_ctrlc', since(m));
+  } catch (e) {
+    log('1.ctrlc_ERROR', String((e && e.message) || e));
+  }
+
+  // 2) shell 是否还活着：直接 write 一条普通命令，看 console 有没有回显/输出
+  try {
+    const m = mark();
+    await Linux.write({ data: 'echo ALIVE-$((2+2))\n' });
+    await sleep(2500);
+    const out = since(m);
+    log('2.write_liveness', { sawAlive: out.indexOf('ALIVE-4') >= 0, window: out });
+  } catch (e) {
+    log('2.write_liveness_ERROR', String((e && e.message) || e));
+  }
+
+  // 3) 中断之后直接 exec
+  try {
+    const r = await Linux.exec({ command: 'echo EXEC1-$((3+3))', timeoutMs: 20000 });
+    log('3.exec_after_interrupt', { code: r.code, out: r.stdout, timedOut: r.timedOut });
+  } catch (e) {
+    log('3.exec_after_interrupt_ERROR', String((e && e.message) || e));
+  }
+
+  // 4) 恢复尝试 A：先 write 一个换行再 exec
+  try {
+    await Linux.write({ data: '\n' });
+    await sleep(500);
+    const r = await Linux.exec({ command: 'echo EXEC2-$((4+4))', timeoutMs: 20000 });
+    log('4.recover_newline', { code: r.code, out: r.stdout, timedOut: r.timedOut });
+  } catch (e) {
+    log('4.recover_newline_ERROR', String((e && e.message) || e));
+  }
+
+  // 5) 恢复尝试 B：再发一次 Ctrl-C + 换行再 exec
+  try {
+    await Linux.sendKey({ key: 'ctrl+c' });
+    await sleep(300);
+    await Linux.write({ data: '\n' });
+    await sleep(500);
+    const r = await Linux.exec({ command: 'echo EXEC3-$((5+5))', timeoutMs: 20000 });
+    log('5.recover_ctrlc', { code: r.code, out: r.stdout, timedOut: r.timedOut });
+  } catch (e) {
+    log('5.recover_ctrlc_ERROR', String((e && e.message) || e));
+  }
+
+  // 6) 恢复尝试 C：restart()（会重新拉起 shell）
+  try {
+    await Linux.restart({ bootTimeoutMs: 120000 });
+    await sleep(1500);
+    const r = await Linux.exec({ command: 'echo EXEC4-$((6+6))', timeoutMs: 25000 });
+    log('6.recover_restart', { code: r.code, out: r.stdout, timedOut: r.timedOut });
+  } catch (e) {
+    log('6.recover_restart_ERROR', String((e && e.message) || e));
+  }
+
+  log('7.status', await Linux.getStatus().then((x) => ({ state: x.state, running: x.running })).catch((e) => 'ERR ' + e));
+  return { done: true };
+}
+
+
+/** 中断恢复原语的隔离实验（VITE_AUTOTEST_ONLY=diag2）。 */
+async function runInterruptDiag2() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_DIAG2 ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 400));
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  // 触发一次"中断"：跑 sleep，2 秒后 Ctrl-C
+  async function interruptOnce() {
+    const p = Linux.exec({ command: 'sleep 25', timeoutMs: 60000 });
+    await sleep(2000);
+    await Linux.sendKey({ key: 'ctrl+c' });
+    const r = await p;
+    return { code: r.code, interrupted: r.interrupted, ms: r.durationMs };
+  }
+
+  async function tryExec(tag, timeoutMs) {
+    const t = Date.now();
+    try {
+      const r = await Linux.exec({ command: `echo OK-${tag}-$((8+1))`, timeoutMs: timeoutMs || 15000 });
+      log('exec.' + tag, { code: r.code, out: r.stdout, timedOut: r.timedOut, ms: Date.now() - t });
+      return !r.timedOut;
+    } catch (e) {
+      log('exec.' + tag + '_ERROR', String((e && e.message) || e).slice(0, 120));
+      return false;
+    }
+  }
+
+  // A: 中断后什么都不做，直接 exec
+  log('A.interrupt', await interruptOnce());
+  await tryExec('A_plain');
+
+  // 如果 A 已经成功，说明前一次的状态是特例；继续测其余
+  // B: 中断后只发裸换行 + 600ms
+  log('B.interrupt', await interruptOnce());
+  await Linux.write({ data: '\n' });
+  await sleep(600);
+  await tryExec('B_newline');
+
+  // C: 中断后只再发一次 Ctrl-C + 300ms
+  log('C.interrupt', await interruptOnce());
+  await Linux.sendKey({ key: 'ctrl+c' });
+  await sleep(300);
+  await tryExec('C_ctrlc');
+
+  // D: 中断后 Ctrl-C + 换行 + 600ms
+  log('D.interrupt', await interruptOnce());
+  await Linux.sendKey({ key: 'ctrl+c' });
+  await sleep(200);
+  await Linux.write({ data: '\n' });
+  await sleep(600);
+  await tryExec('D_both');
+
+  // E: 中断后等 3 秒什么都不做
+  log('E.interrupt', await interruptOnce());
+  await sleep(3000);
+  await tryExec('E_wait3s');
+
+  return { done: true };
+}
+
+
+/** 中断恢复：Ctrl-D 重开 shell（VITE_AUTOTEST_ONLY=diag3）。 */
+async function runInterruptDiag3() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_DIAG3 ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 320));
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  async function interruptOnce() {
+    const p = Linux.exec({ command: 'sleep 25', timeoutMs: 60000 });
+    await sleep(2000);
+    await Linux.sendKey({ key: 'ctrl+c' });
+    const r = await p;
+    return { code: r.code, interrupted: r.interrupted, ms: r.durationMs };
+  }
+
+  async function tryExec(tag, timeoutMs) {
+    const t = Date.now();
+    try {
+      const r = await Linux.exec({ command: `echo OK-${tag}-$((8+1))`, timeoutMs: timeoutMs || 12000 });
+      const ok = !r.timedOut && String(r.stdout || '').indexOf('OK-' + tag + '-9') >= 0;
+      log('exec.' + tag, { ok, code: r.code, out: (r.stdout || '').slice(0, 60), timedOut: r.timedOut, ms: Date.now() - t });
+      return ok;
+    } catch (e) {
+      log('exec.' + tag + '_ERROR', String((e && e.message) || e).slice(0, 120));
+      return false;
+    }
+  }
+
+  // F: 中断后发 Ctrl-D（EOF）-> 看门狗重开 shell -> 等 2s -> exec
+  log('F.interrupt', await interruptOnce());
+  await Linux.sendKey({ key: 'ctrl+d' });
+  await sleep(2000);
+  await tryExec('F_ctrld_2s');
+
+  // G: 同上，但只等 1.2s
+  log('G.interrupt', await interruptOnce());
+  await Linux.sendKey({ key: 'ctrl+d' });
+  await sleep(1200);
+  await tryExec('G_ctrld_1_2s');
+
+  // H: 连续两次 Ctrl-D（第一次可能被吃掉）
+  log('H.interrupt', await interruptOnce());
+  await Linux.sendKey({ key: 'ctrl+d' });
+  await sleep(400);
+  await Linux.sendKey({ key: 'ctrl+d' });
+  await sleep(1800);
+  await tryExec('H_ctrld_twice');
+
+  return { done: true };
+}
+
 export default {
   data() {
     return {
@@ -942,8 +1180,60 @@ export default {
       this.pyOutput = `[编辑器初始化失败] ${String((error && error.message) || error)}\n`;
     }
 
+    // 运行时探针模式：优先读 assets/autotest-mode.txt
+    // （构建期 VITE_AUTOTEST_ONLY 在本地偶发不生效，运行时文件更可靠、也免去重编 web）
+    let probeMode = (import.meta.env.VITE_AUTOTEST_ONLY || '');
+    console.log('PLUGIN_MODE_PRE ' + JSON.stringify(probeMode));
+    try {
+      // 带超时：Capacitor 的本地服务器对不存在的路径可能不响应，直接 await 会把
+      // 整个 mounted() 挂住（实测连日志都不打）。
+      const withTimeout = (p, ms) =>
+        Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+      const resp = await withTimeout(fetch('/autotest-mode.txt', { cache: 'no-store' }), 1200);
+      if (resp.ok) {
+        const text = (await withTimeout(resp.text(), 800)).trim();
+        if (text) probeMode = text;
+      }
+    } catch (e) {
+      console.log('PLUGIN_MODE_FETCH_ERR ' + String((e && e.message) || e));
+    }
+    console.log('PLUGIN_MODE ' + JSON.stringify(probeMode));
+
+    // Ctrl-D 重开 shell 实验：diag3
+    if (probeMode === 'diag3') {
+      try {
+        const r = await runInterruptDiag3();
+        console.log('PLUGIN_DIAG3 done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_DIAG3 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // 中断恢复原语隔离实验：VITE_AUTOTEST_ONLY=diag2
+    if (probeMode === 'diag2') {
+      try {
+        const r = await runInterruptDiag2();
+        console.log('PLUGIN_DIAG2 done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_DIAG2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // 中断诊断探针：VITE_AUTOTEST_ONLY=diag
+    if (probeMode === 'diag') {
+      try {
+        const r = await runInterruptDiag();
+        console.log('PLUGIN_DIAG done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_DIAG fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
     // 综合验收探针：VITE_AUTOTEST_ONLY=final
-    if ((import.meta.env.VITE_AUTOTEST_ONLY || '') === 'final') {
+    if (probeMode === 'final') {
       try {
         const r = await runFinalProbe();
         console.log('PLUGIN_FINAL done ' + JSON.stringify(r));
@@ -954,7 +1244,7 @@ export default {
     }
 
     // CI 提速：VITE_AUTOTEST_ONLY=linux 时只跑 Linux 探针，跳过其它插件的用例
-    if ((import.meta.env.VITE_AUTOTEST_ONLY || '') === 'linux') {
+    if (probeMode === 'linux') {
       const onlyResults = { ok: true, platform: Capacitor.getPlatform(), only: 'linux' };
       try {
         onlyResults.linuxIos = await runLinuxOnlyProbe();

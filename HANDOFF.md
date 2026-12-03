@@ -4,6 +4,54 @@
 > （例如“引擎不入库”“必须 fakefs”“iOS 不可用”）已经被后续工作推翻；若与本节或
 > 各插件 README 冲突，**以本节 + README 为准**。旧章节保留是为了记录“为什么”。
 
+## 2026-12-03 深夜：Ctrl-C 之后 exec 超时（Android）—— 未解决，附完整分析与规避
+
+### 现象
+
+```
+8.ctrl_c_exec       {"code":130,"interrupted":true,"durationMs":1765}   ✅ 打断正确
+8.after_interrupt   {"code":-1,"timedOut":true}                          ❌ 下一句 exec 超时
+```
+
+其余功能（未开机状态字段、启动、UTF-8、ANSI 跨 chunk、按键、apk add、端口转发）全部通过，
+见下方"综合验收"一节。
+
+### 已确认的事实（少走弯路）
+
+1. **不是 shell 死了就没人管**：客户机 `/init` 里有 `setsid -c sh -l` + 看门狗，
+   而且**看门狗已经放进独立会话**（`setsid sh /run/shell-loop.sh`），
+   Ctrl-C 打不到它 —— 这个改动本身是对的，但没能解决问题。
+2. **Ctrl-C 之后控制台的特征是"回显但不可执行"**：
+   `write('echo ALIVE-$((2+2))')` 在 console 里能看到这行文字，但没有 `ALIVE-4` 输出。
+   说明 tty 还在回显（内核行为），而**读它的 shell 已经不在/被停住**。
+3. **换行可以解锁**：中断后先 `write('\n')`、等 500ms，再 exec 就能成功（多次复现）。
+   但把它放进 `exec()` 的 pre-flight（`\n` + 600ms）**并不总是有效** —— 时序竞态。
+4. **另起一条串口给 exec 会导致 boot 卡住**（实测 `-serial` ×3 时 `start()` 等不到 READY），
+   所以"exec 专用 tty"这条路在这台机器上不可行，已回退。
+5. **`setsid` + `kill -9 -<pgroup>`** 的想法方向对，但在 busybox ash 的交互 shell 里
+   `$!`/pgroup 的取值不可靠，实测会把 shell 一起带走。
+
+### 当前推荐规避（用户可感知）
+
+- 中断后如果下一次 `exec()` 超时，调用 `restart()` 即可恢复（它会重新拉起 shell）；
+- 或者用 `kill(pid, 9)` 终止 `exec` 里的命令，而不是 Ctrl-C（那条路径不经过 tty，实测可靠）。
+
+### 下次要继续的话，建议的方向
+
+1. 在 `init.sh` 里把交互 shell 的**读循环**改成完全由脚本控制：例如
+   `while :; do sh -c 'stty -echo; read line; eval "$line"' ...`，把"读命令"和"执行命令"
+   分开，这样 Ctrl-C 只影响 `eval` 那一层；
+2. 或者走**文件通道**：宿主把命令写成 `<shareDir>/.capinux-exec/req.<id>`，
+   客户机守护进程轮询执行、把 `out/err/code` 写回 —— 完全绕开 tty 与信号，
+   最稳，但要改协议（约半天）。
+
+### 附带发现（小问题）
+
+`exec()` 的 stdout 偶尔会带上**命令行回显**的前半截（例如
+`f '\037E<id>:%d\037' "$c" >/dev/ttyAMA1` 之后才是真正的输出）。原因是控制台 shell
+的行编辑/回显与 BEGIN 标记竞争；不影响正常使用，但可以在解析时把 BEGIN 之前的内容
+严格丢弃（目前是按 BEGIN 切，个别 chunk 边界会漏）。
+
 ## 0. 一句话状态
 
 仓库已收尾：20 个插件完成 iOS 侧复查/修复/文档校准；`capacitor-linux` 的
