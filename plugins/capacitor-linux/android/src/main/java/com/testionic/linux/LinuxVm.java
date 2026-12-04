@@ -761,6 +761,10 @@ public class LinuxVm {
         if (!share.isDirectory()) {
             throw new IOException("cannot create share dir " + share);
         }
+        // 上一轮 exec 的投递文件（req-/out-/err-/code-/kill-/running-）如果残留，
+        // 客户机代理会去执行旧请求；崩溃退出时也可能留下垃圾，这里统一清掉。
+        cleanupExecDropDir();
+
         // Stale sockets from a previous run would make QEMU refuse to bind.
         for (File stale : new File[]{consoleSocketFile(), stderrSocketFile(), monitorSocketFile()}) {
             if (stale.exists() && !stale.delete()) {
@@ -1146,6 +1150,24 @@ public class LinuxVm {
                         + "或 /init 里的 exec-agent 没起来）");
     }
 
+    /** 清掉 exec 投递目录里的残留（只删我们自己的前缀，保留用户文件）。 */
+    private void cleanupExecDropDir() {
+        File dir = new File(shareDir(), ".capinux-exec");
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File f : files) {
+            String name = f.getName();
+            if (name.startsWith("req-") || name.startsWith("out-") || name.startsWith("err-")
+                    || name.startsWith("code-") || name.startsWith("kill-")
+                    || name.startsWith("running-")) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+
     /** exec 请求/结果的投放目录（9p 共享目录里的隐藏子目录）。 */
     private File execDropDir() {
         File dir = new File(shareDir(), ".capinux-exec");
@@ -1199,8 +1221,6 @@ public class LinuxVm {
         File code = new File(dir, "code-" + id);
         File kill = new File(dir, "kill-" + id);
 
-        String b64 = android.util.Base64.encodeToString(
-                command.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
 
         long t0 = System.currentTimeMillis();
         execInFlightId = id;
@@ -1213,7 +1233,8 @@ public class LinuxVm {
             //noinspection ResultOfMethodCallIgnored
             code.delete();
             try {
-                writeTextFile(req, b64);
+                // 请求文件内容就是命令本身（客户机直接 source 执行），省一次 base64 解码
+                writeTextFile(req, command + "\n");
             } catch (IOException e) {
                 throw new IllegalStateException("EXEC_DROP_FAILED: " + e.getMessage());
             }
@@ -1231,7 +1252,7 @@ public class LinuxVm {
                 if (!isRunning()) {
                     break;
                 }
-                Thread.sleep(40);
+                Thread.sleep(20);
             }
 
             boolean timedOut = !code.isFile() && !interrupted;
@@ -1253,10 +1274,26 @@ public class LinuxVm {
                     exitCode = -1;
                 }
             }
+            if (timedOut) {
+                // 超时也要把命令杀掉：否则客户机代理会一直堵在那条命令上，
+                // 紧接着的下一次 exec 只能排队到超时（实测）。
+                try {
+                    //noinspection ResultOfMethodCallIgnored
+                    kill.createNewFile();
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            }
             if (interrupted) {
                 exitCode = 130;
                 // 等客户机代理把这条请求收尾（写回 code-<id>），否则它会继续堵在
                 // 被打断的命令上，紧接着的 exec 会排在后面直到超时。
+                long waitUntil = System.currentTimeMillis() + 3000;
+                while (System.currentTimeMillis() < waitUntil && !code.isFile() && isRunning()) {
+                    Thread.sleep(20);
+                }
+            }
+            if (timedOut) {
                 long waitUntil = System.currentTimeMillis() + 3000;
                 while (System.currentTimeMillis() < waitUntil && !code.isFile() && isRunning()) {
                     Thread.sleep(20);
