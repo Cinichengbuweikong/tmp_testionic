@@ -134,6 +134,55 @@ fi
     printf 'capinux: ready\n\n'
 } > $CONSOLE 2>&1
 
+# --- exec 代理：完全绕开 tty 的命令执行通道 --------------------------------
+# 为什么不用交互 shell 跑 exec：Ctrl-C 会打乱 tty 的前台进程组，实测会让
+# "中断之后的下一句 exec 永远等不到 BEGIN 标记"（时序竞态、修不干净）。
+# 这里改成文件通道：宿主在 9p 共享目录写 req-<id>（base64 命令），
+# 本代理执行后把 out-/err-/code-<id> 写回去。全程不碰任何 tty 与信号。
+cat > /run/exec-agent.sh <<'EOS'
+#!/bin/sh
+DIR=/mnt/host/.capinux-exec
+# 等共享目录挂好（9p 是后台挂载的）
+i=0
+while [ $i -lt 200 ]; do
+    grep -q ' /mnt/host ' /proc/mounts 2>/dev/null && break
+    sleep 0.1
+    i=$((i + 1))
+done
+mkdir -p "$DIR" 2>/dev/null
+while :; do
+    for req in "$DIR"/req-*; do
+        [ -f "$req" ] || continue
+        id=${req##*/req-}
+        mv "$req" "$DIR"/running-"$id" 2>/dev/null || continue
+        script=/tmp/.capinux-agent-"$id".sh
+        base64 -d < "$DIR"/running-"$id" > "$script" 2>/dev/null
+        rm -f "$DIR"/running-"$id"
+        # setsid：命令自成进程组（pgroup == $!），中断时整组 kill，
+        # 否则 sleep 之类的子进程会活着、把串行代理继续堵住。
+        setsid sh "$script" > "$DIR"/out-"$id" 2> "$DIR"/err-"$id" &
+        child=$!
+        while kill -0 "$child" 2>/dev/null; do
+            if [ -f "$DIR"/kill-"$id" ]; then
+                kill -9 -"$child" 2>/dev/null
+                kill -9 "$child" 2>/dev/null
+                rm -f "$DIR"/kill-"$id"
+            fi
+            sleep 0.05
+        done
+        wait "$child" 2>/dev/null
+        # 原子写：先写 .tmp 再 mv，宿主不会读到"存在但还没写完"的空文件
+        rc=$?
+        echo $rc > "$DIR"/code-"$id".tmp
+        mv "$DIR"/code-"$id".tmp "$DIR"/code-"$id"
+        rm -f "$script"
+    done
+    sleep 0.05
+done
+EOS
+chmod +x /run/exec-agent.sh
+setsid sh /run/exec-agent.sh </dev/null >/dev/null 2>&1 &
+
 # --- keep a root shell on the console forever -------------------------------
 # Job control is switched OFF for the console shell (/etc/profile.d below). With
 # `set -m` the shell gives each job its own process group and hands it the

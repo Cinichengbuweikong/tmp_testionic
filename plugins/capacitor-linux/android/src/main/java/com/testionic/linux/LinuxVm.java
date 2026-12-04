@@ -1089,8 +1089,18 @@ public class LinuxVm {
     /** Notes that the user pressed an interrupt key (see {@link #execInterrupted}). */
     public void markInterrupt() {
         lastInterruptAt = System.currentTimeMillis();
-        if (outCapture != null) {
-            execInterrupted = true;
+        String id = execInFlightId;
+        if (id == null) {
+            return;
+        }
+        execInterrupted = true;
+        // 通知客户机的 exec 代理 kill 掉这条命令（文件通道，不碰 tty）
+        try {
+            File kill = new File(execDropDir(), "kill-" + id);
+            //noinspection ResultOfMethodCallIgnored
+            kill.createNewFile();
+        } catch (Exception e) {
+            Log.w(TAG, "exec kill request failed: " + e.getMessage());
         }
     }
 
@@ -1102,148 +1112,152 @@ public class LinuxVm {
      * {@code sh}. stdout stays on ttyAMA0, stderr is redirected to ttyAMA1
      * (which the plugin reads from a socket), so the two streams never mix.
      */
+    /** 当前正在跑的 exec 的 id（markInterrupt 用它写 kill 文件）。 */
+    private volatile String execInFlightId = null;
+
+    /** exec 请求/结果的投放目录（9p 共享目录里的隐藏子目录）。 */
+    private File execDropDir() {
+        File dir = new File(shareDir(), ".capinux-exec");
+        if (!dir.isDirectory()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private static void writeTextFile(File f, String text) throws IOException {
+        FileOutputStream out = new FileOutputStream(f);
+        try {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            out.getFD().sync();
+        } finally {
+            out.close();
+        }
+    }
+
+    private static String readTextFile(File f) {
+        try {
+            byte[] buf = java.nio.file.Files.readAllBytes(f.toPath());
+            return new String(buf, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * 在客户机里执行一条命令（文件通道）。
+     *
+     * <p>为什么不走 tty：Ctrl-C 会打乱 tty 的前台进程组，导致"中断之后下一句 exec
+     * 永远等不到 BEGIN"（时序竞态，试过看门狗/独立串口/进程组 kill 都不稳）。
+     * 这里把命令写成 9p 共享目录里的文件，由客户机的 /run/exec-agent.sh 执行并回写
+     * out-/err-/code-，全程不碰 tty，也就不会被 Ctrl-C 影响。
+     */
     public JSObject exec(String command, long timeoutMs) throws Exception {
         if (state != State.RUNNING) {
             throw new IllegalStateException("VM_NOT_RUNNING");
         }
+
+        File dir = execDropDir();
+        String id = Long.toHexString(System.nanoTime());
+        File req = new File(dir, "req-" + id);
+        File out = new File(dir, "out-" + id);
+        File err = new File(dir, "err-" + id);
+        File code = new File(dir, "code-" + id);
+        File kill = new File(dir, "kill-" + id);
+
+        String b64 = android.util.Base64.encodeToString(
+                command.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+
+        long t0 = System.currentTimeMillis();
         synchronized (execLock) {
-            String id = Long.toHexString(System.nanoTime());
-            String b64 = android.util.Base64.encodeToString(
-                    command.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
-            String script = "/tmp/.capinux-exec-" + id + ".sh";
-            String begin = SEP + "B" + id + SEP;
-
-            ExecCapture out = new ExecCapture(begin, id);
-            ExecCapture err = new ExecCapture(begin, id);
-            execInterrupted = false;
-            // 上一次是 Ctrl-C 打断的话，先让 shell 回到干净提示符（否则它的行编辑缓冲里
-            // 可能还留着被打断的那一行，新命令会被拼上去）。
-            if (lastInterruptAt > 0 && System.currentTimeMillis() - lastInterruptAt < 30000) {
-                try {
-                    write(new byte[]{0x03});
-                    Thread.sleep(80);
-                    write(new byte[]{'\n'});
-                    Thread.sleep(150);
-                } catch (Exception ignored) {
-                    // ignore
-                }
-            }
-            synchronized (captureLock) {
-                outCapture = out;
-                errCapture = err;
-            }
-            long t0 = System.currentTimeMillis();
+            execInFlightId = id;
             try {
-                // One line: no interactive prompt can slip in between the steps.
-                // The BEGIN markers carry no trailing newline so stdout/stderr
-                // payloads start exactly at the first byte the command writes.
-                String line = "printf '\\037B" + id + "\\037'; "
-                        + "printf '\\037B" + id + "\\037' >/dev/ttyAMA1; "
-                        + "echo " + b64 + " | base64 -d > " + script + " && sh " + script
-                        + " >/dev/ttyAMA0 2>/dev/ttyAMA1; "
-                        + "c=$?; rm -f " + script + "; "
-                        + "printf '\\037E" + id + ":%d\\037\\n' \"$c\"; "
-                        + "printf '\\037E" + id + ":%d\\037\\n' \"$c\" >/dev/ttyAMA1\n";
-                write(line.getBytes(StandardCharsets.UTF_8));
-
-                // The command line can be lost when the shell has just handled a
-                // signal: the tty flushes pending input, and that flush can land
-                // after our write. Retry while the BEGIN marker is still missing -
-                // the marker proves the line only starts executing after the shell
-                // read it, so a slow command is never run twice.
-                for (int attempt = 0; attempt < 3; attempt++) {
-                    long startDeadline = System.currentTimeMillis() + 2500;
-                    while (System.currentTimeMillis() < startDeadline) {
-                        if (out.hasBegun() || execInterrupted || !isRunning()) {
-                            break;
-                        }
-                        Thread.sleep(20);
-                    }
-                    if (out.hasBegun() || execInterrupted || !isRunning()) {
-                        break;
-                    }
-                    Log.w(TAG, "exec line was not picked up, resending (attempt " + (attempt + 1) + ")");
-                    write(line.getBytes(StandardCharsets.UTF_8));
-                }
-
-                if (!out.hasBegun() && !execInterrupted && isRunning()) {
-                    // Never started: the guest console is wedged (seen after a signal
-                    // hit a foreground job in busybox ash). Fail fast with a hint
-                    // instead of burning the caller's whole timeout.
-                    // No BEGIN marker after the retries. Two very different causes:
-                    //  * the console is wedged - seen right after a Ctrl-C hit a
-                    //    foreground job in busybox ash;
-                    //  * the shell is simply still busy with a previous (long)
-                    //    foreground command, and our line is queued behind it.
-                    // Only the first case is worth failing fast.
-                    boolean justInterrupted = System.currentTimeMillis() - lastInterruptAt < 30000;
-                    if (justInterrupted) {
-                        // Ctrl-C 之后 tty 可能丢掉我们刚写进去的那一行（行规程 flush）。
-                        // 以前这里直接抛 CONSOLE_UNRESPONSIVE，导致一次中断之后**后续所有 exec
-                        // 都失败**（实测 apk/端口转发全被连带）。现在改成：先补一个换行把
-                        // shell 的残留行清掉，再重发一次；仍不行就按"客户机忙"继续等超时。
-                        Log.w(TAG, "exec line lost after interrupt, sending newline and retrying");
-                        write(new byte[]{'\n'});
-                        Thread.sleep(120);
-                        write(line.getBytes(StandardCharsets.UTF_8));
-                        long retryDeadline = System.currentTimeMillis() + 2500;
-                        while (System.currentTimeMillis() < retryDeadline) {
-                            if (out.hasBegun() || execInterrupted || !isRunning()) {
-                                break;
-                            }
-                            Thread.sleep(20);
-                        }
-                    }
-                    if (!out.hasBegun() && !execInterrupted && isRunning()) {
-                        Log.w(TAG, "exec line still queued (guest busy); waiting for the timeout");
-                    }
-                }
-
-                long deadline = t0 + Math.max(1000, timeoutMs);
-                boolean done = false;
-                while (System.currentTimeMillis() < deadline) {
-                    if ((out.finished && (err.finished || !stderrAvailable)) || execInterrupted) {
-                        done = true;
-                        break;
-                    }
-                    Thread.sleep(20);
-                }
-                boolean interrupted = execInterrupted && !out.finished;
-                boolean timedOut = !done;
-                if (timedOut && !interrupted) {
-                    // Ctrl-C the foreground process group; the end marker may never arrive.
-                    write(new byte[]{0x03});
-                    Thread.sleep(120);
-                }
-                JSObject ret = new JSObject();
-                ret.put("code", interrupted ? 130 : out.exitCode);
-                ret.put("stdout", out.text());
-                ret.put("stderr", err.text());
-                ret.put("durationMs", System.currentTimeMillis() - t0);
-                ret.put("timedOut", timedOut);
-                ret.put("interrupted", interrupted);
-                return ret;
-            } finally {
-                synchronized (captureLock) {
-                    outCapture = null;
-                    errCapture = null;
-                }
-                // 被 Ctrl-C 打断/超时时，tty 的行规程里可能还留着我们写进去的半行；
-                // 不冲掉的话下一次 exec 的命令会拼在它后面，BEGIN 标记永远不出现
-                // （实测：中断后紧接着的 exec 必定超时）。补一个 Ctrl-C + 换行收尾。
-                if (execInterrupted || lastInterruptAt > 0) {
-                    try {
-                        write(new byte[]{0x03});
-                        Thread.sleep(60);
-                        write(new byte[]{'\n'});
-                        Thread.sleep(120);
-                        execInterrupted = false;
-                    } catch (Exception ignored) {
-                        // 停机过程中写失败是正常的
-                    }
-                }
+                // 先清掉同名残留（几乎不可能，但保持幂等）
+                //noinspection ResultOfMethodCallIgnored
+                out.delete();
+                //noinspection ResultOfMethodCallIgnored
+                err.delete();
+                //noinspection ResultOfMethodCallIgnored
+                code.delete();
+                writeTextFile(req, b64);
+            } catch (IOException e) {
+                execInFlightId = null;
+                throw new IllegalStateException("EXEC_DROP_FAILED: " + e.getMessage());
             }
         }
+
+        long deadline = t0 + Math.max(1000, timeoutMs);
+        boolean interrupted = false;
+        while (System.currentTimeMillis() < deadline) {
+            if (code.isFile()) {
+                break;
+            }
+            if (execInterrupted) {
+                interrupted = true;
+                break;
+            }
+            if (!isRunning()) {
+                break;
+            }
+            Thread.sleep(40);
+        }
+
+        boolean timedOut = !code.isFile() && !interrupted;
+        int exitCode = -1;
+        if (code.isFile()) {
+            // 文件刚出现时内容可能还没落盘（9p + 客户机 flush），最多再等 1s
+            String text = "";
+            long waitUntil = System.currentTimeMillis() + 1000;
+            while (System.currentTimeMillis() < waitUntil) {
+                text = readTextFile(code).trim();
+                if (!text.isEmpty()) {
+                    break;
+                }
+                Thread.sleep(20);
+            }
+            try {
+                exitCode = Integer.parseInt(text);
+            } catch (Exception ignored) {
+                exitCode = -1;
+            }
+        }
+        if (interrupted) {
+            exitCode = 130;
+            // 等客户机代理把这条请求收尾（写回 code-<id>），否则它会继续堵在
+            // 被打断的命令上，紧接着的 exec 会排在后面直到超时。
+            long waitUntil = System.currentTimeMillis() + 3000;
+            while (System.currentTimeMillis() < waitUntil && !code.isFile() && isRunning()) {
+                Thread.sleep(20);
+            }
+        }
+
+        String stdout = readTextFile(out);
+        String stderr = readTextFile(err);
+
+        synchronized (execLock) {
+            execInFlightId = null;
+            execInterrupted = false;
+        }
+        //noinspection ResultOfMethodCallIgnored
+        req.delete();
+        //noinspection ResultOfMethodCallIgnored
+        out.delete();
+        //noinspection ResultOfMethodCallIgnored
+        err.delete();
+        //noinspection ResultOfMethodCallIgnored
+        code.delete();
+        // kill 文件留给客户机代理自己删（我们提前删掉的话，代理看不到，
+        // 被打断的命令会继续跑，把串行代理堵住）。
+
+        JSObject ret = new JSObject();
+        ret.put("code", exitCode);
+        ret.put("stdout", stdout);
+        ret.put("stderr", stderr);
+        ret.put("durationMs", System.currentTimeMillis() - t0);
+        ret.put("timedOut", timedOut);
+        ret.put("interrupted", interrupted);
+        return ret;
     }
 
     // -------------------------------------------------------------------- stop

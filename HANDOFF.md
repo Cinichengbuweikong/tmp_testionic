@@ -4,6 +4,60 @@
 > （例如“引擎不入库”“必须 fakefs”“iOS 不可用”）已经被后续工作推翻；若与本节或
 > 各插件 README 冲突，**以本节 + README 为准**。旧章节保留是为了记录“为什么”。
 
+## 2026-12-04 晚：exec 改成文件通道 —— Ctrl-C 后 exec 超时的 bug 已修复
+
+### 结论
+
+**3/3 轮真机验收全绿**，包括之前修不掉的那一项：
+
+```
+1.status_before_start {"state":"stopped","running":false}
+1.caps        {"abis":["arm64-v8a"],"reasons":[],...}      # 都是正常数组
+2.start       {"ms":9349,"state":"running"}
+3.utf8_exec   {"code":0,"stdout":"中文测试 A文 B 🚀\n"}     # 干净，无命令回显
+3.utf8_console{"found":true}
+4.ansi_exec   {"stdout":"RED done\n","hasEsc":false}
+4.ansi_console{"hasEsc":false,"hasBracket41":false}
+5.keys        f1:3 f5:5 pause:1 insert:4 ... 全部正确
+6.apk_add     {"code":0,"out":"... OK: 18.3 MiB in 18 packages"}
+7.port_forward{"server":"SERVER_UP","rule":{"active":true}}
+8.ctrl_c_exec {"code":130,"interrupted":true,"durationMs":2751}
+8.after_interrupt {"code":0,"stdout":"ALIVE-8\n"}          # ← 原来的 bug
+```
+
+### 架构改动：exec 不再走 tty
+
+**根因**：exec 和用户终端共用 ttyAMA0。Ctrl-C 会打乱 tty 的前台进程组，
+把交互 shell 一起带走（表现为"回显但不执行"），于是下一次 exec 永远等不到 BEGIN。
+试过看门狗独立会话、exec 专用第三条串口（会让 boot 卡住）、`setsid`+进程组 kill，都不稳。
+
+**现在的做法**（`init.sh` 的 exec-agent + `LinuxVm.exec()`）：
+
+```
+宿主:  shareDir/.capinux-exec/req-<id>   （base64 命令，原子写入）
+客户机: /run/exec-agent.sh（setsid 常驻，轮询 50ms）
+          setsid sh script > out-<id> 2> err-<id> &
+          轮询 kill-<id>（宿主中断请求）→ kill -9 -$child（整组）
+          写 code-<id>.tmp 后 mv 成 code-<id>（原子，宿主不会读到空文件）
+宿主:  轮询 code-<id>，读 out/err/code，清理临时文件
+```
+
+要点：
+
+- **完全不碰 tty** → Ctrl-C 与 exec 彻底解耦；
+- 命令用 `setsid` 起、pgroup == `$!`，中断时 **整组 kill**（否则 `sleep` 之类的子进程会活着，
+  把串行的代理继续堵住 → 紧接着的 exec 排队到超时）；
+- 中断后宿主会**等代理收尾**（最多 3s）再返回；`kill-<id>` 由代理自己删，
+  宿主提前删掉会导致代理看不到、命令继续跑；
+- `code` 文件必须原子写（`.tmp` + `mv`），否则宿主可能读到空文件、退出码变成 -1；
+- 副作用：exec 的输出不再出现在 `consoleOutput`（它本来也不该出现在用户终端里），
+  用户终端的 `write()/sendKey()` 行为不变。
+
+### 已知代价
+
+- exec 延迟多 ~100–200ms（50ms 轮询 + 9p 往返）；
+- 串行执行（代理一次只跑一条），与之前的 `execLock` 语义一致。
+
 ## 2026-12-03 深夜：Ctrl-C 之后 exec 超时（Android）—— 未解决，附完整分析与规避
 
 ### 现象
