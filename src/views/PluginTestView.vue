@@ -1153,6 +1153,72 @@ async function runStressProbe() {
   return { done: true };
 }
 
+
+/** 模拟器（x86_64）上的降级路径检查：所有 API 都应优雅报错、不崩溃。 */
+async function runEmuProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_EMU ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 400));
+  };
+  const call = async (name, fn) => {
+    try {
+      const r = await fn();
+      log(name + '.ok', r);
+    } catch (e) {
+      log(name + '.err', String((e && e.message) || e).slice(0, 160));
+    }
+  };
+
+  await call('caps', async () => {
+    const c = await Linux.getCapabilities();
+    return {
+      supported: c.supported,
+      engine: c.engine,
+      persistence: c.persistence,
+      minAbis: c.minimum && c.minimum.abis,
+      minAbisIsArray: Array.isArray(c.minimum && c.minimum.abis),
+      reasons: c.reasons,
+      reasonsIsArray: Array.isArray(c.reasons),
+    };
+  });
+
+  await call('status', () => Linux.getStatus());
+  await call('info', async () => {
+    const i = await Linux.getInfo();
+    return { supported: i.supported, state: i.state, hasEngine: !!i.enginePath };
+  });
+
+  await call('start', () => Linux.start({ bootTimeoutMs: 5000 }));
+  await call('restart', () => Linux.restart({ bootTimeoutMs: 5000 }));
+  await call('exec', () => Linux.exec({ command: 'echo hi', timeoutMs: 2000 }));
+  await call('write', () => Linux.write({ data: 'x' }));
+  await call('sendKey', () => Linux.sendKey({ key: 'enter' }));
+
+  await call('shareDir', async () => {
+    const d = await Linux.getShareDir();
+    return { hostPath: d.hostPath, guestPath: d.guestPath };
+  });
+
+  await call('portForwardSet', async () => {
+    const r = await Linux.setPortForward({ hostPort: 28090, guestPort: 28091 });
+    return r;
+  });
+  await call('portForwardList', async () => {
+    const r = await Linux.listPortForwards();
+    return r;
+  });
+  await call('portForwardRemove', async () => {
+    const r = await Linux.removePortForward({ hostPort: 28090 });
+    return r;
+  });
+
+  await call('stop', () => Linux.stop());
+  await call('reset', () => Linux.reset({ deleteDisk: false, deleteRootfs: false }));
+
+  log('DONE', {});
+  return { done: true };
+}
+
 export default {
   data() {
     return {
@@ -1278,14 +1344,16 @@ export default {
 
     // 运行时探针模式：优先读 assets/autotest-mode.txt
     // （构建期 VITE_AUTOTEST_ONLY 在本地偶发不生效，运行时文件更可靠、也免去重编 web）
+    // 构建期变量优先（VITE_AUTOTEST_ONLY=xxx），没设置时才读 assets 里的文件。
+    // 反过来会让仓库里带的默认文件覆盖掉环境变量，测什么模式都不生效。
     let probeMode = (import.meta.env.VITE_AUTOTEST_ONLY || '');
     console.log('PLUGIN_MODE_PRE ' + JSON.stringify(probeMode));
-    try {
+    if (probeMode) { /* 环境变量已指定，跳过文件 */ } else try {
       // 带超时：Capacitor 的本地服务器对不存在的路径可能不响应，直接 await 会把
       // 整个 mounted() 挂住（实测连日志都不打）。
       const withTimeout = (p, ms) =>
         Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
-      const resp = await withTimeout(fetch('/autotest-mode.txt', { cache: 'no-store' }), 1200);
+      const resp = await withTimeout(fetch('/autotest-mode.txt?t=' + Date.now(), { cache: 'no-store' }), 1200);
       if (resp.ok) {
         const text = (await withTimeout(resp.text(), 800)).trim();
         if (text) probeMode = text;
@@ -1313,6 +1381,17 @@ export default {
         console.log('PLUGIN_DIAG2 done ' + JSON.stringify(r));
       } catch (err) {
         console.log('PLUGIN_DIAG2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // 模拟器降级路径检查：VITE_AUTOTEST_ONLY=emu
+    if (probeMode === 'emu') {
+      try {
+        const r = await runEmuProbe();
+        console.log('PLUGIN_EMU done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_EMU fatal ' + String((err && err.message) || err));
       }
       return;
     }
