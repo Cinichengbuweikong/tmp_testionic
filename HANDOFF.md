@@ -4,6 +4,58 @@
 > （例如“引擎不入库”“必须 fakefs”“iOS 不可用”）已经被后续工作推翻；若与本节或
 > 各插件 README 冲突，**以本节 + README 为准**。旧章节保留是为了记录“为什么”。
 
+## 2026-12-04 收尾：插件功能与稳定性状态
+
+### 真机（32e93a6d，arm64-v8a）—— 全绿
+
+| 项 | 结果 |
+|---|---|
+| 未开机状态/能力字段 | `stopped`、`abis:["arm64-v8a"]`、`reasons:[]`（都是数组） |
+| 启动 | 9–16s `running` |
+| UTF-8（exec + 终端回显） | `中文测试 A文 B 🚀`，无 `�` |
+| ANSI 跨 chunk（exec + 终端） | 无 ESC / `[31m` / `[41m` |
+| 按键（F1–F12/pause/break/方向/编辑键…） | 字节数全部正确 |
+| `apk add file` | `OK: 18.3 MiB in 18 packages` |
+| 端口转发（控制面 + 数据面） | `active:true`；PC 侧 `adb forward` + `curl` → `PORT_FWD_OK` |
+| Ctrl-C 打断 | `code:130`，2–5s |
+| **Ctrl-C 之后立刻 exec** | `code:0`（原 bug 已修复） |
+
+### 压力测试（VITE_AUTOTEST_ONLY=stress）—— 全绿
+
+`20 次连续 exec（20/20）`、`退出码 0/1/42`、`stdout/stderr 分离`、`108KB 大输出`、
+`连续 5 次"打断→立刻 exec"（5/5）`、`并发两次 exec`、`超时 3.8s 返回`、`超时后 exec 立即恢复`。
+
+单次 exec 约 **2.5s**（TCG 起进程 + 9p 往返），比旧终端通道慢，但没有卡死风险。
+
+### 模拟器（Pixel_6，x86_64，API 36）—— 按设计降级
+
+arm64 客户机在 x86_64 模拟器上无法运行，插件的行为是：
+
+```
+1.caps      {"supported":false,"abis":["arm64-v8a"],
+             "reasons":["this device has no arm64-v8a ABI; the bundled QEMU emulator is arm64 only"]}
+2.start_ERROR UNSUPPORTED_DEVICE: arm64-v8a is required
+```
+
+不崩溃、不挂起、错误可读。**要在模拟器上跑真实客户机，需要 arm64 的 AVD**（Apple Silicon 主机
+或 arm64 系统镜像），x86_64 主机上做不到。
+
+### 本轮修复清单
+
+1. exec 改 9p 文件通道（根因：Ctrl-C 打乱 tty 前台进程组 → 交互 shell 被带走）；
+2. 代理 setsid + 进程组 kill；`code` 原子写；`kill-<id>` 由代理自删；
+3. 超时也 kill（否则代理被堵住，下一次 exec 排队到超时）；
+4. 代理心跳 `.alive` → `EXEC_AGENT_UNAVAILABLE` 快速失败；
+5. exec 的 try/finally 清理（异常后不残留 `execInterrupted`）；
+6. 启动时清理上一轮 exec 投递文件；
+7. 退出码修复（`source` 后 `$?` 被 `rm` 覆盖）；
+8. `restart()` 补 ABI 守卫；README 的 exec 语义/审计表刷新。
+
+### 剩下的（都不阻塞使用）
+
+见 README「仍存在」表：`start()` 不可取消、`stop()` 的 poweroff 仍写在 console、
+`reset()` 不等 QEMU 死亡、`getInfo` 磁盘 I/O 在 bridge 线程等。
+
 ## 2026-12-04 晚：exec 改成文件通道 —— Ctrl-C 后 exec 超时的 bug 已修复
 
 ### 结论
