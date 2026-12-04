@@ -1263,6 +1263,70 @@ async function runPerfProbe() {
   return { done: true };
 }
 
+
+/** 对比两条路径的延迟：交互终端(write→consoleOutput) vs exec() API。 */
+async function runLatencyProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_LAT ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 400));
+  };
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  // 收集 consoleOutput
+  let consoleBuf = '';
+  const handle = await Linux.addListener('consoleOutput', (ev) => {
+    consoleBuf += (ev && ev.data) || '';
+  });
+
+  // A) 交互终端路径：write('echo ...') → 在 consoleOutput 里看到结果
+  const termTimes = [];
+  for (let i = 0; i < 5; i++) {
+    const marker = 'CT' + i + 'X' + i;
+    consoleBuf = '';
+    const t0 = performance.now();
+    await Linux.write({ data: `echo ${marker}\n` });
+    const deadline = t0 + 15000;
+    while (performance.now() < deadline) {
+      if (consoleBuf.indexOf(marker) >= 0 && consoleBuf.split(marker).length > 1) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    termTimes.push(Math.round(performance.now() - t0));
+  }
+  log('terminal_write_roundtrip_ms', termTimes);
+
+  // B) exec() 路径：同一条命令
+  const execTimes = [];
+  for (let i = 0; i < 5; i++) {
+    const t = await Linux.exec({ command: `echo ET${i}X${i}`, timeoutMs: 20000 });
+    execTimes.push(t.durationMs);
+  }
+  log('exec_api_ms', execTimes);
+
+  // C) 交互终端跑一个稍重的命令（ls -al）
+  consoleBuf = '';
+  const t0 = performance.now();
+  await Linux.write({ data: 'ls -al /etc | head -3; echo LSDONE\n' });
+  const deadline = t0 + 20000;
+  while (performance.now() < deadline) {
+    if (consoleBuf.indexOf('LSDONE') >= 0) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  log('terminal_ls_ms', Math.round(performance.now() - t0));
+
+  try {
+    handle && handle.remove && (await handle.remove());
+  } catch (e) {
+    // ignore
+  }
+  log('DONE', {});
+  return { done: true };
+}
+
 export default {
   data() {
     return {
@@ -1425,6 +1489,17 @@ export default {
         console.log('PLUGIN_DIAG2 done ' + JSON.stringify(r));
       } catch (err) {
         console.log('PLUGIN_DIAG2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // 两条路径延迟对比：VITE_AUTOTEST_ONLY=lat
+    if (probeMode === 'lat') {
+      try {
+        const r = await runLatencyProbe();
+        console.log('PLUGIN_LAT done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_LAT fatal ' + String((err && err.message) || err));
       }
       return;
     }

@@ -256,6 +256,8 @@ iOS 首次启动会自动解包 rootfs；第二次启动复用 `ish-root`。已 
 - `encoding: 'utf8' | 'base64'`（默认 utf8）；
 - 大段写入会循环写完（最多等 0.5s），失败返回 `WRITE_PARTIAL`；
 - 这就是键盘输入：`write({data:'ls\n'})`、给 `read`/REPL 喂数据。
+- **这是最快、也是最常用的执行方式**（真机实测 `echo` 往返 15–36ms、`ls` 225ms）；
+  与 `exec()` 的延迟差异和原因见 [3.5 末尾](#延迟write终端vs-execapi--务必分清)。
 
 #### `sendKey({ key, repeat? })`
 
@@ -309,6 +311,55 @@ interface LinuxExecResult {
 - 代理没起来（9p 没挂上等）会快速失败：`EXEC_AGENT_UNAVAILABLE`；
 - 代价：单次 exec 约 **2.5s**（TCG 下起进程 + 9p 往返），比旧终端方式慢，
   但换来的是"中断/超时之后不会卡死"。
+
+#### 延迟：`write()`（终端）vs `exec()`（API）—— 务必分清
+
+**只有 `exec()` 慢；往终端里写命令（也就是用户手动输入的那条路径）是快的。**
+真机（arm64，QEMU TCG）实测：
+
+| 路径 | 命令 | 延迟 |
+|---|---|---|
+| `write({data:'echo X\n'})` → 等 `consoleOutput` 里出现 `X` | `echo` | **15–36 ms** |
+| 同上 | `ls -al /etc \| head -3` | **225 ms** |
+| `exec({command:'echo X'})` | `echo` | **1640–2495 ms** |
+
+**为什么差这么多**
+
+终端路径：命令跑在常驻的交互 shell 里 —— **零轮询、零额外 fork、零文件往返**，
+`echo` 是 shell 内建；`ls` 只 fork 一次（TCG 下一次 fork ≈ 200–300ms）。
+
+`exec()` 路径：走上面的 9p 文件通道，一条命令要付出：
+
+| 开销 | 实测 |
+|---|---|
+| 代理轮询取件（`sleep 0.05` 每轮要 fork 一次 busybox） | ≈ 300 ms/轮 |
+| 用子 shell 执行命令（为了能整组 kill） | ≈ 300 ms |
+| 回写 `out` / `err` / `code` 三个 9p 文件 | ≈ 150 ms/个 |
+| 等待循环里的 `sleep` 轮询 | ≈ 300–340 ms/轮 |
+
+根因是 **QEMU TCG 纯软件模拟 ARM：fork/exec ≈ 300ms**（客户机内基准：本地文件创建 120ms、
+9p 文件创建 146ms、子 shell 298ms、`sleep 0.02` 340ms、`/bin/true` 474ms）。
+宿主侧可忽略（写请求 3–9ms、读结果 2–5ms）。
+
+**为什么 exec 不直接用终端那条快路径**
+
+早期实现就是那么做的（exec 写进 `ttyAMA0`），结果是最初那个 bug：
+Ctrl-C 打乱 tty 的前台进程组，把交互 shell 一起带走，之后 exec 永久超时。
+exec 走独立文件通道是**为正确性付的性能代价**，不是实现缺陷。
+
+**建议（按用途选）**
+
+| 用途 | 用哪个 | 延迟 |
+|---|---|---|
+| 终端 UI、交互式命令、需要流式输出 | `write()` + 监听 `consoleOutput` | 15–250 ms |
+| 一次性取结果（要 `code`/`stdout`/`stderr`、要超时、要隔离） | `exec()` | ~2 s |
+| 需要中断正在跑的命令 | `exec()` + `sendKey('ctrl+c')` | 立即返回 130 |
+
+两者互不干扰：exec 的输出不会进 `consoleOutput`，终端里敲命令也不会被 exec 卡住。
+
+> 还能把 exec 优化到 ~1s（合并结果文件、等待循环换 `wait` + 后台看门狗），
+> 但**到不了 40ms 那一档** —— 那需要"在常驻 shell 里直接执行"，也就是回到写 tty 的老路，
+> 会重新引入"中断后卡死"。当前版本（2026-12-04）选择保持稳定，接受 ~2s。
 
 ### 3.6 `getShareDir()`
 
