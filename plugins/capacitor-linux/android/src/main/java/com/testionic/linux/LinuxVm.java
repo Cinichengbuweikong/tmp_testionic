@@ -1238,11 +1238,14 @@ public class LinuxVm {
             } catch (IOException e) {
                 throw new IllegalStateException("EXEC_DROP_FAILED: " + e.getMessage());
             }
+            final long tAfterReq = System.currentTimeMillis();
 
             long deadline = t0 + Math.max(1000, timeoutMs);
             boolean interrupted = false;
+            long tSeen = 0L;
             while (System.currentTimeMillis() < deadline) {
                 if (code.isFile()) {
+                    tSeen = System.currentTimeMillis();
                     break;
                 }
                 if (execInterrupted) {
@@ -1302,6 +1305,13 @@ public class LinuxVm {
 
             String stdout = readTextFile(out);
             String stderr = readTextFile(err);
+            long tDone = System.currentTimeMillis();
+            {
+                android.util.Log.i(TAG, "exec timing: write=" + (tAfterReq - t0)
+                        + "ms guest=" + ((tSeen == 0 ? tDone : tSeen) - tAfterReq)
+                        + "ms read=" + (tDone - (tSeen == 0 ? tDone : tSeen))
+                        + "ms total=" + (tDone - t0) + "ms cmd=" + command.substring(0, Math.min(20, command.length())));
+            }
 
             JSObject ret = new JSObject();
             ret.put("code", exitCode);

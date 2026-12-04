@@ -1219,6 +1219,50 @@ async function runEmuProbe() {
   return { done: true };
 }
 
+
+/** exec 延迟归因（VITE_AUTOTEST_ONLY=perf）：在客户机内部计时各个动作。 */
+async function runPerfProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_PERF ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 500));
+  };
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  const bench = [
+    'up() { cut -d" " -f1 /proc/uptime; }',
+    'A=$(up)',
+    'for i in 1 2 3 4 5; do : > /tmp/bpf-$i; done',
+    'B=$(up)',
+    'for i in 1 2 3 4 5; do : > /mnt/host/.capinux-exec/bpf-$i; done',
+    'C=$(up)',
+    'for i in 1 2 3 4 5; do ( : ); done',
+    'D=$(up)',
+    'for i in 1 2 3 4 5; do sleep 0.02; done',
+    'E=$(up)',
+    'for i in 1 2 3 4 5; do /bin/true; done',
+    'F=$(up)',
+    'echo "local5=$A|$B shared5=$B|$C sub5=$C|$D sleep5=$D|$E true5=$E|$F"',
+    'rm -f /mnt/host/.capinux-exec/bpf-* /tmp/bpf-*',
+  ].join('\n');
+
+  const r = await Linux.exec({ command: bench, timeoutMs: 60000 });
+  log('bench', { code: r.code, out: (r.stdout || '').trim(), err: (r.stderr || '').trim().slice(0, 120) });
+
+  // 连续 5 次 echo，看单次稳定值
+  const times = [];
+  for (let i = 0; i < 5; i++) {
+    const t = await Linux.exec({ command: `echo P${i}`, timeoutMs: 20000 });
+    times.push(t.durationMs);
+  }
+  log('echo5', times);
+  return { done: true };
+}
+
 export default {
   data() {
     return {
@@ -1381,6 +1425,17 @@ export default {
         console.log('PLUGIN_DIAG2 done ' + JSON.stringify(r));
       } catch (err) {
         console.log('PLUGIN_DIAG2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // exec 延迟归因：VITE_AUTOTEST_ONLY=perf
+    if (probeMode === 'perf') {
+      try {
+        const r = await runPerfProbe();
+        console.log('PLUGIN_PERF done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_PERF fatal ' + String((err && err.message) || err));
       }
       return;
     }
