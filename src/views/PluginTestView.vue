@@ -1057,6 +1057,102 @@ async function runInterruptDiag3() {
   return { done: true };
 }
 
+
+/** exec 通道压力测试（VITE_AUTOTEST_ONLY=stress）。 */
+async function runStressProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_STRESS ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 400));
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  // A) 连续 20 次 exec
+  let okA = 0;
+  const tA = Date.now();
+  for (let i = 0; i < 20; i++) {
+    try {
+      const r = await Linux.exec({ command: `echo N${i}-$((1+${i}))`, timeoutMs: 20000 });
+      if (r.code === 0 && (r.stdout || '').indexOf(`N${i}-${i + 1}`) >= 0) okA++;
+      else log('A_fail', { i, code: r.code, out: (r.stdout || '').slice(0, 40) });
+    } catch (e) {
+      log('A_error', { i, msg: String((e && e.message) || e).slice(0, 80) });
+    }
+  }
+  log('A_sequential', { ok: okA, total: 20, ms: Date.now() - tA });
+
+  // B) 退出码
+  for (const [cmd, want] of [['true', 0], ['false', 1], ['sh -c "exit 42"', 42]]) {
+    const r = await Linux.exec({ command: cmd, timeoutMs: 15000 });
+    log('B_exit_' + want, { code: r.code, ok: r.code === want });
+  }
+
+  // C) stderr 分离
+  const rc = await Linux.exec({ command: 'echo OUT; echo ERR >&2', timeoutMs: 15000 });
+  log('C_streams', { out: rc.stdout, err: rc.stderr, sep: rc.stdout.indexOf('ERR') < 0 && rc.stderr.indexOf('ERR') >= 0 });
+
+  // D) 大输出（~200KB）
+  const rd = await Linux.exec({ command: 'seq 1 20000', timeoutMs: 60000 });
+  log('D_large', { len: (rd.stdout || '').length, lines: (rd.stdout || '').split('\n').length, code: rd.code });
+
+  // E) 连续中断 5 次：每次 sleep + ctrl-C，然后立刻 exec
+  let okE = 0;
+  for (let i = 0; i < 5; i++) {
+    try {
+      const p = Linux.exec({ command: 'sleep 30', timeoutMs: 60000 });
+      await sleep(800);
+      await Linux.sendKey({ key: 'ctrl+c' });
+      const r = await p;
+      const after = await Linux.exec({ command: `echo AFTER${i}-$((2+2))`, timeoutMs: 20000 });
+      const ok = r.interrupted === true && after.code === 0 && (after.stdout || '').indexOf(`AFTER${i}-4`) >= 0;
+      if (ok) okE++;
+      else log('E_fail', { i, interrupted: r.interrupted, afterCode: after.code, out: (after.stdout || '').slice(0, 40) });
+    } catch (e) {
+      log('E_error', { i, msg: String((e && e.message) || e).slice(0, 80) });
+    }
+  }
+  log('E_interrupts', { ok: okE, total: 5 });
+
+  // F) 并发调用（应被串行化，两个都要成功）
+  try {
+    const [f1, f2] = await Promise.all([
+      Linux.exec({ command: 'echo CONC-A', timeoutMs: 20000 }),
+      Linux.exec({ command: 'echo CONC-B', timeoutMs: 20000 }),
+    ]);
+    log('F_concurrent', {
+      a: (f1.stdout || '').trim(), b: (f2.stdout || '').trim(),
+      ok: (f1.stdout || '').indexOf('CONC-A') >= 0 && (f2.stdout || '').indexOf('CONC-B') >= 0,
+    });
+  } catch (e) {
+    log('F_concurrent_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // G) 超时（不中断）
+  try {
+    const rs = await Linux.exec({ command: 'sleep 20', timeoutMs: 3000 });
+    log('G_timeout', { code: rs.code, timedOut: rs.timedOut, ms: rs.durationMs });
+  } catch (e) {
+    log('G_timeout_ERROR', String((e && e.message) || e).slice(0, 80));
+  }
+
+  // H) 超时之后的 exec 是否还能用
+  try {
+    const rh = await Linux.exec({ command: 'echo RECOVER-$((3+3))', timeoutMs: 20000 });
+    log('H_after_timeout', { code: rh.code, out: (rh.stdout || '').trim() });
+  } catch (e) {
+    log('H_after_timeout_ERROR', String((e && e.message) || e).slice(0, 80));
+  }
+
+  log('DONE', {});
+  return { done: true };
+}
+
 export default {
   data() {
     return {
@@ -1217,6 +1313,17 @@ export default {
         console.log('PLUGIN_DIAG2 done ' + JSON.stringify(r));
       } catch (err) {
         console.log('PLUGIN_DIAG2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // exec 压力测试：VITE_AUTOTEST_ONLY=stress
+    if (probeMode === 'stress') {
+      try {
+        const r = await runStressProbe();
+        console.log('PLUGIN_STRESS done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_STRESS fatal ' + String((err && err.message) || err));
       }
       return;
     }
