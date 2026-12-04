@@ -600,6 +600,47 @@ QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=host0`，客户机 `/in
 | stderr pump 退出后 `stderrAvailable` 不更新 | exec 等满 timeout | pump 退出置 false |
 | exec 并发 Android 排队、iOS BUSY | 跨平台不一致 | 统一语义 |
 
+### 4.4 测试范围与限制（重要：x86_64 模拟器跑不了 Linux）
+
+插件的 Linux 运行时**只有 arm64 构建**：
+
+- Android 侧打包的是 `qemu-system-aarch64`（arm64 原生二进制）；
+- 客户机内核与 rootfs 同样是 **aarch64**（Alpine minirootfs）。
+
+因此：
+
+| 环境 | 能否跑 Linux | 能测什么 |
+|---|---|---|
+| **arm64 真机**（绝大多数手机） | ✅ 可以 | 全部功能（启动/exec/流式终端/9p/apk/端口转发…） |
+| **x86_64 模拟器**（Pixel_6 / API 36 等，Intel/AMD 宿主） | ❌ 不行 | 插件加载、各 API 的**优雅降级**、端口转发规则管理、`reset()` 等 |
+| arm64 宿主上的 arm64 AVD（如 Apple Silicon） | ✅ 理论可以 | 与真机相同（未在 CI 中启用） |
+
+**在 x86_64 模拟器上的正确预期**（不是 bug）：
+
+```ts
+const caps = await Linux.getCapabilities();
+// { supported: false,
+//   minimum: { abis: ['arm64-v8a'] },
+//   reasons: ['this device has no arm64-v8a ABI; the bundled QEMU emulator is arm64 only'] }
+
+await Linux.start();   // ❌ reject: UNSUPPORTED_DEVICE: arm64-v8a is required
+await Linux.restart(); // ❌ reject: UNSUPPORTED_DEVICE（同样有守卫）
+await Linux.exec({ command: 'echo hi' }); // ❌ reject: VM_NOT_RUNNING
+```
+
+模拟器上仍然可用（且应当正常）的：
+
+- `getCapabilities()` / `getStatus()` / `getInfo()` / `getShareDir()`；
+- `setPortForward()` / `listPortForwards()` / `removePortForward()`（未启动时只存规则，`active:false`）；
+- `stop()`（未启动时直接返回状态）与 `reset()`（清理文件、不崩溃）。
+
+自检方法：用 `VITE_AUTOTEST_ONLY=emu` 构建，应用启动后会跑
+`capacitor-linux` 的降级探针，控制台输出 `PLUGIN_EMU ...` 若干行；
+真机功能验收用 `VITE_AUTOTEST_ONLY=final`，压力测试用 `VITE_AUTOTEST_ONLY=stress`。
+
+> 结论：**功能验证必须在 arm64 真机上做**；x86_64 模拟器只用来验证
+> "不支持时不崩溃、错误信息清楚"。不要因为模拟器起不来 Linux 就认为插件有问题。
+
 ---
 
 ## 5. iOS 细节
