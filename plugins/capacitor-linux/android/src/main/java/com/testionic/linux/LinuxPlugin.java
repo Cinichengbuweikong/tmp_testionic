@@ -260,6 +260,12 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
 
     @PluginMethod
     public void restart(PluginCall call) {
+        // 与 start() 保持一致：不支持 arm64 的设备直接给出明确的错误，
+        // 否则会去执行 arm64 的 qemu 二进制，报一个难以理解的 exec 错误。
+        if (!isSupportedAbi()) {
+            call.reject("UNSUPPORTED_DEVICE: arm64-v8a is required", "UNSUPPORTED_DEVICE");
+            return;
+        }
         final int memoryMb = call.getInt("memoryMb", 1024);
         final int cpus = call.getInt("cpus", 2);
         final String kernelArgs = call.getString("kernelCmdline");

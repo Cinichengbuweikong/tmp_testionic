@@ -283,9 +283,32 @@ interface LinuxExecResult {
 ```
 
 - 同一时刻只允许一个 `exec()`；iOS 第二个会立刻 `BUSY`，Android 会排队；
-- 超时会先发 Ctrl-C；
+- 超时会 kill 掉命令（**Android 2026-12-04 起**：超时/中断都不会堵住后续 exec）；
 - iOS 执行 `sendKey('ctrl+c')`/`break` 会立刻返回 `{code:130, interrupted:true}`；
-- 命令输出同时也出现在 `consoleOutput`。
+- **Android 的 exec 不走终端**（见下），所以命令输出**不会**出现在 `consoleOutput`；
+  用户终端的 `write()`/`sendKey()` 行为不受影响。
+
+#### Android 的 exec 通道（2026-12-04 重做）
+
+早期实现把命令写进用户终端（`/dev/ttyAMA0`），于是 Ctrl-C 会打乱 tty 的前台进程组，
+把交互 shell 一起带走 —— 表现为"中断之后下一次 exec 永远等不到输出"（时序竞态，修不干净）。
+现在改成**文件通道**，彻底和 tty 解耦：
+
+```
+宿主    → share/.capinux-exec/req-<id>          （文件内容就是命令）
+客户机  → /run/exec-agent.sh（setsid 常驻，20ms 轮询）
+             ( . req-<id>; rc=$?; rm -f req-<id>; exit $rc )
+                 > out-<id> 2> err-<id> &
+             轮询 kill-<id> → kill -9 -$child（整组，子进程不会残留）
+             写 code-<id>.tmp 再 mv 成 code-<id>（原子）
+宿主    → 轮询 code-<id>，读 out/err/code，清理
+```
+
+- 中断：`sendKey('ctrl+c')` 在 exec 期间只是**创建 `kill-<id>`**，不往 tty 写 0x03；
+- 超时同样会 kill，并等代理收尾（最多 3s），所以超时后下一次 exec 立刻可用；
+- 代理没起来（9p 没挂上等）会快速失败：`EXEC_AGENT_UNAVAILABLE`；
+- 代价：单次 exec 约 **2.5s**（TCG 下起进程 + 9p 往返），比旧终端方式慢，
+  但换来的是"中断/超时之后不会卡死"。
 
 ### 3.6 `getShareDir()`
 
@@ -549,21 +572,31 @@ QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=host0`，客户机 `/in
 | shareDir 创建失败无感知 | 直接 `IOException` |
 | 缺 `proguard-rules.pro` | 补空文件 |
 
+**已修复（2026-12-02 → 12-04）**
+
+| 问题 | 修复方式 |
+|---|---|
+| 每个 socket chunk 独立 UTF-8 解码（中文/emoji 变 `�`） | 增量 `CharsetDecoder` |
+| ANSI 过滤按 chunk（半截转义漏出） | 有状态 `AnsiStreamFilter` |
+| Ctrl-C 之后下一次 exec 超时 | exec 改**文件通道**，与 tty 彻底解耦（见 3.5） |
+| exec 重发导致命令可能执行多次 | 文件通道无 BEGIN 标记，不需要重发 |
+| exec 命令行超过 guest 4KB 行缓冲 | 命令写成文件（`sh` 读文件，无行长限制） |
+| `stop()` 的 poweroff 被前台 exec 读取 | exec 不再占用终端 |
+| interrupt 判定竞态 | `execInFlightId` + `kill-<id>` 文件，同一把锁 |
+| 超时后代理被堵死 | 超时也 kill 进程组，并等代理收尾 |
+
 **仍存在（优先级从高到低）**
 
 | 问题 | 影响 | 建议 |
 |---|---|---|
 | `start()` 准备阶段不可取消，期间 `stop()` 可能 no-op | 用户以为停了，VM 随后启动 | 加 startRequested/cancelRequested 检查点 |
-| 每代 start 的 socket/pump/latch/ExecCapture 共享字段 | 旧 waiter 可能误伤新一代 | 按 generation 隔离 |
-| exec “2.5s 没 BEGIN 就重发” | 长任务占用控制台时命令可能执行多次 | 幂等锁/空闲探测 |
-| `stop()` 的 `poweroff` 可能被前台 exec 读取 | 关不了机、污染 stdin、disk 未 sync | 先 Ctrl-C/独立控制通道 |
+| 每代 start 的 socket/pump/latch 共享字段 | 旧 waiter 可能误伤新一代 | 按 generation 隔离 |
+| `stop()` 的 `poweroff` 仍写在 console 上 | 用户正在输入时可能被拼到半行 | 用 monitor 的 `system_powerdown` 或单独串口 |
 | console socket 连不上仍等满 bootTimeout | 失败慢 | 立即 kill + `CONSOLE_UNAVAILABLE` |
-| 每个 socket chunk 独立 UTF-8 解码 | 中文/emoji 跨边界变 `�` | 增量 decoder |
 | `reset()` 不确认 QEMU 死亡就删文件 | 数据错乱 | 等 STOPPED，否则 `RESET_FAILED` |
-| interrupt 判定有竞态 | 中断丢失/误判 | capture 与 flag 同锁 |
-| ANSI 过滤按 chunk（Android） | 半截转义漏出 | 有状态 filter（iOS 已有） |
-| exec 命令行超过 guest 4KB 行缓冲 | 大脚本只执行半截 | 长度校验/分块 |
 | `getInfo/getStatus/getShareDir` 磁盘 I/O 在 bridge 线程 | 轮询阻塞其它插件 | 缓存/异步 |
+| exec 单次约 2.5s（TCG 起进程 + 9p 往返） | 频繁调用偏慢 | 热路径可考虑常驻 shell + 命名管道（需 9p 支持 FIFO） |
+| exec 依赖 9p 共享目录挂载 | 挂载失败时 exec 不可用（有明确报错） | 启动时校验并提示 |
 | stderr pump 退出后 `stderrAvailable` 不更新 | exec 等满 timeout | pump 退出置 false |
 | exec 并发 Android 排队、iOS BUSY | 跨平台不一致 | 统一语义 |
 
