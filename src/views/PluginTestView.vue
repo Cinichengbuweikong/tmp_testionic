@@ -1327,6 +1327,145 @@ async function runLatencyProbe() {
   return { done: true };
 }
 
+
+/**
+ * 三个问题的可靠端到端验证（VITE_AUTOTEST_ONLY=verify）。
+ * 宁可慢：端口转发优先用 busybox-extras 的 httpd（真 HTTP 服务），装不上才退回 nc。
+ */
+async function runVerifyProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_VERIFY ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 460));
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  // ---- 0) 工具面：确认客户机里有什么 ----
+  try {
+    const t = await Linux.exec({
+      command: 'for c in dd nc wget httpd netstat apk od stty; do printf "%s=" "$c"; command -v "$c" 2>/dev/null || echo MISSING; done',
+      timeoutMs: 30000,
+    });
+    log('0.tools', { out: (t.stdout || '').replace(/\n/g, ' ') });
+  } catch (e) {
+    log('0.tools_ERROR', String((e && e.message) || e));
+  }
+
+  // ---- 1) 按键端到端：raw 模式 + dd 精确读 55 字节 ----
+  const EXPECT = {
+    f1: '1b4f50', f5: '1b5b31357e', f12: '1b5b32347e', pause: '13', break: '03',
+    insert: '1b5b327e', delete: '1b5b337e', home: '1b5b48', end: '1b5b46',
+    pageup: '1b5b357e', pagedown: '1b5b367e', up: '1b5b41', down: '1b5b42',
+    left: '1b5b44', right: '1b5b43', tab: '09', 'shift+tab': '1b5b5a', escape: '1b', backspace: '7f',
+  };
+  const keys = Object.keys(EXPECT);
+  const want = keys.map((k) => EXPECT[k]).join('');
+  const totalBytes = want.length / 2;
+  try {
+    await Linux.write({
+      data: `stty -echo raw -isig; rm -f /tmp/kt.txt; dd if=/dev/ttyAMA0 of=/tmp/kt.txt bs=1 count=${totalBytes} 2>/dev/null; stty sane\n`,
+    });
+    await sleep(700);
+    for (const k of keys) {
+      await Linux.sendKey({ key: k });
+      await sleep(60);
+    }
+    await sleep(1200);
+    const r = await Linux.exec({
+      command: 'od -An -tx1 -v /tmp/kt.txt | tr -s " " | tr -d "\\n"',
+      timeoutMs: 20000,
+    });
+    const got = (r.stdout || '').replace(/\s+/g, '');
+    log('1.keys_e2e', {
+      match: got === want,
+      gotLen: got.length / 2,
+      wantLen: totalBytes,
+      got: got.slice(0, 140),
+      want: want.slice(0, 140),
+    });
+  } catch (e) {
+    log('1.keys_ERROR', String((e && e.message) || e));
+  }
+
+  let consoleBuf = '';
+  const handler = await Linux.addListener('consoleOutput', (ev) => {
+    consoleBuf += (ev && ev.data) || '';
+  });
+
+  // ---- 2) ANSI：CSI 跨 chunk（命令文本里不含字面 "[31m"，避免回显干扰） ----
+  try {
+    consoleBuf = '';
+    await Linux.write({ data: "s=$(printf '\\033'); printf '%s[3' \"$s\"; sleep 0.3; printf '1mREDX%s[0m\\n' \"$s\"\n" });
+    await sleep(1500);
+    const b = consoleBuf;
+    log('2.split_csi', {
+      hasEsc: b.indexOf('\u001b') >= 0,
+      has31m: b.indexOf('[31m') >= 0,
+      hasREDX: b.indexOf('REDX') >= 0,
+      tail: b.slice(-70).replace(/\u001b/g, '<ESC>'),
+    });
+  } catch (e) {
+    log('2.split_csi_ERROR', String((e && e.message) || e));
+  }
+
+  // ---- 3) ANSI：OSC 跨 chunk ----
+  try {
+    consoleBuf = '';
+    await Linux.write({ data: "s=$(printf '\\033'); printf '%s]0;TI' \"$s\"; sleep 0.3; printf 'TLE%s\\\\' \"$s\"; echo OSCDONE\n" });
+    await sleep(1500);
+    const c = consoleBuf;
+    log('3.split_osc', {
+      hasEsc: c.indexOf('\u001b') >= 0,
+      hasBell: c.indexOf('\u0007') >= 0,
+      hasOscDone: c.indexOf('OSCDONE') >= 0,
+    });
+  } catch (e) {
+    log('3.split_osc_ERROR', String((e && e.message) || e));
+  }
+
+  try {
+    handler && handler.remove && (await handler.remove());
+  } catch (e) {
+    // ignore
+  }
+
+  // ---- 4) 端口转发：优先 httpd（busybox-extras），退回 nc ----
+  const hostPort = 28080;
+  const guestPort = 28081;
+  try {
+    const setup = await Linux.exec({
+      command:
+        `pkill httpd 2>/dev/null; pkill -f 'nc -l' 2>/dev/null; mkdir -p /tmp/www; ` +
+        `printf 'PORT_FWD_OK\\n' > /tmp/www/index.html; ` +
+        `command -v httpd >/dev/null 2>&1 || apk add --no-cache busybox-extras 2>&1 | tail -2; ` +
+        `echo "httpd=$(command -v httpd || echo MISSING)"; ` +
+        `httpd -p ${guestPort} -h /tmp/www 2>&1; sleep 1; ` +
+        `echo "wget=$(wget -qO- http://127.0.0.1:${guestPort}/ 2>&1 || echo FAIL)"; ` +
+        `echo "listen=$(netstat -tln 2>/dev/null | grep ${guestPort} || echo NONE)"`,
+      timeoutMs: 240000,
+    });
+    log('4.guest_setup', {
+      code: setup.code,
+      out: (setup.stdout || '').replace(/\n/g, ' | ').slice(0, 300),
+      err: (setup.stderr || '').replace(/\n/g, ' | ').slice(0, 120),
+    });
+
+    const rule = await Linux.setPortForward({ hostPort, guestPort });
+    log('4.rule', { rule, hint: 'PC: adb forward tcp:28080 tcp:28080 && curl -s http://127.0.0.1:28080/' });
+  } catch (e) {
+    log('4.port_forward_ERROR', String((e && e.message) || e));
+  }
+
+  log('DONE', {});
+  return { done: true };
+}
+
 export default {
   data() {
     return {
@@ -1489,6 +1628,17 @@ export default {
         console.log('PLUGIN_DIAG2 done ' + JSON.stringify(r));
       } catch (err) {
         console.log('PLUGIN_DIAG2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // 三个问题端到端验证：VITE_AUTOTEST_ONLY=verify
+    if (probeMode === 'verify') {
+      try {
+        const r = await runVerifyProbe();
+        console.log('PLUGIN_VERIFY done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_VERIFY fatal ' + String((err && err.message) || err));
       }
       return;
     }
