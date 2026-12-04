@@ -151,6 +151,8 @@ while [ $i -lt 200 ]; do
 done
 mkdir -p "$DIR" 2>/dev/null
 while :; do
+    # 心跳：宿主据此判断"代理活着"，代理没起来时 exec 可以快速失败而不是干等超时
+    : > "$DIR"/.alive 2>/dev/null
     for req in "$DIR"/req-*; do
         [ -f "$req" ] || continue
         id=${req##*/req-}

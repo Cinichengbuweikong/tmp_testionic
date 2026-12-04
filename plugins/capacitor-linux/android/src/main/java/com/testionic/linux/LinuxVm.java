@@ -1115,6 +1115,37 @@ public class LinuxVm {
     /** 当前正在跑的 exec 的 id（markInterrupt 用它写 kill 文件）。 */
     private volatile String execInFlightId = null;
 
+    /**
+     * 确认客户机的 exec 代理活着（它每轮都会 touch .alive）。
+     *
+     * <p>代理没起来时（9p 没挂上、init 脚本被改坏等），exec 只会一直等到超时，
+     * 报错信息也看不出原因。这里快速失败，给出可操作的错误。
+     */
+    private void ensureExecAgentAlive(File dir) throws IllegalStateException {
+        File alive = new File(dir, ".alive");
+        long now = System.currentTimeMillis();
+        if (alive.isFile() && now - alive.lastModified() < 10000) {
+            return;
+        }
+        // 给启动留够余量：客户机的代理要等 9p 挂载完成后才起来（/mnt/host 是后台挂载的），
+        // 实测 start() 刚 resolve 时它可能还没就绪。
+        long deadline = now + 12000;
+        while (System.currentTimeMillis() < deadline) {
+            if (alive.isFile() && System.currentTimeMillis() - alive.lastModified() < 10000) {
+                return;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        throw new IllegalStateException(
+                "EXEC_AGENT_UNAVAILABLE: 客户机的 exec 代理没有响应（9p 共享目录 /mnt/host 未挂载，"
+                        + "或 /init 里的 exec-agent 没起来）");
+    }
+
     /** exec 请求/结果的投放目录（9p 共享目录里的隐藏子目录）。 */
     private File execDropDir() {
         File dir = new File(shareDir(), ".capinux-exec");
@@ -1159,6 +1190,8 @@ public class LinuxVm {
         }
 
         File dir = execDropDir();
+        ensureExecAgentAlive(dir);
+
         String id = Long.toHexString(System.nanoTime());
         File req = new File(dir, "req-" + id);
         File out = new File(dir, "out-" + id);
@@ -1170,94 +1203,92 @@ public class LinuxVm {
                 command.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
 
         long t0 = System.currentTimeMillis();
-        synchronized (execLock) {
-            execInFlightId = id;
+        execInFlightId = id;
+        execInterrupted = false;
+        try {
+            //noinspection ResultOfMethodCallIgnored
+            out.delete();
+            //noinspection ResultOfMethodCallIgnored
+            err.delete();
+            //noinspection ResultOfMethodCallIgnored
+            code.delete();
             try {
-                // 先清掉同名残留（几乎不可能，但保持幂等）
-                //noinspection ResultOfMethodCallIgnored
-                out.delete();
-                //noinspection ResultOfMethodCallIgnored
-                err.delete();
-                //noinspection ResultOfMethodCallIgnored
-                code.delete();
                 writeTextFile(req, b64);
             } catch (IOException e) {
-                execInFlightId = null;
                 throw new IllegalStateException("EXEC_DROP_FAILED: " + e.getMessage());
             }
-        }
 
-        long deadline = t0 + Math.max(1000, timeoutMs);
-        boolean interrupted = false;
-        while (System.currentTimeMillis() < deadline) {
-            if (code.isFile()) {
-                break;
-            }
-            if (execInterrupted) {
-                interrupted = true;
-                break;
-            }
-            if (!isRunning()) {
-                break;
-            }
-            Thread.sleep(40);
-        }
-
-        boolean timedOut = !code.isFile() && !interrupted;
-        int exitCode = -1;
-        if (code.isFile()) {
-            // 文件刚出现时内容可能还没落盘（9p + 客户机 flush），最多再等 1s
-            String text = "";
-            long waitUntil = System.currentTimeMillis() + 1000;
-            while (System.currentTimeMillis() < waitUntil) {
-                text = readTextFile(code).trim();
-                if (!text.isEmpty()) {
+            long deadline = t0 + Math.max(1000, timeoutMs);
+            boolean interrupted = false;
+            while (System.currentTimeMillis() < deadline) {
+                if (code.isFile()) {
                     break;
                 }
-                Thread.sleep(20);
+                if (execInterrupted) {
+                    interrupted = true;
+                    break;
+                }
+                if (!isRunning()) {
+                    break;
+                }
+                Thread.sleep(40);
             }
-            try {
-                exitCode = Integer.parseInt(text);
-            } catch (Exception ignored) {
-                exitCode = -1;
-            }
-        }
-        if (interrupted) {
-            exitCode = 130;
-            // 等客户机代理把这条请求收尾（写回 code-<id>），否则它会继续堵在
-            // 被打断的命令上，紧接着的 exec 会排在后面直到超时。
-            long waitUntil = System.currentTimeMillis() + 3000;
-            while (System.currentTimeMillis() < waitUntil && !code.isFile() && isRunning()) {
-                Thread.sleep(20);
-            }
-        }
 
-        String stdout = readTextFile(out);
-        String stderr = readTextFile(err);
+            boolean timedOut = !code.isFile() && !interrupted;
+            int exitCode = -1;
+            if (code.isFile()) {
+                // 文件刚出现时内容可能还没落盘（9p + 客户机 flush），最多再等 1s
+                String text = "";
+                long waitUntil = System.currentTimeMillis() + 1000;
+                while (System.currentTimeMillis() < waitUntil) {
+                    text = readTextFile(code).trim();
+                    if (!text.isEmpty()) {
+                        break;
+                    }
+                    Thread.sleep(20);
+                }
+                try {
+                    exitCode = Integer.parseInt(text);
+                } catch (Exception ignored) {
+                    exitCode = -1;
+                }
+            }
+            if (interrupted) {
+                exitCode = 130;
+                // 等客户机代理把这条请求收尾（写回 code-<id>），否则它会继续堵在
+                // 被打断的命令上，紧接着的 exec 会排在后面直到超时。
+                long waitUntil = System.currentTimeMillis() + 3000;
+                while (System.currentTimeMillis() < waitUntil && !code.isFile() && isRunning()) {
+                    Thread.sleep(20);
+                }
+            }
 
-        synchronized (execLock) {
+            String stdout = readTextFile(out);
+            String stderr = readTextFile(err);
+
+            JSObject ret = new JSObject();
+            ret.put("code", exitCode);
+            ret.put("stdout", stdout);
+            ret.put("stderr", stderr);
+            ret.put("durationMs", System.currentTimeMillis() - t0);
+            ret.put("timedOut", timedOut);
+            ret.put("interrupted", interrupted);
+            return ret;
+        } finally {
+            // 无论正常返回还是抛异常（例如 sleep 被中断），都要清掉状态，
+            // 否则下一次 exec 会被残留的 execInterrupted 误判成"被打断"。
             execInFlightId = null;
             execInterrupted = false;
+            //noinspection ResultOfMethodCallIgnored
+            req.delete();
+            //noinspection ResultOfMethodCallIgnored
+            out.delete();
+            //noinspection ResultOfMethodCallIgnored
+            err.delete();
+            //noinspection ResultOfMethodCallIgnored
+            code.delete();
+            // kill-<id> 留给客户机代理自己删（宿主提前删会导致它看不到、命令继续跑）
         }
-        //noinspection ResultOfMethodCallIgnored
-        req.delete();
-        //noinspection ResultOfMethodCallIgnored
-        out.delete();
-        //noinspection ResultOfMethodCallIgnored
-        err.delete();
-        //noinspection ResultOfMethodCallIgnored
-        code.delete();
-        // kill 文件留给客户机代理自己删（我们提前删掉的话，代理看不到，
-        // 被打断的命令会继续跑，把串行代理堵住）。
-
-        JSObject ret = new JSObject();
-        ret.put("code", exitCode);
-        ret.put("stdout", stdout);
-        ret.put("stderr", stderr);
-        ret.put("durationMs", System.currentTimeMillis() - t0);
-        ret.put("timedOut", timedOut);
-        ret.put("interrupted", interrupted);
-        return ret;
     }
 
     // -------------------------------------------------------------------- stop
