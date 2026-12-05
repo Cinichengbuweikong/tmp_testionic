@@ -22,7 +22,7 @@ import traceback
 
 from java import jclass
 
-Bridge = jclass("com.testionic.python.PythonBridge")
+Bridge = jclass("capacitorpython.PythonBridge")
 
 _local = threading.local()
 _sessions = {}

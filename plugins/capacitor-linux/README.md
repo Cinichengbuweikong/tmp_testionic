@@ -1009,7 +1009,7 @@ plugins/capacitor-linux/
 │  ├─ web.ts                # 浏览器兜底：getCapabilities/getStatus 返回结构，其余抛错
 │  └─ keys.ts               # 键名清单（给 UI 用；真实映射在原生 keyBytes()）
 ├─ android/                 # Android 原生（Java，无 NDK 代码）
-│  └─ src/main/java/com/testionic/linux/{LinuxPlugin,LinuxVm,AnsiStreamFilter}.java
+│  └─ src/main/java/capacitorlinux/{LinuxPlugin,LinuxVm,AnsiStreamFilter}.java
 ├─ ios/                     # iOS 原生（Swift）+ 预编译 iSH 引擎
 │  ├─ Sources/LinuxPlugin/{LinuxPlugin,PortForwarder,AnsiStreamFilter}.swift
 │  ├─ Sources/CapISHBridge/ # Swift ↔ C 的桥（无引擎时是桩）

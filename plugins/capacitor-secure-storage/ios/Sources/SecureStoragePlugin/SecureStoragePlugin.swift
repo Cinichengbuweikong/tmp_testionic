@@ -30,7 +30,7 @@ public class SecureStoragePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getInfo", returnType: CAPPluginReturnPromise)
     ]
 
-    private let service = "com.testionic.securestorage"
+    private let service = "capacitorsecurestorage"
     private let indexKey = "capacitorSecureStorage.index"
 
     // MARK: - 索引（key -> 是否需要生物识别）

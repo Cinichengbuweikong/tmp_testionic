@@ -17,7 +17,7 @@
         <!-- 注意：必须写**全限定类名**。`.KeepaliveService` 会被解析成宿主 App 的包名
              （com.myapp.testionic.KeepaliveService），运行时 "not found"，服务根本起不来。 -->
         <service
-            android:name="com.testionic.backgroundkeepalive.KeepaliveService"
+            android:name="capacitorbackgroundkeepalive.KeepaliveService"
             android:exported="false"
             android:foregroundServiceType="specialUse|mediaPlayback|dataSync">
             <!-- specialUse 类型必须声明用途（Android 14+ 与 Play 审核都要求） -->

@@ -53,7 +53,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     /// iSH 的 `current` 是线程局部（__thread），`become_first_process()` 会把它设在
     /// 调用者线程上。如果借用 GCD 的全局池线程，那条线程之后可能被用来跑别的任务，
     /// 语义会很脏。固定一条自己的线程，既干净也不占用池线程。
-    private let bootQueue = DispatchQueue(label: "com.testionic.capinux.boot", qos: .userInitiated)
+    private let bootQueue = DispatchQueue(label: "capacitorlinux.boot", qos: .userInitiated)
     /// VM 状态。线程安全（bridge 线程会读、boot 线程会写），变化时自动发 `vmState`。
     /// 用锁保护的计算属性而不是 didSet：后者在跨线程读写 `state` 时是数据竞争。
     private let stateLock = NSLock()
@@ -900,7 +900,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     // 等到 .ready、stop() 会等 .cancelled —— 这些等待（最坏 1–2s/条）留在主线程会卡 UI。
     // forwardRules/forwarders 用 **forwardLock** 保护：statusPayload() 会在 bridge 线程读它们。
 
-    private let forwardQueue = DispatchQueue(label: "com.testionic.capinux.forward-ops")
+    private let forwardQueue = DispatchQueue(label: "capacitorlinux.forward-ops")
     private let forwardLock = NSLock()
 
     private func resolveOnMain(_ call: CAPPluginCall, _ data: [String: Any]) {
@@ -1174,7 +1174,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         //  - 超过 timeoutMs            -> collector.timeout()  -> onFinish(false)
         // 两者都在主线程 resolve，只可能触发一次。
         // 定时器放**后台队列**：主线程可能被 guest 的输出/解释器饿住，用 .main 会永远不触发。
-        let execQueue = DispatchQueue(label: "com.testionic.capinux.exec")
+        let execQueue = DispatchQueue(label: "capacitorlinux.exec")
         let timer = DispatchSource.makeTimerSource(queue: execQueue)
         timer.schedule(deadline: .now() + .milliseconds(timeoutMs))
         timer.setEventHandler {

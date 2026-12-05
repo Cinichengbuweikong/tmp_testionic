@@ -216,7 +216,7 @@ const { success } = await SecureStorage.authenticate({ reason: '请验证身份'
 | --- | --- | --- |
 | Android | `SharedPreferences("capacitor_secure_storage")` | 每条一个 JSON：`{v:1, alg:"A256GCM", bio:boolean, iv:base64, ct:base64}`，**没有明文** |
 | Android | `AndroidKeyStore` 别名 `capacitor_secure_storage_v1`（普通）、`capacitor_secure_storage_bio_v1`（需认证） | 密钥不可导出；卸载 App 即销毁 |
-| iOS | Keychain，`kSecAttrService = com.testionic.securestorage`，`kSecAttrAccount = key` | 值直接是 UTF-8 明文的 `Data`（由系统加密保护） |
+| iOS | Keychain，`kSecAttrService = capacitorsecurestorage`，`kSecAttrAccount = key` | 值直接是 UTF-8 明文的 `Data`（由系统加密保护） |
 | iOS | `UserDefaults["capacitorSecureStorage.index"]` | `{ key: requireBiometric }` 索引，供 `keys()` 使用 |
 | Web | `localStorage["capacitor-secure-storage:<key>"]` = `<base64 iv>.<base64 ct>` | 密钥是 IndexedDB 里的不可导出 `CryptoKey` |
 
@@ -422,9 +422,21 @@ Face ID 门控的弹窗路径需要 iOS 真机（模拟器需手动 `Features > 
 
 - 本插件的 Android 存储键是 `capacitor_secure_storage`（prefs 文件名）与 Keystore 别名
   `capacitor_secure_storage_v1` / `capacitor_secure_storage_bio_v1`；iOS 的 Keychain service 是
-  `com.testionic.securestorage`。**不要**在别的插件里复用这些名字。
+  `capacitorsecurestorage`。**不要**在别的插件里复用这些名字。
 - 同一把 bio 密钥承载所有"需认证"条目：一条在读，另一条就不能同时读（prompt 是模态的），
   并发 `get()` 会排队/互相打断 → 业务上串行使用。
+
+---
+
+## 包名 / Keychain service 变更（2026-12-05）
+
+插件的 Android 包名与 iOS Keychain service 从 `com.testionic.*` 改成 **插件名**
+（本插件为 `capacitorsecurestorage`）。影响：
+
+- iOS 的 Keychain 条目按 service 隔离，**改名前存入的条目不会被读到**（旧 service 是
+  `com.testionic.securestorage`，仍留在 Keychain 里）。这是开发期改名，不提供迁移；
+  如果需要保留旧数据，自行用旧 service 读一次再按新 service 写回。
+- Android 的 Keystore alias 不变（它不依赖包名），数据不受影响。
 
 ---
 

@@ -2,8 +2,10 @@
 // Drives the "插件自检" page through the DOM and returns the rendered results.
 (async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 页面里有多个 <pre>（Python / Linux / 主输出）；冒烟测试只看主输出面板。
   const read = () => {
-    const el = document.querySelector('pre');
+    const el = document.querySelector('pre.output') ||
+      [...document.querySelectorAll('pre')].pop();
     return el ? el.textContent : '';
   };
 
@@ -84,7 +86,7 @@
   out.nativeFiles = await click('文件 API 自检');
 
   // 文件 URL（Capacitor 内置 convertFileSrc）
-  out.fileUrl = await click('一键自检');
+  out.fileUrl = await clickAndWait('一键自检', 'fetchOk', 20000);
 
   // CppBridge（C/C++ 模板）
   out.cppBridge = await click('内存块自检（4MB）');

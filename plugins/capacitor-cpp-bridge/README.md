@@ -194,13 +194,13 @@ int32_t cppcore_multiply(int32_t a, int32_t b) { return a * b; }
 ```cpp
 // android/src/main/cpp/bridge.cpp
 JNIEXPORT jint JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeMultiply(JNIEnv*, jobject, jint a, jint b) {
+Java_capacitorcppbridge_CppBridgePlugin_nativeMultiply(JNIEnv*, jobject, jint a, jint b) {
     return cppcore_multiply(a, b);
 }
 ```
 
 ```java
-// android/src/main/java/com/testionic/cppbridge/CppBridgePlugin.java
+// android/src/main/java/capacitorcppbridge/CppBridgePlugin.java
 private native int nativeMultiply(int a, int b);
 
 @PluginMethod

@@ -376,7 +376,7 @@ npm install
 npm run build        # tsc → dist/esm
 ```
 
-- Android：`android/src/main/java/com/testionic/systeminfo/SystemInfoPlugin.java`
+- Android：`android/src/main/java/capacitorsysteminfo/SystemInfoPlugin.java`
 - iOS：`ios/Sources/SystemInfoPlugin/SystemInfoPlugin.swift`（已在 macOS/Xcode 26 模拟器构建验证）
 - 每个 API 独立实现，新增 API 时按现有模式复制即可；两侧记得同步 `pluginMethods` / `@PluginMethod` 与 TS 声明。
 

@@ -183,7 +183,7 @@ npm install
 npm run build        # tsc → dist/esm
 ```
 
-- Android：`android/src/main/java/com/testionic/fullscreen/FullscreenPlugin.java`
+- Android：`android/src/main/java/capacitorfullscreen/FullscreenPlugin.java`
 - iOS：`ios/Sources/FullscreenPlugin/FullscreenPlugin.swift`（已在 macOS/Xcode 26 模拟器构建验证）
 - 插件对外名称：npm 包 `capacitor-fullscreen`、`registerPlugin('Fullscreen')`、iOS SPM 包 `CapacitorFullscreen`
 

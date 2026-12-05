@@ -3352,3 +3352,46 @@ console 上、`reset()` 不等 QEMU 完全退出、`getInfo()` 的 bridge 线程
   stop-during-exec/大输出截断）；
 - CI（push 后）见 GitHub Actions。
 
+---
+
+## 13. 2026-12-05 插件包名统一（去掉 testionic）
+
+所有插件的 Android 包名 / Gradle namespace / JNI 符号 / iOS 队列 label 全部从
+`com.testionic.*` 改成 **插件名**（npm 包名去掉连字符），例如：
+
+| 插件 | 旧包名 | 新包名 |
+|---|---|---|
+| capacitor-back-button | `com.testionic.backbutton` | `capacitorbackbutton` |
+| capacitor-linux | `com.testionic.linux` | `capacitorlinux` |
+| capacitor-native-rotation | `com.testionic.rotation` | `capacitornativerotation` |
+| capacitor-secure-storage | `com.testionic.securestorage` | `capacitorsecurestorage` |
+| （其余同理，20 个插件） | | |
+
+要点：
+
+- Java 源码目录用 `git mv` 移动（`android/src/main/java/com/testionic/<x>` → `<新名>`），历史保留；
+- `build.gradle` 的 `namespace`、`AndroidManifest` 里的 service 类名、`KeepaliveService` 的
+  ACTION 字符串、`bridge.cpp` 的 JNI 符号（`Java_com_testionic_*` → `Java_capacitor*`）同步改；
+- 5 个插件原来用的是模板占位 `com.myplugin.hello`，一并改成自己的名字；
+- `capacitor.plugins.json` 由 `npx cap sync android` 重新生成（未入库）；
+- iOS：只有串行队列 label（`com.testionic.capinux.*`）和 secure-storage 的 Keychain service
+  改到新前缀，Swift 类名/模块名不变；
+- **宿主 App 的 `applicationId`（`com.myapp.testionic`）不动**——那是 App 自己的包名，
+  与插件无关；文档里出现的 `com.myapp.testionic` 都是指宿主 App。
+
+顺带修的两个测试脚本问题（与改名无关，但会挡住回归）：
+
+- `scripts/smoke-test.js`：页面现在有 3 个 `<pre>`，脚本原来取第一个（Python 面板），
+  改成取 `pre.output`；「一键自检」改成 `clickAndWait`（异步操作 900ms 不够）。
+- 全量 autotest 的 linux 段：`exec('read name; ...')` 依赖 tty stdin，但 exec 从
+  2026-12-04 起走 9p 文件通道、**不共享 tty**，改成验证控制台 shell 的 stdin 回声。
+
+**回归**：
+
+- 真机全量 autotest：`ok:true`（25 个插件全部注册成功）；
+- 模拟器 `npm run verify:android`：**PASS**；
+- 真机 `verify:android`：仅 `fileUrl` 失败，原因是 **Android 10 + targetSdk 36** 下
+  `requestLegacyExternalStorage` 失效、又不存在 `MANAGE_EXTERNAL_STORAGE`，
+  写 `/storage/emulated/0/Documents` 必然 EACCES（环境限制，与本轮改动无关）；
+- Android `assembleDebug` 通过；`npm run verify:ios` / `tsc --noEmit` 通过；CI 见 Actions。
+

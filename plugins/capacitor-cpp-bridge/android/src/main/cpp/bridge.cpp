@@ -6,7 +6,7 @@
  *  - 这层负责：字符串转换、异常转换、句柄（jlong）与指针的互转。
  *
  * 函数名规则：`Java_<包名下划线化>_<类名>_<方法名>`。
- * 这里对应 com.testionic.cppbridge.CppBridgePlugin 的 native 方法。
+ * 这里对应 capacitorcppbridge.CppBridgePlugin 的 native 方法。
  */
 #include <jni.h>
 
@@ -30,22 +30,22 @@ void throwIllegalArgument(JNIEnv* env, const char* message) {
 extern "C" {
 
 JNIEXPORT jstring JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeBuildInfo(JNIEnv* env, jobject /*thiz*/) {
+Java_capacitorcppbridge_CppBridgePlugin_nativeBuildInfo(JNIEnv* env, jobject /*thiz*/) {
     return env->NewStringUTF(cppcore_build_info());
 }
 
 JNIEXPORT jint JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeAdd(JNIEnv* /*env*/, jobject /*thiz*/, jint a, jint b) {
+Java_capacitorcppbridge_CppBridgePlugin_nativeAdd(JNIEnv* /*env*/, jobject /*thiz*/, jint a, jint b) {
     return cppcore_add(static_cast<int32_t>(a), static_cast<int32_t>(b));
 }
 
 JNIEXPORT jint JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeCAdd(JNIEnv* /*env*/, jobject /*thiz*/, jint a, jint b) {
+Java_capacitorcppbridge_CppBridgePlugin_nativeCAdd(JNIEnv* /*env*/, jobject /*thiz*/, jint a, jint b) {
     return cppcore_c_add(static_cast<int32_t>(a), static_cast<int32_t>(b));
 }
 
 JNIEXPORT jint JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeCStrlen(JNIEnv* env, jobject /*thiz*/, jstring text) {
+Java_capacitorcppbridge_CppBridgePlugin_nativeCStrlen(JNIEnv* env, jobject /*thiz*/, jstring text) {
     if (text == nullptr) {
         return -1;
     }
@@ -59,12 +59,12 @@ Java_com_testionic_cppbridge_CppBridgePlugin_nativeCStrlen(JNIEnv* env, jobject 
 }
 
 JNIEXPORT jlong JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeBufferAlloc(JNIEnv* /*env*/, jobject /*thiz*/, jlong size) {
+Java_capacitorcppbridge_CppBridgePlugin_nativeBufferAlloc(JNIEnv* /*env*/, jobject /*thiz*/, jlong size) {
     return reinterpret_cast<jlong>(cppcore_buffer_alloc(static_cast<int64_t>(size)));
 }
 
 JNIEXPORT jint JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeBufferFill(
+Java_capacitorcppbridge_CppBridgePlugin_nativeBufferFill(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle,
@@ -84,7 +84,7 @@ Java_com_testionic_cppbridge_CppBridgePlugin_nativeBufferFill(
 }
 
 JNIEXPORT jlong JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeBufferSum(
+Java_capacitorcppbridge_CppBridgePlugin_nativeBufferSum(
     JNIEnv* env,
     jobject /*thiz*/,
     jlong handle,
@@ -105,7 +105,7 @@ Java_com_testionic_cppbridge_CppBridgePlugin_nativeBufferSum(
 }
 
 JNIEXPORT void JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeBufferFree(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+Java_capacitorcppbridge_CppBridgePlugin_nativeBufferFree(JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
     cppcore_buffer_free(reinterpret_cast<void*>(handle));
 }
 

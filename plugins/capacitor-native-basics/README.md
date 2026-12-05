@@ -57,7 +57,7 @@ capacitor-native-basics/
 │  └─ web.ts             # 浏览器实现
 ├─ android/
 │  ├─ build.gradle       # library 模块，Java 21，从 rootProject.ext 取 SDK 版本
-│  └─ src/main/java/com/testionic/nativebasics/NativeBasicsPlugin.java
+│  └─ src/main/java/capacitornativebasics/NativeBasicsPlugin.java
 └─ ios/
    └─ Sources/NativeBasicsPlugin/NativeBasicsPlugin.swift
 ```

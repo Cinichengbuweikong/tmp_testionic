@@ -200,7 +200,7 @@ npm install
 npm run build        # tsc → dist/esm
 ```
 
-- Android：`android/src/main/java/com/testionic/keyboardavoiding/KeyboardAvoidingPlugin.java`
+- Android：`android/src/main/java/capacitorkeyboardavoiding/KeyboardAvoidingPlugin.java`
 - iOS：`ios/Sources/KeyboardAvoidingPlugin/KeyboardAvoidingPlugin.swift`（已在 macOS/Xcode 26 模拟器构建验证）
 - 插件对外名称：npm 包 `capacitor-keyboard-avoiding`、`registerPlugin('KeyboardAvoiding')`、
   iOS SPM 包 `CapacitorKeyboardAvoiding`

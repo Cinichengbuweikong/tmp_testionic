@@ -1152,7 +1152,7 @@ npm install
 npm run build   # tsc → dist/esm
 ```
 
-- Android：`android/src/main/java/com/testionic/nativefiles/NativeFilesPlugin.java`
+- Android：`android/src/main/java/capacitornativefiles/NativeFilesPlugin.java`
   （`java.io.File` 路径操作 + SAF 选择器 + URI→路径解析 + 所有文件访问权限）
 - iOS：`ios/Sources/NativeFilesPlugin/NativeFilesPlugin.swift`
   （`FileManager` + `UIDocumentPicker` + security-scoped bookmark 持久化 + 最长祖先路径授权）

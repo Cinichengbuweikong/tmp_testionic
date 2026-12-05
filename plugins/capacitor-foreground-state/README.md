@@ -112,7 +112,7 @@ npm install
 npm run build   # tsc → dist/esm
 ```
 
-- Android：`android/src/main/java/com/testionic/foregroundstate/ForegroundStatePlugin.java`
+- Android：`android/src/main/java/capacitorforegroundstate/ForegroundStatePlugin.java`
 - iOS：`ios/Sources/ForegroundStatePlugin/ForegroundStatePlugin.swift`
 
 ## iOS 行为补充（2026-12）

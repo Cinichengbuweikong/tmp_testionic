@@ -1,7 +1,7 @@
 """capython.runtime（iOS 版）—— 原生 CPython 的会话运行时。
 
 和 Android 版（`android/src/main/python/capython/runtime.py`）逻辑一致，区别只在桥：
-  - Android 通过 Chaquopy 的 `jclass('com.testionic.python.PythonBridge')` 调 Java；
+  - Android 通过 Chaquopy 的 `jclass('capacitorpython.PythonBridge')` 调 Java；
   - iOS 通过 C 注册的 `capython_bridge` 模块（emit / readline），**不用 ctypes**
     （iOS 的纯 stdlib 方案里没有 ctypes，它是 C 扩展）。
 

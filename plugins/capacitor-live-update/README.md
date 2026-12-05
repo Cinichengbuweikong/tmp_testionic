@@ -113,7 +113,7 @@ import { LiveUpdate, syncUpdate } from 'capacitor-live-update';
 
 // 1) 配置（只需一次，会持久化）
 await LiveUpdate.configure({
-  serverUrl: 'https://updates.example.com/testionic',
+  serverUrl: 'https://updates.example.com/myapp',
   publicKey: `-----BEGIN PUBLIC KEY-----
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...
 -----END PUBLIC KEY-----`,
@@ -175,7 +175,7 @@ if (Capacitor.isNativePlatform()) {
 
 | 参数 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `options.serverUrl` | `string` | — | 后端基地址，**不带** `/latest.json`。例：`https://updates.example.com/testionic` |
+| `options.serverUrl` | `string` | — | 后端基地址，**不带** `/latest.json`。例：`https://updates.example.com/myapp` |
 | `options.publicKey?` | `string` | 保留上次 | ECDSA P-256 公钥。PEM（`-----BEGIN PUBLIC KEY-----`）或裸 base64 的 X.509 SubjectPublicKeyInfo 都支持 |
 | `options.allowUnsigned?` | `boolean` | `false` | **仅开发用**：跳过签名校验。生产必须 `false` |
 | `options.channel?` | `string` | `"production"` | 渠道名，会拼进查询参数 |
@@ -492,7 +492,7 @@ async liveUpdateVerify() {
 async liveUpdateConfigure() {
   try {
     const res = await LiveUpdate.configure({
-      serverUrl: 'https://updates.example.com/testionic',
+      serverUrl: 'https://updates.example.com/myapp',
       publicKey: LIVE_UPDATE_FIXTURE.publicKeyPem,
       channel: 'production',
       allowUnsigned: false,

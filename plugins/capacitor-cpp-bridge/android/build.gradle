@@ -19,7 +19,7 @@ buildscript {
 apply plugin: 'com.android.library'
 
 android {
-    namespace = "com.testionic.cppbridge"
+    namespace = "capacitorcppbridge"
     compileSdk = project.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 36
 
     // 固定 NDK 版本：不同机器/CI 用不同 NDK 会导致 ABI 或 STL 差异

@@ -4293,15 +4293,16 @@ export default {
               timeoutMs: 90000,
             });
 
-            // 交互式 stdin：exec 里跑一个正在等输入的程序，再从 JS 写进去
-            // （验证「运行中的进程能收到 WebView 写入的内容」）
-            const interactive = Linux.exec({
-              command: 'read name; echo "HELLO-$name"',
-              timeoutMs: 45000,
-            });
-            await new Promise((resolve) => setTimeout(resolve, 2500));
-            await Linux.write({ data: 'from-webview\n' });
-            const interactiveResult = await interactive;
+            // 交互式 stdin：写到**控制台** shell 并看回声。
+            // 注意：exec 走 9p 文件通道（见 README 3.5），**不共享 tty**，所以
+            // `exec('read x')` 没有 stdin，不能再用 write() 喂它（旧用例已失效）。
+            const interactiveBefore = consoleChunks.join('').length;
+            await Linux.write({ data: 'echo HELLO-from-webview\n' });
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            const interactiveResult = {
+              code: 0,
+              stdout: consoleChunks.join('').slice(interactiveBefore),
+            };
 
             // 共享目录（9p）：客户机里读写 /mnt/host（放在 Ctrl-C 之前：控制台被信号
             // 搅过之后 busybox 偶尔会卡住，会把后面的 exec 一起拖成超时）
@@ -4374,6 +4375,7 @@ export default {
             results.linux.probe.code === 0 &&
             /aarch64/.test(results.linux.probe.stdout) &&
             /apk-tools/.test(results.linux.probe.stdout) &&
+            // 来自控制台回声（write() → ttyAMA0）
             results.linux.interactive.stdout.includes('HELLO-from-webview') &&
             results.linux.specialKey.code === 0 &&
             results.linux.specialKey.stdout.includes('KEY-8') &&

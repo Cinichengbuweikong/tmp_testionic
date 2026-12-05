@@ -206,7 +206,7 @@ npm install
 npm run build        # tsc → dist/esm
 ```
 
-- Android：`android/src/main/java/com/testionic/rotation/RotationPlugin.java`
+- Android：`android/src/main/java/capacitornativerotation/RotationPlugin.java`
 - iOS：`ios/Sources/RotationPlugin/RotationPlugin.swift`（已在 macOS/Xcode 26 模拟器构建验证）
 - 插件对外名称：npm 包 `capacitor-native-rotation`、`registerPlugin('Rotation')`、iOS SPM 包 `CapacitorNativeRotation`
 - 历史：0.1.0 名为 `capacitor-rotation-listener`（只监听），0.2.0 加入方向锁定并改名为 `capacitor-native-rotation`

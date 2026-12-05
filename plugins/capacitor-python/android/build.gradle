@@ -35,7 +35,7 @@ chaquopy {
 }
 
 android {
-    namespace = "com.testionic.python"
+    namespace = "capacitorpython"
     compileSdk = project.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 36
     defaultConfig {
         minSdkVersion project.hasProperty('minSdkVersion') ? rootProject.ext.minSdkVersion : 24

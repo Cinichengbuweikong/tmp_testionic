@@ -770,7 +770,7 @@ npm install
 npm run build   # tsc → dist/esm
 ```
 
-- Android：`android/src/main/java/com/testionic/datachannel/`
+- Android：`android/src/main/java/capacitordatachannel/`
   - `OtpStore.java`（OTP + 两级限流）
   - `DataChannelServer.java`（HTTP）
   - `DataChannelWsServer.java`（WebSocket）

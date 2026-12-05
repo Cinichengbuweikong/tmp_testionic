@@ -28,7 +28,7 @@ final class PortForwarder {
     let hostPort: UInt16
     let guestPort: UInt16
 
-    private let queue = DispatchQueue(label: "com.testionic.capinux.forward")
+    private let queue = DispatchQueue(label: "capacitorlinux.forward")
     private var listener: NWListener?
     private var pairs: [ObjectIdentifier: (NWConnection, NWConnection)] = [:]
     private var started = false
