@@ -74,3 +74,41 @@
 - `pluginMethods` 里的方法名必须与 `@objc func xxx(_ call: CAPPluginCall)` 完全一致；
 - 改完 `npx cap sync ios` 并重新编译，避免旧 Swift 二进制/旧 `packageClassList` 被装进模拟器；
 - 每个插件目录都有 `INTRO.md`（简短介绍/API/平台差异），详细字段仍看 `README.md`。
+
+---
+
+## 归档 / 复制到其它项目（2026-12-05 清理说明）
+
+本目录已经**清理过构建产物与依赖**，可以直接整体拷走使用（清理后总计约 **11 MB**）：
+
+| 已删除（都可由命令重新生成） | 保留 |
+|---|---|
+| `node_modules/`、`dist/`（TS 产物）、`android/build/`、`android/.cxx/`、`android/.gradle/` | `package.json` / `package-lock.json`、`src/`、`android/src/`、`ios/Sources/` |
+| `capacitor-linux/runtime/`（Android 的 kernel/rootfs/QEMU，约 197 MB，由脚本生成） | `capacitor-linux/scripts/`（生成运行时用的脚本）、`runtime.lock.json` |
+| `capacitor-linux/ios/ish-build/`（iSH 中间产物） | **`capacitor-linux/ios/CapISH.xcframework/`（iOS 预编译 iSH 引擎，双切片）**、`ios/ish-headers/`、`ios/Sources/CapISHBridge/`、`Resources/rootfs.tar`、`Package.swift`、`PREBUILT.md`、许可证 |
+
+> **iOS 上的 `capacitor-linux` 不需要重新构建 iSH**：`Package.swift` 检测到
+> `ios/CapISH.xcframework` 就把它作为 `binaryTarget` 链进来（`hasISH` 分支），
+> 配合 `ish-headers` + `CapISHBridge` 与 `Resources/rootfs.tar` 即可直接 `npx cap sync ios` 使用。
+> 只有升级 iSH 引擎 / 改 `scripts/vm/*.c` 时才需要 `scripts/fetch-ish-ios-runtime.sh` 重建。
+
+### 拷到新项目后的步骤
+
+```bash
+# 1) 安装依赖（每个插件都是独立 npm 包）
+cd plugins/<plugin> && npm install && npm run build     # 生成 dist/
+# 或者：在宿主项目里用 file: 依赖引入后，跑一次
+npm install && npm run build:plugins
+
+# 2) 同步原生工程（不要用 copy，否则 packageClassList 不更新）
+npx cap sync
+
+# 3) 只有 Android 的 capacitor-linux 需要生成运行时（约 85 MB，需要网络）
+cd plugins/capacitor-linux && python3 scripts/fetch-linux-runtime.py
+
+# 4) capacitor-python 的 iOS 运行时（如果需要 iOS 的 Python）
+node plugins/capacitor-python/scripts/fetch-python-ios-runtime.mjs
+```
+
+其它平台的注意事项见各插件 `README.md`；本目录的 `.gitignore` 已覆盖上面这些产物目录，
+重新构建后也不会误提交。
