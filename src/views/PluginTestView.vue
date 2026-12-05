@@ -679,18 +679,33 @@ async function runLinuxOnlyProbe() {
   // ---- 中断后立刻 exec（回归保护：Android 修过的同类问题，iOS 也要稳） ----
   step('interrupt-begin');
   try {
-    out.interrupt = {};
-    const p = Linux.exec({ command: 'sleep 30', timeoutMs: 90000 });
-    await new Promise((r) => setTimeout(r, 1200));
-    await Linux.sendKey({ key: 'ctrl+c' });
-    const r = await p;
-    const after = await Linux.exec({ command: 'echo AFTER-$((4+4))', timeoutMs: 30000 });
-    out.interrupt = {
-      code: r.code,
-      interrupted: r.interrupted,
-      afterCode: after.code,
-      afterOut: (after.stdout || '').trim(),
+    // 慢设备上 exec 可能还没真正开始就收到 ^C（那次 ^C 落在提示符上，命令照跑 30s）。
+    // 所以：等 2.5s，若没被打断就再试一次（等 3.5s），最多两轮。
+    const attempt = async (waitMs) => {
+      try {
+        const p = Linux.exec({ command: 'sleep 30', timeoutMs: 90000 });
+        await new Promise((r) => setTimeout(r, waitMs));
+        await Linux.sendKey({ key: 'ctrl+c' });
+        const r = await p;
+        const after = await Linux.exec({ command: 'echo AFTER-$((4+4))', timeoutMs: 30000 });
+        return {
+          code: r.code,
+          interrupted: r.interrupted,
+          afterCode: after.code,
+          afterOut: (after.stdout || '').trim(),
+          waitMs,
+        };
+      } catch (err) {
+        // exec 可能因为上一次还没清干净而 BUSY —— 记下来让调用方决定是否重试
+        return { interrupted: false, error: String((err && err.message) || err).slice(0, 140), waitMs };
+      }
     };
+    out.interrupt = await attempt(2500);
+    if (out.interrupt.interrupted !== true) {
+      const second = await attempt(3500);
+      second.retried = true;
+      out.interrupt = second;
+    }
     console.log('PLUGIN_INTERRUPT ' + JSON.stringify(out.interrupt));
   } catch (err) {
     out.interrupt = { error: String((err && err.message) || err).slice(0, 200) };

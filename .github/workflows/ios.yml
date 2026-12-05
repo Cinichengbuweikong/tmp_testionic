@@ -370,7 +370,11 @@ jobs:
             exit 1
           fi
           # autotest 失败时把 JSON 前 380 字符抛成 annotation（含 linuxIos.startError/execError）
-          if ! grep -q '"ok":true' sim-console.log; then
+          # ⚠️ 必须只检查**最后一条** PLUGIN_AUTOTEST_RESULT：日志里可能还有别的
+          # JSON 片段，直接 grep 整个文件会把失败误判成通过（假绿）。
+          result_line=$(grep -o 'PLUGIN_AUTOTEST_RESULT .*' sim-console.log | tail -n 1 || true)
+          echo "result line: $(printf '%s' "$result_line" | head -c 200)"
+          if ! printf '%s' "$result_line" | grep -q '"ok":true'; then
             line=$(grep -o 'PLUGIN_AUTOTEST_RESULT .*' sim-console.log | head -n 1 | cut -c1-380 || true)
             [ -n "$line" ] && echo "::error::AUTOTEST|${line}"
             echo "::error::autotest reported a failure"
