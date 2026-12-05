@@ -698,11 +698,13 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
 | 事件 | Android | iOS | 说明 |
 |---|---|---|---|
 | `consoleOutput` | ✅ stdout/stderr | ✅ 仅 stdout（stderr 合并） | 流式终端输出；iOS 跨 chunk 的 ANSI 序列由有状态过滤器处理 |
-| `vmState` | ✅ | ❌ | 状态变化 |
+| `vmState` | ✅ | ✅ | 状态变化（两端都发；iOS 由锁保护的 `state` 属性在 setter 里发） |
 | `vmExited` | ✅ | ❌ | VM/进程退出 |
 | `engineLog` | ✅ | ❌ | QEMU/iSH 引擎日志 |
 
 ### 使用例
+
+下面是一个完整可运行的 Vue 组件片段（取自测试页的「Linux 实验台」），覆盖启动/停止/重启、状态与运行时信息、共享目录、端口转发、命令执行与流式终端。可以直接参考或裁剪后使用。
 
 ```vue
 <section class="card">
