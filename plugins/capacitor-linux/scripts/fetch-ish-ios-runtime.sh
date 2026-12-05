@@ -160,7 +160,20 @@ if [[ ! -f "$VENDOR/meson.build" ]]; then
     git -C "$VENDOR" checkout -q FETCH_HEAD >>"$LOG" 2>&1 || die "checkout $ISH_COMMIT 失败"
   fi
 else
-  log "复用已有源码 $VENDOR"
+  # 复用已有源码时必须校验版本：否则 `ISH_COMMIT=<new>` 会静默地继续构建旧引擎
+  # （以前只在 README 里提醒"记得 rm -rf ios/ish-vendor"，很容易忘）。
+  if [[ "$ISH_COMMIT" != "HEAD" ]]; then
+    have="$(git -C "$VENDOR" rev-parse HEAD 2>/dev/null || true)"
+    if [[ -z "$have" ]]; then
+      log "⚠️ 已有源码不是 git 仓库，无法校验 ISH_COMMIT（继续使用现有源码）"
+    elif [[ "$have" == "$ISH_COMMIT"* || "$ISH_COMMIT" == "$have"* ]]; then
+      log "复用已有源码 $VENDOR @ ${have:0:12}"
+    else
+      die "已有源码停在 ${have:0:12}，但 ISH_COMMIT=${ISH_COMMIT}；脚本不会自动切版本。请 rm -rf \"$VENDOR\" 后重跑"
+    fi
+  else
+    log "复用已有源码 $VENDOR（ISH_COMMIT=HEAD，按现有源码构建）"
+  fi
 fi
 
 ISH_SRC="$VENDOR"

@@ -3317,3 +3317,38 @@ npm run build
 3. 改完代码后 `npm run android:deploy`（装到真机/模拟器），`npm run verify:android` 跑冒烟；
 4. 涉及 iOS：`npx cap sync ios` + `npm run verify:ios`，然后 `git push` 看 CI；
 5. 新插件：复制 `plugins/capacitor-native-basics` 结构，按第 6 节规则命名与实现。
+
+---
+
+## 12. 2026-12-05 全插件 README / HANDOFF 复查（Android 静态问题）
+
+**结论先说**：20 个插件的 README 里**没有"待修的 Android 静态问题清单"**。
+README 里记录的 Android 内容分两类，都已处理完：
+
+1. **已修复的 bug 复盘**（保留作资料，不是待办）：`native-statusbar` 的 force dark 反色 / 旋转
+   Insets 缓存、`cpp-bridge` 的 JNI 坑、`native-files` 的 Capacitor Range bug、`linux` 的
+   exec/ANSI/网络问题等；
+2. **设计限制**：绝大多数是 `（iOS）` 专属（iOS 没有等价能力），不是 bug。
+
+真正还挂着"未修"清单的是 `HANDOFF.md §5 / §测试视角审计` 和
+`plugins/capacitor-linux/README.md §4.3（仍存在）/ §4.5（决定不修）`。本轮从中修了两个
+仍然存在、修复成本低的问题：
+
+| 问题 | 修复 |
+|---|---|
+| 控制台 socket（`/dev/ttyAMA0`）连不上时，`start()` 仍等满 `bootTimeout`（默认 180s）才超时 | `startPumps()` 直接抛 `CONSOLE_UNAVAILABLE`；`start()` 捕获后置 `ERROR` + 杀 QEMU + 立即抛出。用户从"卡 3 分钟"变成"秒级报错" |
+| `fetch-ish-ios-runtime.sh` 复用 `ios/ish-vendor` 时不校验 `ISH_COMMIT`，指定新 commit 也会静默构建旧引擎 | 复用前 `git rev-parse HEAD` 校验；不匹配直接报错并提示 `rm -rf ios/ish-vendor`（之前只在 README 里靠人记） |
+
+**仍然保留（评估后决定不动，理由见 README §4.3/§4.5）**：
+`start()` 准备阶段不可取消、每代 start 的 socket/pump/latch 共享、`stop()` 的 poweroff 写在
+console 上、`reset()` 不等 QEMU 完全退出、`getInfo()` 的 bridge 线程 I/O、exec 单次 ~2.5s、
+`fetch-linux-runtime.py` 先删后建（构建期，重跑即可）。
+
+**本轮回归**：
+
+- `npm run audit:plugins`：20 个插件，`未发现结构性问题`；
+- `npm run verify:ios`：全部通过；
+- Android 真机 `VITE_AUTOTEST_ONLY=final`：全绿（UTF-8/ANSI/按键/apk/端口转发/中断/
+  stop-during-exec/大输出截断）；
+- CI（push 后）见 GitHub Actions。
+

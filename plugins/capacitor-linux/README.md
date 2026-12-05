@@ -12,7 +12,7 @@
 | 平台 | 引擎 | 隔离 | 状态 |
 |---|---|---|---|
 | Android | QEMU TCG（**独立进程**） | `process`：客户机崩溃/panic 不拖垮 App | ✅ arm64 真机实测（Pixel/Redmi） |
-| iOS | iSH-ARM64（**App 进程内**，来自 [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)） | `none`：iSH/内核级崩溃会带走 App | ✅ 模拟器实测（CI 每次跑）；真机未回归 |
+| iOS | iSH-ARM64（**App 进程内**，来自 [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)，OpenMinis 是一个已上线的 已有万级用户的 Agent 软件 其内部就使用这个引擎以在 iOS 上启动 Linux https://zhuanlan.zhihu.com/p/2045570157783807562） | `none`：iSH/内核级崩溃会带走 App | ✅ 模拟器实测（CI 每次跑）；真机未回归 |
 | Web | 无 | — | ❌ `UNSUPPORTED_PLATFORM` |
 
 - Android：Alpine **3.23.8** / kernel **6.18.65-0-virt** / QEMU **11.1.3**，只支持 `arm64-v8a`，
@@ -766,6 +766,7 @@ QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=hostshare`，客户机 
 | `write()` 不返回写入字节数 | 两端都返回 `{written}` |
 | 客户机 rootfs 脚本更新后，老 `disk.img` 不会更新 | 构建时写 `etc/capinux/rootfs-version`，bootstrap 比对后**只覆盖** `/init` + `/etc/capinux/*`（不动用户装的包） |
 | `sendKey({repeat})` 的 sleep 占住 ioWorker | 独立 `keyWorker` 线程 |
+| 控制台 socket 连不上时仍干等满 `bootTimeout`（180s） | `startPumps` 直接抛 `CONSOLE_UNAVAILABLE`，`start()` 收尾（ERROR + 杀进程），秒级报错 |
 
 #### 仍存在（已评估，影响可接受）
 
@@ -1251,7 +1252,8 @@ npx cap sync ios
 
 注意：
 
-- **必须删 `ios/ish-vendor`**：脚本对已有 vendor 只复用、不会自动 checkout 新 commit；
+- **指定了新 commit 时脚本会校验 vendor**：如果 `ios/ish-vendor` 停在别的 commit，脚本直接报错
+  并提示 `rm -rf ios/ish-vendor`（以前只"复用"不校验，`ISH_COMMIT=<new>` 会静默构建旧引擎）；
 - 先看 `scripts/patches/*.patch` 是否还能 apply；不能 apply 就要按新源码重做补丁；
 - iSH 是 **GPLv3**，升级/分发前确认许可证义务；
 - 升级后如果 `ISHShellExecutor.h` 的接口变了，`CapISHBridge` 可能要跟着改；

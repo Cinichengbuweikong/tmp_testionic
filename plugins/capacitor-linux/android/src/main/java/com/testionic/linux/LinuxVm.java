@@ -969,7 +969,15 @@ public class LinuxVm {
         this.process = p;
         this.startedAt = System.currentTimeMillis();
 
-        startPumps(p);
+        try {
+            startPumps(p);
+        } catch (RuntimeException e) {
+            // 控制台 socket 不可用（不能交互）——直接收尾，别让它干等 bootTimeout。
+            lastError = e.getMessage();
+            setState(State.ERROR, lastError);
+            killProcess();
+            throw e;
+        }
 
         // Wait for /init's readiness marker; a TCG boot takes ~10-20 s on a phone.
         boolean ready = readyLatch.await(bootTimeoutMs, TimeUnit.MILLISECONDS);
@@ -1005,8 +1013,12 @@ public class LinuxVm {
         stderrSocket = connectSocket(stderrSocketFile(), "stderr");
         stderrAvailable = stderrSocket != null;
         if (consoleSocket == null) {
+            // 控制台 socket 连不上 = 客户机根本没法交互。以前这里只记日志，
+            // start() 会一直等 READY 标记等满 bootTimeout（默认 180s）才超时，
+            // 用户看到的就是"卡了 3 分钟才报错"。现在直接快速失败。
             Log.e(TAG, "console socket missing: cannot talk to the guest");
             listener.onEngineLog("error: /dev/ttyAMA0 socket unavailable");
+            throw new IllegalStateException("CONSOLE_UNAVAILABLE: /dev/ttyAMA0 socket did not appear");
         }
 
         stdoutPump = new Thread(() -> pump(consoleSocket, false), "caphinux-console");
