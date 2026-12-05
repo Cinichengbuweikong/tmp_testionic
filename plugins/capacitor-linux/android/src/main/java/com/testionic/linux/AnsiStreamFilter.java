@@ -11,6 +11,9 @@ package com.testionic.linux;
  * 下一块数据继续按当前状态解析。
  *
  * <p>保留 {@code \n} 和 {@code \t}；丢弃 {@code \r}、退格、BEL 以及其它控制字符。
+ *
+ * <p>线程安全：{@link #feed} 在串口 pump 线程调用，{@link #reset} 在 bridge/worker
+ * 线程调用（start/restart），两者必须互斥，否则跨 chunk 的状态会被打断。
  */
 final class AnsiStreamFilter {
     private static final int NORMAL = 0;
@@ -22,12 +25,12 @@ final class AnsiStreamFilter {
     private int state = NORMAL;
 
     /** 清空状态（VM 重启 / 换流时调用）。 */
-    void reset() {
+    synchronized void reset() {
         state = NORMAL;
     }
 
     /** 喂一块数据，返回应该显示给用户的文本（可能为空串）。 */
-    String feed(String chunk) {
+    synchronized String feed(String chunk) {
         if (chunk == null || chunk.isEmpty()) {
             return "";
         }

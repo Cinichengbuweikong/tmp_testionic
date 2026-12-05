@@ -1334,6 +1334,7 @@ public class LinuxVm {
 
             long deadline = t0 + Math.max(1000, timeoutMs);
             boolean interrupted = false;
+            boolean aborted = false;
             long tSeen = 0L;
             while (System.currentTimeMillis() < deadline) {
                 if (code.isFile()) {
@@ -1344,13 +1345,16 @@ public class LinuxVm {
                     interrupted = true;
                     break;
                 }
-                if (!isRunning()) {
+                // 注意用 state != RUNNING 而不是 !isRunning()：STOPPING 也算“running”，
+                // 用户 stop() 之后如果还等到 exec 超时（默认 30s）就太难受了。
+                if (state != State.RUNNING) {
+                    aborted = true;
                     break;
                 }
                 Thread.sleep(20);
             }
 
-            boolean timedOut = !code.isFile() && !interrupted;
+            boolean timedOut = !code.isFile() && !interrupted && !aborted;
             int exitCode = -1;
             if (code.isFile()) {
                 // 文件刚出现时内容可能还没落盘（9p + 客户机 flush），最多再等 1s
@@ -1412,6 +1416,9 @@ public class LinuxVm {
             ret.put("durationMs", System.currentTimeMillis() - t0);
             ret.put("timedOut", timedOut);
             ret.put("interrupted", interrupted);
+            if (aborted) {
+                ret.put("aborted", true);
+            }
             return ret;
         } finally {
             // 无论正常返回还是抛异常（例如 sleep 被中断），都要清掉状态，

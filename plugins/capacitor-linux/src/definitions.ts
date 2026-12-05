@@ -416,6 +416,12 @@ export interface LinuxExecResult {
    * （`code: 130`、`interrupted: true`），而不是干等到超时。
    */
   interrupted: boolean;
+  /**
+   * 是否因为 `stop()`（VM 停止）而被中止。
+   * Android 会立刻返回并置 true（code=-1、timedOut=false）；
+   * iOS 停止时同样是立即返回，但以 `timedOut:true` 表示。
+   */
+  aborted?: boolean;
 }
 
 /** `consoleOutput` 事件的 payload。 */

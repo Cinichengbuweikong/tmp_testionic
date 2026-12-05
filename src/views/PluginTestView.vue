@@ -944,6 +944,23 @@ async function runFinalProbe() {
     log('8.ctrl_c_exec_ERROR', String((e && e.message) || e));
   }
 
+  // ---------- 10) stop() 期间 exec 应立即返回（不是干等 timeout） ----------
+  try {
+    const p = Linux.exec({ command: 'sleep 60', timeoutMs: 120000 });
+    await new Promise((r) => setTimeout(r, 900));
+    const t0 = Date.now();
+    await Linux.stop();
+    const r = await p;
+    log('10.stop_during_exec', {
+      ms: Date.now() - t0,
+      code: r.code,
+      timedOut: r.timedOut,
+      aborted: r.aborted === true,
+    });
+  } catch (e) {
+    log('10.stop_during_exec_ERROR', String((e && e.message) || e));
+  }
+
   log('9.total_ms', Date.now() - t0);
   return { done: true, totalMs: Date.now() - t0 };
 }

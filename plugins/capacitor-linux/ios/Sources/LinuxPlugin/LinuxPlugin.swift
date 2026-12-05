@@ -176,6 +176,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let extracted = FileManager.default.fileExists(
             atPath: docs.appendingPathComponent("linuxvm/ish-root").path)
         let bundled = LinuxPlugin.findBundledRootfs() != nil
+        // 与 getStatus() 保持一致：shell 意外退出后不要把状态还报成 running。
+        if state == "running" && capish_shell_pid_wrapper() <= 0 {
+            state = "stopped"
+        }
         call.resolve([
             "supported": available,
             "distribution": "alpine",
