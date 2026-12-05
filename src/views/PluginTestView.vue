@@ -995,6 +995,24 @@ async function runFinalProbe() {
     log('8.ctrl_c_exec_ERROR', String((e && e.message) || e));
   }
 
+  // ---------- 11) exec 大输出截断（防止把 App 内存打爆） ----------
+  try {
+    const t0 = Date.now();
+    const r = await Linux.exec({
+      command: "head -c 9000000 /dev/zero | tr '\\0' 'a'",
+      timeoutMs: 300000,
+    });
+    const out = r.stdout || '';
+    log('11.big_output', {
+      code: r.code,
+      len: out.length,
+      truncated: out.indexOf('output truncated') >= 0,
+      ms: Date.now() - t0,
+    });
+  } catch (e) {
+    log('11.big_output_ERROR', String((e && e.message) || e));
+  }
+
   // ---------- 10) stop() 期间 exec 应立即返回（不是干等 timeout） ----------
   try {
     const p = Linux.exec({ command: 'sleep 60', timeoutMs: 120000 });
