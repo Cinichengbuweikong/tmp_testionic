@@ -572,6 +572,40 @@ await Linux.reset({ deleteRootfs: false, deleteDisk: true });
 - `getStatus()`：`state`、`running`、`shellPid`/`pid`、`startedAt`、`uptimeMs`、`memoryMb`、
   `cpus`、`persistence`、`lastError` 等；iOS 没有 `vmState` 事件，需要轮询。
 
+### 3.10 apk 源（`setApkMirror` / `getApkMirror`）—— 仅 Android
+
+客户机默认用官方 CDN（`dl-cdn.alpinelinux.org`）。国内网络下 `apk update` / `apk add`
+会很慢，这里可以换成任意镜像：
+
+```ts
+// base 地址：客户机会自动补成 <base>/v<major.minor>/main 与 .../community
+await Linux.setApkMirror({ url: 'https://mirrors.tuna.tsinghua.edu.cn/alpine' });
+
+// 或者直接给完整的 repositories 内容（多行）
+await Linux.setApkMirror({
+  lines: [
+    'https://mirrors.aliyun.com/alpine/v3.23/main',
+    'https://mirrors.aliyun.com/alpine/v3.23/community',
+  ],
+});
+
+// 恢复出厂默认源
+await Linux.setApkMirror({});
+
+const cur = await Linux.getApkMirror();
+// { url: 'https://mirrors.tuna.tsinghua.edu.cn/alpine', lines: [...], configured: true }
+```
+
+- 返回值：`{ url, lines, configured, applied }`，`applied` 表示是否已在运行中的客户机里立即生效；
+- 配置写在**9p 共享目录**的 `.capinux-mirror` 里，所以 **ram / disk 两种模式重启后都保留**，
+  客户机开机时会自动应用（`/etc/capinux/apply-mirror.sh`）；
+- 虚拟机没启动时也可以调用，只是存配置（`applied:false`）；
+- 恢复默认源用 `setApkMirror({})`。
+
+> ⚠️ 实测提醒：`apk update` 的耗时**主要不是下载**，而是 TCG 模拟下解析 APKINDEX 的 CPU 开销
+> （默认源 ~50s、清华镜像 ~59s，差别不大）。换源对"网络慢/被墙"最有用；
+> 想要二次安装快，用 **disk 模式**（索引和包都留在磁盘上，重启后不用重新 update）。
+
 ### 3.10 事件
 
 | 事件 | Android | iOS | 说明 |

@@ -106,5 +106,21 @@ if [ -z "$mounted" ]; then
     say "rootfs: initialised ($(df -h /mnt 2>/dev/null | tail -1 | awk '{print $2}') on /dev/vda)"
 fi
 
+# --- 插件脚本版本检查 -------------------------------------------------------
+# 磁盘上的 rootfs 只在首次启动时解包一次，所以插件更新（/init、/etc/capinux/*，
+# 比如新增的 exec 代理）不会自动出现在老 disk.img 里。这里比较 initramfs（随 APK
+# 更新）与磁盘上的版本戳，只覆盖插件自己的脚本，**不动**用户装的包和数据。
+NEWSTAMP=$(cat /etc/capinux/rootfs-version 2>/dev/null)
+OLDSTAMP=$(cat /mnt/etc/capinux/rootfs-version 2>/dev/null)
+if [ -n "$NEWSTAMP" ] && [ "$NEWSTAMP" != "$OLDSTAMP" ]; then
+    say "rootfs: plugin scripts changed ($OLDSTAMP -> $NEWSTAMP), updating /init + /etc/capinux"
+    if tar -xz -C /mnt -f /dev/vdb init etc/capinux 2>/dev/null; then
+        printf '%s\n' "$NEWSTAMP" > /mnt/etc/capinux/rootfs-version
+        say "rootfs: plugin scripts updated"
+    else
+        say "WARNING: could not update plugin scripts on the disk"
+    fi
+fi
+
 say "rootfs: switching root"
 exec switch_root /mnt /init

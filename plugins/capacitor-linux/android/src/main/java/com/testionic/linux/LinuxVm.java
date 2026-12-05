@@ -1198,6 +1198,93 @@ public class LinuxVm {
         }
     }
 
+    /** 宿主侧的 apk 源配置文件名（放在 9p 共享目录里，客户机开机时读取）。 */
+    public static final String MIRROR_FILE = ".capinux-mirror";
+
+    private File mirrorFile() {
+        return new File(shareDir(), MIRROR_FILE);
+    }
+
+    /**
+     * 设置 apk 源。
+     *
+     * <p>两种写法：
+     * <ul>
+     *   <li>{@code url} 传 base（如 {@code https://mirrors.tuna.tsinghua.edu.cn/alpine}），
+     *       客户机会自动展开成 {@code <base>/v<major.minor>/main} 与 {@code .../community}；</li>
+     *   <li>{@code lines} 传完整的多行 repositories 内容，原样写入。</li>
+     * </ul>
+     * 两者都为空 = 恢复出厂默认源。
+     *
+     * <p>配置存在 9p 共享目录里，所以 **ram / disk 两种模式都持久**（重启后仍生效）；
+     * 虚拟机正在运行时还会立刻应用，不用重启。
+     */
+    public JSObject setApkMirror(String url, String[] lines) throws Exception {
+        File f = mirrorFile();
+        String content = null;
+        if (lines != null && lines.length > 0) {
+            StringBuilder sb = new StringBuilder();
+            for (String line : lines) {
+                if (line != null && !line.trim().isEmpty()) {
+                    sb.append(line.trim()).append('\n');
+                }
+            }
+            if (sb.length() > 0) {
+                content = sb.toString();
+            }
+        } else if (url != null && !url.trim().isEmpty()) {
+            content = url.trim() + "\n";
+        }
+
+        boolean applied = false;
+        if (content == null) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        } else {
+            writeTextFile(f, content);
+        }
+        if (isRunning()) {
+            try {
+                exec("sh /etc/capinux/apply-mirror.sh " + (content == null ? "--reset" : "")
+                        + " 2>&1", 30000);
+                applied = true;
+            } catch (Exception e) {
+                Log.w(TAG, "apply mirror failed: " + e.getMessage());
+            }
+        }
+        JSObject ret = getApkMirror();
+        ret.put("applied", applied);
+        return ret;
+    }
+
+    /** 读当前的 apk 源配置（不访问客户机）。 */
+    public JSObject getApkMirror() {
+        JSObject ret = new JSObject();
+        File f = mirrorFile();
+        JSONArray lines = new JSONArray();
+        String url = null;
+        if (f.isFile()) {
+            String text = readTextFile(f);
+            String[] parts = text.split("\n");
+            for (String part : parts) {
+                if (part != null && !part.trim().isEmpty()) {
+                    lines.put(part.trim());
+                }
+            }
+            if (lines.length() == 1) {
+                try {
+                    url = lines.getString(0);
+                } catch (org.json.JSONException ignored) {
+                    url = null;
+                }
+            }
+        }
+        ret.put("url", url);
+        ret.put("lines", lines);
+        ret.put("configured", lines.length() > 0);
+        return ret;
+    }
+
     /**
      * 在客户机里执行一条命令（文件通道）。
      *

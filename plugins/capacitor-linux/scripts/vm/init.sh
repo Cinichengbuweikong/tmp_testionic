@@ -84,6 +84,9 @@ echo capinux > /etc/hostname
         hostshare "$SHARE" 2>/dev/null; then
         mkdir -p /run/capinux
         : > /run/capinux/hostshare-mounted
+        # 宿主可以用 setApkMirror() 在共享目录里放一个 .capinux-mirror，
+        # 这里在 9p 挂好后应用它（ram / disk 两种模式都生效）。
+        [ -x /etc/capinux/apply-mirror.sh ] && /etc/capinux/apply-mirror.sh >/dev/null 2>&1
     fi
 ) >/dev/null 2>&1 &
 

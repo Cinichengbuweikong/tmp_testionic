@@ -25,6 +25,7 @@ Usage:
 """
 import argparse
 import gzip
+import hashlib
 import json
 import io
 import os
@@ -267,6 +268,7 @@ def main():
     ap.add_argument("--out", required=True, help="output .cpio.gz")
     ap.add_argument("--init", required=True, help="/init script to install")
     ap.add_argument("--udhcpc", help="udhcpc hook script to install")
+    ap.add_argument("--apply-mirror", help="apk mirror helper script to install")
     ap.add_argument("--modules-dir", help="directory holding .ko files")
     ap.add_argument("--modules", default="", help="space separated .ko names, load order")
     ap.add_argument("--disk-modules", default="",
@@ -322,6 +324,10 @@ def main():
         with open(args.udhcpc, "r", encoding="utf-8") as fh:
             t.add_file("etc/capinux/udhcpc.sh", 0o755, FIXED_MTIME, fh.read().encode())
 
+    if args.apply_mirror:
+        with open(args.apply_mirror, "r", encoding="utf-8") as fh:
+            t.add_file("etc/capinux/apply-mirror.sh", 0o755, FIXED_MTIME, fh.read().encode())
+
     mods = [m for m in args.modules.split() if m]
     if mods and args.modules_dir:
         for mod in mods:
@@ -343,6 +349,27 @@ def main():
     release = (f'NAME="capinux"\nDISTRO="alpine"\nVERSION="{args.version}"\n'
                f'KERNEL="{args.kernel}"\n')
     t.add_file("etc/capinux/release", 0o644, FIXED_MTIME, release.encode())
+
+    # 磁盘 rootfs 的脚本版本戳：init-bootstrap.sh 拿它和磁盘上的比，
+    # 不一致就只覆盖 /init 和 /etc/capinux/*（不动用户装的包）。
+    # 取所有 VM 脚本的内容哈希，脚本一改版本就变，与构建机无关。
+    stamp_parts = []
+    for path in (args.init, args.bootstrap_init, args.udhcpc, args.apply_mirror):
+        if path:
+            with open(path, "rb") as fh:
+                stamp_parts.append(hashlib.sha256(fh.read()).hexdigest())
+    stamp_parts.append(args.version)
+    stamp_parts.append(args.kernel)
+    stamp = hashlib.sha256("|".join(stamp_parts).encode()).hexdigest()[:16]
+    t.add_file("etc/capinux/rootfs-version", 0o644, FIXED_MTIME, (stamp + "\n").encode())
+
+    # 出厂默认 apk 源，apply-mirror.sh --reset 用它恢复。
+    branch = "v" + ".".join(str(args.version).split(".")[:2]) if args.version else "v3.23"
+    default_repos = (
+        f"https://dl-cdn.alpinelinux.org/alpine/{branch}/main\n"
+        f"https://dl-cdn.alpinelinux.org/alpine/{branch}/community\n"
+    )
+    t.add_file("etc/capinux/repositories.default", 0o644, FIXED_MTIME, default_repos.encode())
 
     # --- outputs -----------------------------------------------------------
     # Same tree, two artifacts:

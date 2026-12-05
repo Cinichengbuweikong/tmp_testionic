@@ -1466,6 +1466,512 @@ async function runVerifyProbe() {
   return { done: true };
 }
 
+
+/** apk 源 / 联网诊断（VITE_AUTOTEST_ONLY=apk）。 */
+async function runApkProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_APK ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 460));
+  };
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  // 0) 源与网络
+  try {
+    const r = await Linux.exec({
+      command: 'echo "repos:"; cat /etc/apk/repositories; echo "dns:"; cat /etc/resolv.conf; '
+        + 'echo "route:"; ip route 2>/dev/null | head -3; '
+        + 'echo "ping:"; (ping -c1 -W2 10.0.2.3 >/dev/null 2>&1 && echo GW_OK || echo GW_FAIL)',
+      timeoutMs: 30000,
+    });
+    log('0.env', { out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 400) });
+  } catch (e) {
+    log('0.env_ERROR', String((e && e.message) || e));
+  }
+
+  // 1) apk update 计时
+  try {
+    const t0 = Date.now();
+    const r = await Linux.exec({ command: 'apk update 2>&1 | tail -3', timeoutMs: 180000 });
+    log('1.apk_update', { ms: Date.now() - t0, code: r.code, out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 200) });
+  } catch (e) {
+    log('1.apk_update_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 2) apk add python3 计时（默认源）
+  try {
+    const t0 = Date.now();
+    const r = await Linux.exec({ command: 'apk add --no-cache python3 2>&1 | tail -4', timeoutMs: 300000 });
+    log('2.apk_add_python3', { ms: Date.now() - t0, code: r.code, out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 300) });
+  } catch (e) {
+    log('2.apk_add_python3_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 3) python3 是否可用
+  try {
+    const r = await Linux.exec({ command: 'python3 -c "print(1+1)" 2>&1', timeoutMs: 60000 });
+    log('3.python3', { code: r.code, out: (r.stdout || '').trim().slice(0, 60) });
+  } catch (e) {
+    log('3.python3_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  log('DONE', {});
+  return { done: true };
+}
+
+
+/** apk 源切换验证（VITE_AUTOTEST_ONLY=mirror）：默认源 vs 国内镜像的 apk update 耗时。 */
+async function runMirrorProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_MIRROR ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 460));
+  };
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  try {
+    const before = await Linux.getApkMirror();
+    log('0.before', before);
+    const repos = await Linux.exec({ command: 'cat /etc/apk/repositories', timeoutMs: 20000 });
+    log('0.repos', (repos.stdout || '').replace(/\n/g, ' | '));
+  } catch (e) {
+    log('0.before_ERROR', String((e && e.message) || e));
+  }
+
+  // 默认源计时
+  try {
+    const t0 = Date.now();
+    const r = await Linux.exec({ command: 'apk update 2>&1 | tail -2', timeoutMs: 180000 });
+    log('1.update_default', { ms: Date.now() - t0, code: r.code, out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 160) });
+  } catch (e) {
+    log('1.update_default_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 切到清华镜像
+  try {
+    const set = await Linux.setApkMirror({ url: 'https://mirrors.tuna.tsinghua.edu.cn/alpine' });
+    log('2.set_mirror', set);
+    const repos = await Linux.exec({ command: 'cat /etc/apk/repositories', timeoutMs: 20000 });
+    log('2.repos', (repos.stdout || '').replace(/\n/g, ' | '));
+  } catch (e) {
+    log('2.set_mirror_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  // 镜像源计时
+  try {
+    const t0 = Date.now();
+    const r = await Linux.exec({ command: 'apk update 2>&1 | tail -2', timeoutMs: 180000 });
+    log('3.update_mirror', { ms: Date.now() - t0, code: r.code, out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 160) });
+  } catch (e) {
+    log('3.update_mirror_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 小包安装验证镜像可用
+  try {
+    const t0 = Date.now();
+    const r = await Linux.exec({ command: 'apk add --no-cache file 2>&1 | tail -2', timeoutMs: 180000 });
+    log('4.add_file', { ms: Date.now() - t0, code: r.code, out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 160) });
+  } catch (e) {
+    log('4.add_file_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 复位为默认源
+  try {
+    const reset = await Linux.setApkMirror({});
+    log('5.reset', reset);
+    const repos = await Linux.exec({ command: 'cat /etc/apk/repositories', timeoutMs: 20000 });
+    log('5.repos', (repos.stdout || '').replace(/\n/g, ' | '));
+  } catch (e) {
+    log('5.reset_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  log('DONE', {});
+  return { done: true };
+}
+
+
+/** ram / disk 两种启动方式的功能对照（VITE_AUTOTEST_ONLY=modes）。 */
+async function runModesProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_MODES ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 460));
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  let consoleBuf = '';
+  let handler = null;
+
+  async function startWatch() {
+    try {
+      handler = await Linux.addListener('consoleOutput', (ev) => {
+        consoleBuf += (ev && ev.data) || '';
+      });
+    } catch (e) {
+      // ignore
+    }
+  }
+  async function stopWatch() {
+    try {
+      handler && handler.remove && (await handler.remove());
+    } catch (e) {
+      // ignore
+    }
+    handler = null;
+  }
+
+  // 一组通用检查（两种模式都跑）
+  async function checks(mode) {
+    const out = { mode };
+
+    // 1) exec
+    try {
+      const r = await Linux.exec({ command: `echo EXEC-${mode}-$((3+4))`, timeoutMs: 30000 });
+      out.exec = { code: r.code, out: (r.stdout || '').trim() };
+    } catch (e) {
+      out.exec = { error: String((e && e.message) || e).slice(0, 100) };
+    }
+
+    // 2) 终端 write + consoleOutput（流式路径）
+    try {
+      consoleBuf = '';
+      await Linux.write({ data: `echo TERM-${mode}-$((5+5))\n` });
+      const deadline = Date.now() + 15000;
+      let seen = false;
+      while (Date.now() < deadline) {
+        if (consoleBuf.indexOf(`TERM-${mode}-10`) >= 0) {
+          seen = true;
+          break;
+        }
+        await sleep(50);
+      }
+      out.terminal = { seen };
+    } catch (e) {
+      out.terminal = { error: String((e && e.message) || e).slice(0, 100) };
+    }
+
+    // 3) sendKey
+    try {
+      const r = await Linux.sendKey({ key: 'f5' });
+      out.sendKey = { written: r && r.written };
+    } catch (e) {
+      out.sendKey = { error: String((e && e.message) || e).slice(0, 100) };
+    }
+
+    // 4) 共享目录（9p）
+    try {
+      const r = await Linux.exec({ command: 'echo SHARE_OK > /mnt/host/.capinux-share-test && cat /mnt/host/.capinux-share-test', timeoutMs: 30000 });
+      out.share = { code: r.code, out: (r.stdout || '').trim() };
+    } catch (e) {
+      out.share = { error: String((e && e.message) || e).slice(0, 100) };
+    }
+
+    // 5) 端口转发（控制面；数据面在 PC 侧 curl）
+    try {
+      const rule = await Linux.setPortForward({ hostPort: 28080, guestPort: 28081 });
+      const list = await Linux.listPortForwards();
+      out.portForward = { rule, count: (list.forwards || []).length };
+      await Linux.removePortForward({ hostPort: 28080 });
+    } catch (e) {
+      out.portForward = { error: String((e && e.message) || e).slice(0, 100) };
+    }
+
+    // 6) 状态
+    try {
+      const st = await Linux.getStatus();
+      out.status = { state: st.state, rootfsMode: st.rootfsMode, persistence: st.persistence };
+    } catch (e) {
+      out.status = { error: String((e && e.message) || e).slice(0, 100) };
+    }
+    return out;
+  }
+
+  await startWatch();
+
+  // ---------- RAM 模式 ----------
+  try {
+    await Linux.start({ rootfsMode: 'ram', bootTimeoutMs: 180000 });
+    log('1.ram', await checks('RAM'));
+  } catch (e) {
+    log('1.ram_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+  try {
+    await Linux.stop();
+  } catch (e) {
+    log('1.ram_stop_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // ---------- DISK 模式（持久化） ----------
+  try {
+    const t0 = Date.now();
+    await Linux.start({ rootfsMode: 'disk', diskSizeMb: 2048, bootTimeoutMs: 300000 });
+    log('2.disk_boot', { ms: Date.now() - t0 });
+    log('2.disk', await checks('DISK'));
+  } catch (e) {
+    log('2.disk_ERROR', String((e && e.message) || e).slice(0, 200));
+  }
+
+  // 装一个小包，验证"能装"
+  try {
+    const t0 = Date.now();
+    const r = await Linux.exec({ command: 'apk add --no-cache file 2>&1 | tail -2', timeoutMs: 240000 });
+    log('3.disk_apk_add', { ms: Date.now() - t0, code: r.code, out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 160) });
+  } catch (e) {
+    log('3.disk_apk_add_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 重启（disk 模式），验证持久化 + exec 仍可用
+  try {
+    const t0 = Date.now();
+    await Linux.restart({ rootfsMode: 'disk', diskSizeMb: 2048, bootTimeoutMs: 300000 });
+    log('4.disk_restart', { ms: Date.now() - t0 });
+    const r = await Linux.exec({ command: 'command -v file; echo AFTER-REBOOT-$((6+6))', timeoutMs: 30000 });
+    log('4.after_reboot', { code: r.code, out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 160) });
+  } catch (e) {
+    log('4.disk_restart_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  await stopWatch();
+  log('DONE', {});
+  return { done: true };
+}
+
+
+/** 持久化磁盘模式（rootfsMode:'disk'）的完整验收（VITE_AUTOTEST_ONLY=disk）。 */
+async function runDiskProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_DISK ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 460));
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  let consoleBuf = '';
+  let handler = null;
+  try {
+    handler = await Linux.addListener('consoleOutput', (ev) => {
+      consoleBuf += (ev && ev.data) || '';
+    });
+  } catch (e) {
+    // ignore
+  }
+
+  try {
+    await Linux.start({ rootfsMode: 'disk', diskSizeMb: 2048, bootTimeoutMs: 300000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e).slice(0, 160));
+    return { fatal: true };
+  }
+
+  // 1) 身份：版本戳 + /init 是否是带 exec 代理的那版
+  try {
+    const r = await Linux.exec({
+      command: 'echo "stamp=$(cat /etc/capinux/rootfs-version 2>/dev/null)"; '
+        + 'echo "mode=$(cat /etc/capinux/rootfs-mode 2>/dev/null)"; '
+        + 'echo "agent=$(grep -c capinux-exec /run/exec-agent.sh 2>/dev/null || echo 0)"; '
+        + 'echo "mirror_script=$(test -x /etc/capinux/apply-mirror.sh && echo yes || echo no)"',
+      timeoutMs: 30000,
+    });
+    log('1.identity', (r.stdout || '').replace(/\n/g, ' | '));
+  } catch (e) {
+    log('1.identity_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 2) 老磁盘升级路径：伪造一个旧版本戳 -> 重启 -> 应被 bootstrap 更新
+  try {
+    await Linux.exec({ command: 'echo FAKEOLD > /etc/capinux/rootfs-version', timeoutMs: 20000 });
+    const t0 = Date.now();
+    await Linux.restart({ rootfsMode: 'disk', diskSizeMb: 2048, bootTimeoutMs: 300000 });
+    log('2.restart_for_upgrade', { ms: Date.now() - t0 });
+    const r = await Linux.exec({ command: 'cat /etc/capinux/rootfs-version', timeoutMs: 20000 });
+    log('2.stamp_after', { stamp: (r.stdout || '').trim(), upgraded: (r.stdout || '').trim() !== 'FAKEOLD' });
+  } catch (e) {
+    log('2.upgrade_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  // 3) 基础功能（重启后）
+  try {
+    const r = await Linux.exec({ command: 'echo DISK-UTF8-中文-🚀-$((2+9))', timeoutMs: 30000 });
+    log('3.exec_utf8', { code: r.code, out: (r.stdout || '').trim() });
+  } catch (e) {
+    log('3.exec_utf8_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  try {
+    consoleBuf = '';
+    await Linux.write({ data: 'echo TERM-DISK-$((4+4))\n' });
+    const deadline = Date.now() + 15000;
+    let seen = false;
+    while (Date.now() < deadline) {
+      if (consoleBuf.indexOf('TERM-DISK-8') >= 0) { seen = true; break; }
+      await sleep(50);
+    }
+    log('4.terminal', { seen });
+  } catch (e) {
+    log('4.terminal_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  try {
+    consoleBuf = '';
+    await Linux.write({ data: "s=$(printf '\\033'); printf '%s[3' \"$s\"; sleep 0.3; printf '1mREDX%s[0m\\n' \"$s\"\n" });
+    await sleep(1500);
+    log('5.ansi_split_csi', {
+      hasEsc: consoleBuf.indexOf('\u001b') >= 0,
+      has31m: consoleBuf.indexOf('[31m') >= 0,
+      hasREDX: consoleBuf.indexOf('REDX') >= 0,
+    });
+  } catch (e) {
+    log('5.ansi_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 4) 按键（复用 raw+dd 的方法）
+  const EXPECT = {
+    f1: '1b4f50', f5: '1b5b31357e', f12: '1b5b32347e', pause: '13', break: '03',
+    insert: '1b5b327e', delete: '1b5b337e', home: '1b5b48', end: '1b5b46',
+    pageup: '1b5b357e', pagedown: '1b5b367e', up: '1b5b41', down: '1b5b42',
+    left: '1b5b44', right: '1b5b43', tab: '09', 'shift+tab': '1b5b5a', escape: '1b', backspace: '7f',
+  };
+  try {
+    const keys = Object.keys(EXPECT);
+    const want = keys.map((k) => EXPECT[k]).join('');
+    const total = want.length / 2;
+    await Linux.write({ data: `stty -echo raw -isig; rm -f /tmp/kt2.txt; dd if=/dev/ttyAMA0 of=/tmp/kt2.txt bs=1 count=${total} 2>/dev/null; stty sane\n` });
+    await sleep(700);
+    for (const k of keys) {
+      await Linux.sendKey({ key: k });
+      await sleep(60);
+    }
+    await sleep(1200);
+    const r = await Linux.exec({ command: 'od -An -tx1 -v /tmp/kt2.txt | tr -s " " | tr -d "\\n"', timeoutMs: 20000 });
+    const got = (r.stdout || '').replace(/\s+/g, '');
+    log('6.keys_e2e', { match: got === want, gotLen: got.length / 2, wantLen: total });
+  } catch (e) {
+    log('6.keys_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  // 5) 端口转发：dpkg 里的 httpd（disk 模式下装过就持久）
+  try {
+    const setup = await Linux.exec({
+      command:
+        `pkill httpd 2>/dev/null; mkdir -p /tmp/www; printf 'PORT_FWD_OK\\n' > /tmp/www/index.html; ` +
+        `command -v httpd >/dev/null 2>&1 || apk add --no-cache busybox-extras >/dev/null 2>&1; ` +
+        `httpd -p 28081 -h /tmp/www; sleep 0.8; ` +
+        `echo "httpd=$(command -v httpd || echo MISSING)"; ` +
+        `echo "wget=$(wget -qO- http://127.0.0.1:28081/ 2>&1 || echo FAIL)"`,
+      timeoutMs: 240000,
+    });
+    const rule = await Linux.setPortForward({ hostPort: 28080, guestPort: 28081 });
+    log('7.port_forward', {
+      setup: (setup.stdout || '').replace(/\n/g, ' | ').slice(0, 240),
+      rule,
+      hint: 'PC: adb forward tcp:28080 tcp:28080 && curl -s http://127.0.0.1:28080/',
+    });
+  } catch (e) {
+    log('7.port_forward_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  // 6) apk 源切换（disk 模式下同样应生效）
+  try {
+    const set = await Linux.setApkMirror({ url: 'https://mirrors.tuna.tsinghua.edu.cn/alpine' });
+    const r = await Linux.exec({ command: 'cat /etc/apk/repositories', timeoutMs: 20000 });
+    log('8.mirror_set', { set, repos: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 200) });
+    await Linux.setApkMirror({});
+    const r2 = await Linux.exec({ command: 'cat /etc/apk/repositories', timeoutMs: 20000 });
+    log('8.mirror_reset', (r2.stdout || '').replace(/\n/g, ' | ').slice(0, 200));
+  } catch (e) {
+    log('8.mirror_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  // 7) 状态
+  try {
+    const st = await Linux.getStatus();
+    log('9.status', { state: st.state, rootfsMode: st.rootfsMode, persistence: st.persistence });
+  } catch (e) {
+    log('9.status_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  try {
+    handler && handler.remove && (await handler.remove());
+  } catch (e) {
+    // ignore
+  }
+  log('DONE', {});
+  return { done: true };
+}
+
+
+/** disk 模式下排查 busybox-extras/httpd（VITE_AUTOTEST_ONLY=disk2）。 */
+async function runDisk2Probe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_DISK2 ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 460));
+  };
+  try {
+    await Linux.start({ rootfsMode: 'disk', diskSizeMb: 2048, bootTimeoutMs: 300000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e).slice(0, 160));
+    return { fatal: true };
+  }
+
+  try {
+    const r = await Linux.exec({ command: 'df -h / | tail -1; cat /etc/apk/repositories', timeoutMs: 30000 });
+    log('0.disk', (r.stdout || '').replace(/\n/g, ' | ').slice(0, 200));
+  } catch (e) {
+    log('0.disk_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  try {
+    const t0 = Date.now();
+    const r = await Linux.exec({
+      command: 'apk add --no-cache busybox-extras 2>&1 | tail -6',
+      timeoutMs: 300000,
+    });
+    log('1.apk_add_extras', { ms: Date.now() - t0, code: r.code, out: (r.stdout || '').replace(/\n/g, ' | ').slice(0, 300) });
+  } catch (e) {
+    log('1.apk_add_extras_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  try {
+    const r = await Linux.exec({
+      command: 'echo "httpd=$(command -v httpd || echo MISSING)"; ls -l /usr/sbin/httpd 2>&1 | head -2',
+      timeoutMs: 30000,
+    });
+    log('2.httpd_path', (r.stdout || '').replace(/\n/g, ' | ').slice(0, 200));
+  } catch (e) {
+    log('2.httpd_path_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  try {
+    const r = await Linux.exec({
+      command:
+        'pkill httpd 2>/dev/null; mkdir -p /tmp/www; printf "PORT_FWD_OK\\n" > /tmp/www/index.html; '
+        + 'httpd -p 28081 -h /tmp/www 2>&1; sleep 1; '
+        + 'echo "wget=$(wget -qO- http://127.0.0.1:28081/ 2>&1 || echo FAIL)"; '
+        + 'echo "listen=$(netstat -tln 2>/dev/null | grep 28081 || echo NONE)"',
+      timeoutMs: 60000,
+    });
+    log('3.httpd_serve', (r.stdout || '').replace(/\n/g, ' | ').slice(0, 300));
+  } catch (e) {
+    log('3.httpd_serve_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  try {
+    const rule = await Linux.setPortForward({ hostPort: 28080, guestPort: 28081 });
+    log('4.rule', { rule, hint: 'PC: adb forward tcp:28080 tcp:28080 && curl -s http://127.0.0.1:28080/' });
+  } catch (e) {
+    log('4.rule_ERROR', String((e && e.message) || e).slice(0, 120));
+  }
+
+  log('DONE', {});
+  return { done: true };
+}
+
 export default {
   data() {
     return {
@@ -1628,6 +2134,61 @@ export default {
         console.log('PLUGIN_DIAG2 done ' + JSON.stringify(r));
       } catch (err) {
         console.log('PLUGIN_DIAG2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // disk 模式端口转发排查：VITE_AUTOTEST_ONLY=disk2
+    if (probeMode === 'disk2') {
+      try {
+        const r = await runDisk2Probe();
+        console.log('PLUGIN_DISK2 done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_DISK2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // 持久化磁盘模式完整验收：VITE_AUTOTEST_ONLY=disk
+    if (probeMode === 'disk') {
+      try {
+        const r = await runDiskProbe();
+        console.log('PLUGIN_DISK done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_DISK fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // ram / disk 模式对照：VITE_AUTOTEST_ONLY=modes
+    if (probeMode === 'modes') {
+      try {
+        const r = await runModesProbe();
+        console.log('PLUGIN_MODES done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_MODES fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // apk 源切换验证：VITE_AUTOTEST_ONLY=mirror
+    if (probeMode === 'mirror') {
+      try {
+        const r = await runMirrorProbe();
+        console.log('PLUGIN_MIRROR done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_MIRROR fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // apk 源/联网诊断：VITE_AUTOTEST_ONLY=apk
+    if (probeMode === 'apk') {
+      try {
+        const r = await runApkProbe();
+        console.log('PLUGIN_APK done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_APK fatal ' + String((err && err.message) || err));
       }
       return;
     }

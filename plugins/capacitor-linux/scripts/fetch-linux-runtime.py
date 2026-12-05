@@ -601,6 +601,7 @@ def main() -> int:
            # 同一棵树再导出一份 tar.gz：持久化磁盘镜像的初始内容
            "--tar-out", rootfs_tar,
            "--udhcpc", os.path.join(HERE, "vm", "udhcpc.sh"),
+           "--apply-mirror", os.path.join(HERE, "vm", "apply-mirror.sh"),
            "--extra-rootfs", extra_root,
            "--modules-dir", moddir,
            # build-initramfs copies modules by file name; the package lists them

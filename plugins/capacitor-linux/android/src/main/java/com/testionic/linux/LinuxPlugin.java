@@ -344,6 +344,49 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         });
     }
 
+    /**
+     * 设置 apk 源（国内镜像能大幅提升 `apk add` 速度）。
+     *
+     * <p>两种用法：
+     * <pre>
+     *   setApkMirror({ url: 'https://mirrors.tuna.tsinghua.edu.cn/alpine' })
+     *   setApkMirror({ lines: ['https://.../v3.23/main', 'https://.../v3.23/community'] })
+     *   setApkMirror({})            // 恢复出厂默认源
+     * </pre>
+     * 配置会存到 9p 共享目录，ram / disk 两种模式都持久；运行中会立刻生效。
+     */
+    @PluginMethod
+    public void setApkMirror(PluginCall call) {
+        final String url = call.getString("url");
+        final com.getcapacitor.JSArray linesArray = call.getArray("lines");
+        final String[] lines;
+        if (linesArray == null) {
+            lines = null;
+        } else {
+            lines = new String[linesArray.length()];
+            for (int i = 0; i < linesArray.length(); i++) {
+                try {
+                    lines[i] = linesArray.getString(i);
+                } catch (Exception e) {
+                    lines[i] = null;
+                }
+            }
+        }
+        vm.worker().execute(() -> {
+            try {
+                call.resolve(vm.setApkMirror(url, lines));
+            } catch (Exception e) {
+                call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "MIRROR_FAILED");
+            }
+        });
+    }
+
+    /** 读当前 apk 源配置。 */
+    @PluginMethod
+    public void getApkMirror(PluginCall call) {
+        call.resolve(vm.getApkMirror());
+    }
+
     @PluginMethod
     public void getShareDir(PluginCall call) {
         java.io.File dir = vm.shareDir();

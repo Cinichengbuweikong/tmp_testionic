@@ -21,6 +21,27 @@ export type LinuxVmState =
   | 'error';
 
 /** `getCapabilities()` 的返回：这台设备/这个平台能不能跑，以及跑的是什么。 */
+export interface LinuxApkMirrorOptions {
+  /** base 地址，例如 https://mirrors.tuna.tsinghua.edu.cn/alpine */
+  url?: string;
+  /** 完整 repositories 内容（优先级高于 url） */
+  lines?: string[];
+}
+
+export interface LinuxApkMirror {
+  /** 单行 base 配置时返回它；多行配置或未配置时为 null */
+  url: string | null;
+  /** 当前配置的行（未配置时为空数组） */
+  lines: string[];
+  /** 是否已配置（false = 使用出厂默认源） */
+  configured: boolean;
+}
+
+export interface LinuxApkMirrorResult extends LinuxApkMirror {
+  /** 是否已在运行中的客户机里立即应用 */
+  applied: boolean;
+}
+
 export interface LinuxCapabilities {
   /** 当前平台。 */
   platform: 'android' | 'ios' | 'web';
@@ -547,4 +568,27 @@ export interface LinuxPlugin {
    */
   /** 移除某个事件的全部监听器（桥内置）。 */
   removeAllListeners(): Promise<void>;
+}
+
+/**
+ * Android 专属扩展：apk 源切换。
+ *
+ * iOS 端没有实现（iSH 的 rootfs 是宿主目录，换源语义不同），调用会抛
+ * Capacitor 的 "not implemented"。这里用**接口合并**挂到 {@link LinuxPlugin} 上，
+ * 而不是写进主接口 —— 否则 `npm run verify:ios` 的 TS↔Swift 对齐检查会误报。
+ */
+export interface LinuxPlugin {
+  /**
+   * 设置 apk 源（国内镜像可显著改善 `apk add` 的网络耗时）。
+   *
+   * - `url`：base 地址，客户机自动展开成 `<base>/v<major.minor>/main` 与 `.../community`
+   * - `lines`：完整的多行 repositories 内容
+   * - 两者都不传：恢复出厂默认源
+   *
+   * 配置存在 9p 共享目录，ram / disk 两种模式重启后都生效；VM 运行中立即生效。
+   */
+  setApkMirror(options?: LinuxApkMirrorOptions): Promise<LinuxApkMirrorResult>;
+
+  /** 读当前 apk 源配置（不会访问客户机）。 */
+  getApkMirror(): Promise<LinuxApkMirror>;
 }

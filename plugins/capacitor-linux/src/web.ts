@@ -1,6 +1,8 @@
 import { WebPlugin } from '@capacitor/core';
 
 import type {
+  LinuxApkMirror,
+  LinuxApkMirrorResult,
   LinuxCapabilities,
   LinuxExecOptions,
   LinuxResetOptions,
@@ -83,6 +85,14 @@ export class LinuxWeb extends WebPlugin implements LinuxPlugin {
   }
 
   async restart(_options?: LinuxStartOptions): Promise<LinuxStatus> {
+    throw this.unsupported();
+  }
+
+  async setApkMirror(): Promise<LinuxApkMirrorResult> {
+    throw this.unsupported();
+  }
+
+  async getApkMirror(): Promise<LinuxApkMirror> {
     throw this.unsupported();
   }
 
