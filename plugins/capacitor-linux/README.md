@@ -45,7 +45,7 @@
 下面假设你已经有一个 **Capacitor 8** 的 App（Vue/React/原生壳都行），并且要在里面加
 Linux 能力。按顺序做，每一步都有验收标准。
 
-#### 0. 环境
+#### 步骤 0：环境
 
 | 要做的事 | 需要的环境 |
 |---|---|
@@ -60,7 +60,7 @@ Linux 能力。按顺序做，每一步都有验收标准。
 > `python3 scripts/fetch-linux-runtime.py`，否则插件能编译但
 > `getCapabilities().supported === false`（错误信息会提示 `ENGINE_MISSING`）。
 
-#### 1. 把插件装进宿主 App
+#### 步骤 1：把插件装进宿主 App
 
 ```bash
 # 仓库内开发：根目录已经用 file: 依赖引用了插件
@@ -75,7 +75,7 @@ npx cap sync
 验收：`npx cap sync` 的输出里出现 `capacitor-linux`。（本仓库根目录引用了 20 个本地插件，
 你的 App 数量可能不同；`npx cap sync ios` 会打印识别到的插件数。）
 
-#### 2. 生成 Android 运行时
+#### 步骤 2：生成 Android 运行时
 
 ```bash
 cd plugins/capacitor-linux
@@ -107,7 +107,7 @@ android {
 验收：`npx cap sync android` 后 APK 里能看到 `lib/arm64-v8a/libqemu-system-aarch64.so`；
 `Linux.getCapabilities()` 返回 `supported:true, engine:'qemu-tcg'`。
 
-#### 3. 生成 iOS 运行时
+#### 步骤 3：生成 iOS 运行时
 
 ```bash
 # 1) 仓库已提交预编译 ios/CapISH.xcframework + ios/ish-headers + rootfs.tar；
@@ -131,7 +131,7 @@ xcodebuild -project ios/App/App.xcodeproj -scheme App \
 验收：App 启动后 `Linux.getCapabilities()` 返回 `supported:true, engine:'ish-arm64'`；
 `start()` 成功，`getStatus().running === true`。
 
-#### 4. 最小可用 JS
+#### 步骤 4：最小可用 JS
 
 ```ts
 import { Linux } from 'capacitor-linux';
@@ -156,7 +156,7 @@ await consoleOut.remove();
 
 验收：`r.code === 0`，stdout 里有 `aarch64` 和 Alpine 版本；`share.hostPath` 存在。
 
-#### 5. 按需继续
+#### 步骤 5：按需继续
 
 - 交互式终端：`write()` / `sendKey()` + `consoleOutput`；
 - 文件交换：往 `share.hostPath` 写，客户机 `/mnt/host` 读；
