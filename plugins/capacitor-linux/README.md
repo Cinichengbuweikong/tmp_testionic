@@ -1,19 +1,40 @@
 # capacitor-linux
 
-在 Capacitor App 里跑一个**真正的 Linux 环境**，并提供命令执行、交互式终端、文件共享和
-共享目录。Android 和 iOS 使用**不同引擎**，能力边界也不同；本文只写当前真实行为。
+在 Capacitor App 里跑一个**真正的 Linux 环境**（离线、随 App 分发），并提供：
+
+- **流式终端**：`write()` / `sendKey()` + `consoleOutput` 事件，可以交互跑 `vi`、`node`、REPL；
+- **命令执行**：`exec({command})` 拿到退出码 / stdout / stderr（Android 走 9p 文件通道，与 tty 解耦）；
+- **文件共享**：宿主目录 ↔ 客户机 `/mnt/host`（双向实时）；
+- **端口转发**：把客户机里的 TCP 服务映射到宿主 `127.0.0.1`；
+- **包管理**：客户机自带 Alpine 的 `apk`，可换国内镜像（`setApkMirror`）；
+- **持久化**：Android `rootfsMode:'disk'` 整盘持久（`apk add` 保留）；iOS realfs 天然持久。
 
 | 平台 | 引擎 | 隔离 | 状态 |
 |---|---|---|---|
-| Android | QEMU TCG（独立进程） | `process`：客户机崩溃不拖垮 App | ✅ 真机实测 |
-| iOS | iSH-ARM64（App 进程内 是一个已用在生产环境的 有万级用户的 App (OpenMinis) 所使用的框架 - https://zhuanlan.zhihu.com/p/2045570157783807562） | `none`：iSH/内核级崩溃会带走 App | ✅ 模拟器实测（真机待回归） |
+| Android | QEMU TCG（**独立进程**） | `process`：客户机崩溃/panic 不拖垮 App | ✅ arm64 真机实测（Pixel/Redmi） |
+| iOS | iSH-ARM64（**App 进程内**，来自 [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)） | `none`：iSH/内核级崩溃会带走 App | ✅ 模拟器实测（CI 每次跑）；真机未回归 |
 | Web | 无 | — | ❌ `UNSUPPORTED_PLATFORM` |
 
-- Android：Alpine **3.23.8** / kernel **6.18.65** / QEMU **11.1.3**，只支持 `arm64-v8a`，
-  最低 **Android 7.0（API 24）**。
-- iOS：Alpine minirootfs **3.23.8**，最低 **iOS 15**；客户机文件系统用 **realfs**，
-  客户机 `/` 直接映射宿主 `<App 容器>/Documents/linuxvm/ish-root`。
-- 两个平台都**完全离线**启动（kernel/rootfs/引擎随 App 分发），不需要网络。
+- Android：Alpine **3.23.8** / kernel **6.18.65-0-virt** / QEMU **11.1.3**，只支持 `arm64-v8a`，
+  最低 **Android 7.0（API 24）**；运行时（kernel/rootfs/QEMU）**构建期生成、不入库**。
+- iOS：Alpine minirootfs **3.23.8**，最低 **iOS 15**；客户机 `/` = 宿主
+  `<App 容器>/Documents/linuxvm/ish-root`（realfs）；引擎与 rootfs **已入库**
+  （`ios/CapISH.xcframework`，GPLv3，见 `ios/PREBUILT.md`）。
+- **完全离线**：kernel / rootfs / 引擎都随 App 分发，首次启动不需要网络。
+
+### 本文导航
+
+| 想知道什么 | 看哪里 |
+|---|---|
+| 从 0 接入（装插件 → 生成运行时 → 最小示例） | [1.0 checklist](#10-从-0-开始配置checklist) |
+| 架构与数据流（QEMU / iSH / 通道 / 线程模型） | [2. 架构](#2-架构) |
+| 每个 API 的真实行为、限制、平台差异 | [3. API](#3-api) |
+| Android 内部实现细节（exec 通道、磁盘、网络、审计记录） | [4. Android 细节](#4-android-细节) |
+| iOS 内部实现细节 | [5. iOS 细节](#5-ios-细节) |
+| 测试 / 回归 / 探针 | [7. 测试与回归](#7-测试与回归) |
+| 排错 | [9. 排错](#9-排错) |
+| **代码导读（文件职责、改哪里）** | [10. 维护地图](#10-维护地图) |
+| **升级 Alpine / QEMU / iSH** | [11. 升级 Linux / QEMU / iSH](#11-升级-linux--qemu--ish) |
 
 ---
 
@@ -33,8 +54,11 @@ Linux 能力。按顺序做，每一步都有验收标准。
 | 构建 Android 运行时 | Python 3.10+、网络（下载 Alpine/QEMU，产物约 85MB） |
 | iOS 引擎 | **仓库已带预编译引擎/rootfs**，clone 后直接 `npx cap sync ios`；只有升级/改引擎才需要 macOS 重建（见 [ISH-IOS.md](ISH-IOS.md)、[ios/PREBUILT.md](ios/PREBUILT.md)） |
 
-> iOS 的引擎和 Android 的 QEMU 都是**构建期产物**，不入库；干净 clone 必须先跑运行时脚本，
-> 否则插件能编译但 `getCapabilities().supported === false`。
+> 入库情况不同：**iOS 引擎与 rootfs 已入库**（`ios/CapISH.xcframework`、
+> `ios/Sources/LinuxPlugin/Resources/rootfs.tar`），clone 后 `npx cap sync ios` 即可用；
+> **Android 运行时（kernel/rootfs/QEMU）不入库**，干净 clone 必须先跑
+> `python3 scripts/fetch-linux-runtime.py`，否则插件能编译但
+> `getCapabilities().supported === false`（错误信息会提示 `ENGINE_MISSING`）。
 
 #### 1. 把插件装进宿主 App
 
@@ -48,7 +72,8 @@ npm install ./plugins/capacitor-linux
 npx cap sync
 ```
 
-验收：`npx cap sync` 的输出里出现 `capacitor-linux`；iOS 还会打印 21 个插件。
+验收：`npx cap sync` 的输出里出现 `capacitor-linux`。（本仓库根目录引用了 20 个本地插件，
+你的 App 数量可能不同；`npx cap sync ios` 会打印识别到的插件数。）
 
 #### 2. 生成 Android 运行时
 
@@ -59,7 +84,9 @@ python3 scripts/fetch-linux-runtime.py
 
 产物在 `plugins/capacitor-linux/runtime/android/`（gitignore）：
 
-- `assets/linux/{kernel,rootfs.cpio.gz,rootfs.tar,manifest.json}`
+- `assets/linux/{kernel,rootfs.cpio,rootfs.tar,manifest.json}`
+  （**注意文件名没有 `.gz`**：AGP/AAPT 会把 assets 里以 `.gz` 结尾的文件改名，所以构建脚本
+  直接叫 `rootfs.cpio`，内容仍是 gzip，内核按 magic 字节识别）
 - `jniLibs/arm64-v8a/libqemu-system-aarch64.so` + 依赖库
 
 然后必须让宿主 App 允许 QEMU 原生库被解压执行（Capacitor 8 / AGP 默认可能不解压）：
@@ -133,7 +160,7 @@ await consoleOut.remove();
 
 - 交互式终端：`write()` / `sendKey()` + `consoleOutput`；
 - 文件交换：往 `share.hostPath` 写，客户机 `/mnt/host` 读；
-- 持久化（仅 Android）：`start({ rootfsMode: 'disk' })`；
+- 持久化：Android 用 `start({ rootfsMode: 'disk' })`（整盘 ext4）；iOS 天然持久（realfs）；
 - 状态：`vmState` 事件（两端都支持）或轮询 `getStatus()`；
 - 打包/签名：iOS 引擎是 GPLv3，商用前看 [ISH-IOS.md](ISH-IOS.md) 的许可证说明。
 
@@ -666,7 +693,7 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
 4. 大包（`python3`、`gcc` 等）预留 1–3 分钟，别当它卡死；
 5. 真要频繁装包，建议在 disk 模式下一次性装好再日常使用。
 
-### 3.10 事件
+### 3.11 事件
 
 | 事件 | Android | iOS | 说明 |
 |---|---|---|---|
@@ -691,15 +718,17 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
 
 ### 4.2 共享目录
 
-QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=host0`，客户机 `/init` 加载
-`9pnet_virtio`/`9p` 后挂到 `/mnt/host`。如果 `/mnt/host` 为空，先看
+QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=hostshare`，客户机 `/init`
+加载 `9pnet_virtio`/`9p` 后挂到 `/mnt/host`（见 `LinuxVm.buildCommand()` 与 `init.sh`）。如果 `/mnt/host` 为空，先看
 `dmesg | grep 9p` 和模块版本是否与内核匹配。
 
-### 4.3 Android 稳定性审计（2026-12-02）
+### 4.3 Android 稳定性审计（截至 2026-12-05）
 
-> 以下 Android 修复/结论是**静态审计**：本机没有 Android SDK/真机，未编译、未回归。
+历史问题按"已修复 → 仍存在"记录。**改动这一节时请同时更新**，它是后来人避免重复踩坑的第一手资料。
 
-**已修复（静态）**
+#### 已修复
+
+**早期（静态审计阶段）**
 
 | 问题 | 修复 |
 |---|---|
@@ -707,43 +736,49 @@ QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=host0`，客户机 `/in
 | boot 失败后 `waitForExit` 把 `ERROR` 覆盖成 `CRASHED` | `prevState==ERROR` 时保留 `ERROR` |
 | `String.join` 是 API 26，minSdk 24 上 `NoSuchMethodError` | 手写 `joinArgs()` |
 | `pb.start()` 异常后 state 卡在 `STARTING` | catch 后回滚 `ERROR` |
-| QEMU 启动中退出时 `readyLatch` 不释放 | `waitForExit` 里 countDown |
-| ready 后无条件 `RUNNING`，覆盖 stop/崩溃 | 只在 `STARTING` 且进程存活时置 RUNNING |
+| QEMU 启动中退出时 `readyLatch` 不释放 | `waitForExit` 里 `countDown()` |
+| ready 后无条件 `RUNNING`，覆盖 stop/崩溃 | 只在 `STARTING` 且进程存活时置 `RUNNING` |
 | base64 非法输入抛异常可能崩 App | catch 后 reject `INVALID_ARGUMENT` |
 | `restart()` 不校验参数 | 与 `start()` 相同校验 |
 | `disk.img` 缩容截断 ext4 | 只允许增长 |
-| `ExecCapture` 无上限（OOM/正则 O(n²)） | 4MB 上限，超限截断 `code=-2` |
 | exec 临时脚本不清理 | 执行后 `rm -f` |
 | shareDir 创建失败无感知 | 直接 `IOException` |
 | 缺 `proguard-rules.pro` | 补空文件 |
 
-**已修复（2026-12-02 → 12-04）**
+**2026-12-02 → 12-05（真机驱动）**
 
 | 问题 | 修复方式 |
 |---|---|
 | 每个 socket chunk 独立 UTF-8 解码（中文/emoji 变 `�`） | 增量 `CharsetDecoder` |
-| ANSI 过滤按 chunk（半截转义漏出） | 有状态 `AnsiStreamFilter` |
-| Ctrl-C 之后下一次 exec 超时 | exec 改**文件通道**，与 tty 彻底解耦（见 3.5） |
+| ANSI 过滤按 chunk（半截转义漏出） | 有状态 `AnsiStreamFilter`（跨 chunk，且 `feed/reset` 加锁） |
+| **Ctrl-C 之后下一次 exec 永久超时** | exec 改 9p 文件通道（`req-<id>`/`out`/`err`/`code` + `/run/exec-agent.sh`），与 tty 彻底解耦 |
 | exec 重发导致命令可能执行多次 | 文件通道无 BEGIN 标记，不需要重发 |
 | exec 命令行超过 guest 4KB 行缓冲 | 命令写成文件（`sh` 读文件，无行长限制） |
 | `stop()` 的 poweroff 被前台 exec 读取 | exec 不再占用终端 |
-| interrupt 判定竞态 | `execInFlightId` + `kill-<id>` 文件，同一把锁 |
+| interrupt 判定竞态 | `execInFlightId` + `kill-<id>` 文件 + 同一把锁 |
 | 超时后代理被堵死 | 超时也 kill 进程组，并等代理收尾 |
+| 客户机没网卡（ram 模式） | `virtio_mmio.ko` 加入 `--background-modules` |
+| DNS 解析超时（公网 DNS 排在前面） | `resolv.conf` 把 `10.0.2.3` 放第一位 |
+| exec 输出无上限（大输出 OOM） | 宿主读文件时截断到 8 MiB 并附标记 |
+| 大段 `write()` 永久阻塞 ioWorker（1 MiB 实测 >12s） | 专用写线程 + 超时（write 5s / sendKey 2s / stop poweroff 3s），超时返回 `WRITE_PARTIAL`；stop 超时直接强杀 QEMU |
+| `stop()` 后 exec 要干等满 30s 超时 | 等待循环判 `state != RUNNING`，立即返回 `aborted:true` |
+| `forwardPorts` 里重复宿主端口没去重 | 保留第一条并记日志（QEMU 第二条 hostfwd 会绑不上） |
+| `write()` 不返回写入字节数 | 两端都返回 `{written}` |
+| 客户机 rootfs 脚本更新后，老 `disk.img` 不会更新 | 构建时写 `etc/capinux/rootfs-version`，bootstrap 比对后**只覆盖** `/init` + `/etc/capinux/*`（不动用户装的包） |
+| `sendKey({repeat})` 的 sleep 占住 ioWorker | 独立 `keyWorker` 线程 |
 
-**仍存在（优先级从高到低）**
+#### 仍存在（已评估，影响可接受）
 
-| 问题 | 影响 | 建议 |
+| 问题 | 影响 | 备注 |
 |---|---|---|
-| `start()` 准备阶段不可取消，期间 `stop()` 可能 no-op | 用户以为停了，VM 随后启动 | 加 startRequested/cancelRequested 检查点 |
-| 每代 start 的 socket/pump/latch 共享字段 | 旧 waiter 可能误伤新一代 | 按 generation 隔离 |
-| `stop()` 的 `poweroff` 仍写在 console 上 | 用户正在输入时可能被拼到半行 | 用 monitor 的 `system_powerdown` 或单独串口 |
-| console socket 连不上仍等满 bootTimeout | 失败慢 | 立即 kill + `CONSOLE_UNAVAILABLE` |
-| `reset()` 不确认 QEMU 死亡就删文件 | 数据错乱 | 等 STOPPED，否则 `RESET_FAILED` |
-| `getInfo/getStatus/getShareDir` 磁盘 I/O 在 bridge 线程 | 轮询阻塞其它插件 | 缓存/异步 |
-| exec 单次约 2.5s（TCG 起进程 + 9p 往返） | 频繁调用偏慢 | 热路径可考虑常驻 shell + 命名管道（需 9p 支持 FIFO） |
-| exec 依赖 9p 共享目录挂载 | 挂载失败时 exec 不可用（有明确报错） | 启动时校验并提示 |
-| stderr pump 退出后 `stderrAvailable` 不更新 | exec 等满 timeout | pump 退出置 false |
-| exec 并发 Android 排队、iOS BUSY | 跨平台不一致 | 统一语义 |
+| `start()` 准备阶段不可取消，期间 `stop()` 可能当作 no-op | 用户以为停了，VM 随后启动 | 加 startRequested 检查点是后续优化方向 |
+| 每代 start 的 socket/pump/latch 是共享字段 | 旧 waiter 可能误伤新一代 | 需要"generation"隔离，属重构级改动 |
+| `stop()` 的 `poweroff` 仍写在 console 上 | 用户正在输入时可能被拼到半行 | 超时后会强杀，功能不受影响 |
+| `reset()` 不等 QEMU 完全退出就删文件 | 理论上可能数据错乱 | `stop(true)` 内部已等进程退出，实际风险低 |
+| exec 单次约 2.5s（TCG 起进程 + 9p 往返） | 频繁调用偏慢 | 见 3.5 的延迟分析；不建议为它回到"写 tty"的老路 |
+| exec 依赖 9p 挂载 | 挂载失败时 exec 不可用 | 有明确报错 `EXEC_AGENT_UNAVAILABLE` |
+| exec 并发语义：Android 排队、iOS `BUSY` | 跨平台不一致 | 见 3.5；保持现状 |
+| `getCapabilities().persistence` 恒为 `"disk"` | 语义是"平台支持磁盘持久化" | 实际模式看 `getStatus()`（见 4.5） |
 
 ### 4.4 测试范围与限制（重要：x86_64 模拟器跑不了 Linux）
 
@@ -788,7 +823,7 @@ await Linux.exec({ command: 'echo hi' }); // ❌ reject: VM_NOT_RUNNING
 
 ---
 
-### 4.6 已知限制（评估过，决定不修）
+### 4.5 已知限制（评估过，决定不修）
 
 这些不是 bug，是刻意的取舍；列出来免得后来人重复排查：
 
@@ -867,11 +902,13 @@ Keychain entitlement，secure-storage 会标记 `skipped`，真机/正常签名�
 | `VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=linux npm run build` | 只跑 Linux 探针 |
 
 iOS 全量 autotest 当前结果：`ok:true`（secure-storage 在未签名模拟器上 skipped）。
-Android 侧没有本机环境，改动均为静态修复；需要 Android SDK/真机回归。
+Android 侧现在有真机回归：`VITE_AUTOTEST_ONLY=final`（综合验收）、`=stress`（压力）、
+`=disk`（持久盘）、`=modes`（ram/disk 对照）、`=emu`（x86_64 降级）几种探针，
+结果看 `adb logcat -s Capacitor/Console:* | grep PLUGIN_FINAL`。
 
 ---
 
-## 7.x Android 网络（2026-12-02 修复，真机验证）
+### 7.1 Android 网络（2026-12-02 修复，真机验证）
 
 **症状**：客户机里 `apk add` 报 `DNS: transient error`，`nslookup` 报
 `Network unreachable`；`listPortForwards()` 显示 `active:true` 但数据面不通。
@@ -915,21 +952,16 @@ adb -s <serial> forward --remove tcp:28080
 | 限制 | 说明 |
 |---|---|
 | Web 不支持 | `UNSUPPORTED_PLATFORM` |
-| Android 只支持 arm64-v8a / API 24+ | 32 位设备不可用 |
-| iOS 真机未回归 | 模拟器 26.5 通过 |
-| iOS 引擎是预编译二进制 | `ios/CapISH.xcframework` 已入库（GPLv3），升级/改 C 才需重建；见 `ios/PREBUILT.md` |
-| iOS 端口转发只支持 TCP + loopback | 宿主 `127.0.0.1`；UDP 不支持；guest 服务需监听 `127.0.0.1`/`0.0.0.0` |
-| iOS 端口转发会被后台挂起 | 切到后台/Safari 模拟器可能暂停 listener；用 Mac Safari/curl 测试 |
-| Android 端口转发未真机验证 | monitor hostfwd 已实现但本机无 Android SDK |
+| Android 只支持 arm64-v8a / API 24+ | 32 位设备、x86_64 模拟器都用不了（见 4.4） |
+| iOS 真机未回归 | CI 每次在模拟器上跑完整探针；真机需要 macOS + 设备 |
+| iOS 引擎是预编译二进制 | `ios/CapISH.xcframework` 已入库（GPLv3）；升级/改 C 才需重建，见 `ios/PREBUILT.md` |
+| iOS 端口转发只支持 TCP + loopback | 宿主 `127.0.0.1`；guest 服务要监听 `127.0.0.1`/`0.0.0.0` |
+| iOS 端口转发可能被后台挂起 | 切后台/Safari 模拟器会暂停 listener；用 mac 的 curl/Safari 测 |
 | iOS 无独立进程隔离 | 内核级崩溃会带走 App |
-| iOS 无 `lib-dynload` | C 扩展（ssl/sqlite3 等）不可用 |
-| iOS 无事件 | 轮询 `getStatus()` |
-| iOS 已 boot 后不能换 rootfs | 需重启 App |
-| Android 仍有 13 个待修项 | 见 4.3 |
-| ANSI 过滤 | iOS 已流式；Android 仍按 chunk |
+| iOS 已 boot 后不能换 rootfs | 需要重启 App（`RESTART_APP_REQUIRED`） |
+| iOS 无 `lib-dynload` | C 扩展（ssl/sqlite3 等）在 iOS 上不可用 |
+| Android 有少量已评估的遗留项 | 见 4.3 的"仍存在"表 |
 | Python C 扩展 | Android 构建期可装；iOS 需宿主 Run Script |
-
----
 
 ## 9. 排错
 
@@ -963,23 +995,165 @@ boot 是进程级一次性的；上次 boot 失败或已 boot 后换 rootfs，�
 
 ## 10. 维护地图
 
-| 路径 | 作用 |
-|---|---|
-| `src/definitions.ts` | 公共 TypeScript API |
-| `ios/Sources/LinuxPlugin/LinuxPlugin.swift` | iOS Capacitor 门面、生命周期、exec/write |
-| `ios/Sources/LinuxPlugin/AnsiStreamFilter.swift` | 跨 chunk ANSI/控制字符过滤 |
-| `ios/Sources/CapISHBridge/` | Swift ↔ C 边界；无引擎时是桩 |
-| `scripts/vm/capish-boot-ios.c` | 一次性 boot（realfs/共享目录/init） |
-| `scripts/vm/capish-shell-ios.c` | PTY + 常驻 shell + 输入/信号 |
-| `scripts/vm/capish-rootfs-ios.c` | rootfs.tar 解包 |
-| `android/.../LinuxPlugin.java` | Android Capacitor 门面 |
-| `android/.../LinuxVm.java` | QEMU 进程、执行、9p、disk |
-| `scripts/fetch-linux-runtime.py` | Android 运行时下载/校验 |
-| `scripts/fetch-ish-ios-runtime.sh` | iSH 引擎构建 |
-| `ISH-IOS.md` | iSH 下载/修改/裁剪/补丁/调试/升级完整说明 |
+> 这一节是给**后来的人和 AI** 看的：先讲每个文件负责什么，再讲几条"改代码时不能破坏的
+> 不变量"，最后给"想改 X 就改哪里"的索引。读完这一节再动代码，能省掉大量试错。
 
-> iOS 的 Swift/C 代码已经按“文件头 + 维护地图 + 函数注释”整理；改动前先读
-> `LinuxPlugin.swift` 顶部注释和两个 C 文件顶部的维护地图。
+### 10.1 目录结构
+
+```
+plugins/capacitor-linux/
+├─ src/                     # TypeScript 公共 API（definitions.ts 是唯一契约）
+│  ├─ definitions.ts        # 所有类型 + 方法签名 + 事件签名（改 API 从这里开始）
+│  ├─ index.ts              # registerPlugin('CapacitorLinux')
+│  ├─ web.ts                # 浏览器兜底：getCapabilities/getStatus 返回结构，其余抛错
+│  └─ keys.ts               # 键名清单（给 UI 用；真实映射在原生 keyBytes()）
+├─ android/                 # Android 原生（Java，无 NDK 代码）
+│  └─ src/main/java/com/testionic/linux/{LinuxPlugin,LinuxVm,AnsiStreamFilter}.java
+├─ ios/                     # iOS 原生（Swift）+ 预编译 iSH 引擎
+│  ├─ Sources/LinuxPlugin/{LinuxPlugin,PortForwarder,AnsiStreamFilter}.swift
+│  ├─ Sources/CapISHBridge/ # Swift ↔ C 的桥（无引擎时是桩）
+│  ├─ CapISH.xcframework    # 预编译 iSH-ARM64（已入库，GPLv3）
+│  └─ ish-headers/          # 编译桥接层用的头文件
+├─ scripts/
+│  ├─ fetch-linux-runtime.py   # Android 运行时：下载 Alpine/QEMU、生成 runtime/
+│  ├─ build-initramfs.py       # 把 minirootfs + 客户机脚本打成 cpio.gz / tar.gz
+│  ├─ cpio-lint.py             # 校验 initramfs 条目（内核会静默丢坏条目）
+│  ├─ fetch-ish-ios-runtime.sh # 重建 iOS 引擎（仅在升级/改 C 时需要）
+│  ├─ dev-ios-local.sh         # macOS 本机一键构建 + 模拟器跑 autotest
+│  ├─ patches/                 # iSH 补丁（升级 iSH 时可能要重做）
+│  └─ vm/                      # ★ 客户机里真正跑的脚本（见 10.4）
+├─ runtime/                  # Android 运行时产物（gitignore，fetch 生成）
+├─ runtime.lock.json         # 上游版本 + sha256 的唯一来源（升级只改这里）
+├─ README.md（本文）/ HANDOFF.md（历史决策与坑）/ ISH-IOS.md（iSH 细节）
+```
+
+### 10.2 Android 代码
+
+| 文件 | 职责 | 规模 |
+|---|---|---|
+| `LinuxPlugin.java` | Capacitor 门面：参数校验、线程调度、事件转发（`consoleOutput`/`vmState`/`vmExited`/`engineLog`）、`ansiStrip` 过滤、`sendKey` 键表 | ~560 行 |
+| `LinuxVm.java` | 核心：QEMU 进程与参数、串口 pump、状态机、exec 文件通道、9p、端口转发、磁盘/ram 模式、运行时解包 | ~1950 行 |
+| `AnsiStreamFilter.java` | 跨 chunk 的 ANSI 状态机（CSI/OSC/ESC），`feed()` 流式、`stripOnce()` 一次性 | ~105 行 |
+
+#### 线程模型（**改动前必读**）
+
+| 线程 | 谁创建 | 干什么 | 注意 |
+|---|---|---|---|
+| `worker`（单线程） | `LinuxVm` | `start` / `restart` / `reset` / `exec` / `setApkMirror` 这些"重"操作 | 同一时刻只有一个，天然避免并发 start |
+| `ioWorker`（单线程） | `LinuxVm` | `stop`、`write`、端口转发相关 | 不能在里面做长阻塞（历史上大段写入把它卡死过） |
+| `keyWorker`（单线程） | `LinuxPlugin` | `sendKey` 的 repeat 循环（中间有 sleep） | 独立出来避免拖慢 ioWorker |
+| `consoleWriter`（单线程，有界队列 4） | `LinuxVm` | 真正往控制台 socket 写字节 | 写是阻塞的，超时后返回 false（调用方报 `WRITE_PARTIAL`） |
+| `caphinux-console` / `caphinux-ttyS1` | `LinuxVm` | pump 串口 socket → 解码 → 事件/exec 缓冲 | UTF-8 增量解码，跨 chunk 保留半个字符 |
+| `caphinux-wait` | `LinuxVm` | `Process.waitFor()` 收尾：状态、`readyLatch`、`vmExited` | 必须保证一定 countDown，否则 start 会等满超时 |
+| QEMU 子进程 | 系统 | 客户机 | 崩溃只影响它自己（App 隔离） |
+
+#### 关键不变量
+
+1. **QEMU 参数只在 `LinuxVm.buildCommand()` 里拼**。加参数时同时看 `runtime.lock.json` 的
+   `alpine.modules`：内核与模块必须来自同一个 Alpine 包。
+2. **控制台 = `/dev/ttyAMA0`**（用户终端）；`exec()` **不走 tty**，走 9p 文件通道
+   （`shareDir/.capinux-exec/req-<id>` → 客户机 `/run/exec-agent.sh` → `out/err/code-<id>`）。
+   这就是"Ctrl-C 之后下一次 exec 不再卡死"的根因修复，不要退回到写 tty。
+3. **状态机**：`STOPPED → STARTING → RUNNING → STOPPING → STOPPED`（异常时 `ERROR`/`CRASHED`）。
+   `setState()` 里发 `vmState`；`waitForExit()` 负责 `readyLatch.countDown()`。
+4. **端口转发**：启动时把规则拼进 `netDevSpec()` 的 `hostfwd`；运行中增删走 QEMU monitor
+   （`monitorForwardAdd/Remove`）。所有 `portForwards` 访问都在 `portForwardLock` 内。
+5. **磁盘模式**：`disk.img` 只允许变大；rootfs 脚本版本戳 `etc/capinux/rootfs-version`
+   用来给老磁盘做"只更新插件脚本"的热修（见 `init-bootstrap.sh`）。
+6. **ANSI 过滤的锁**：`AnsiStreamFilter.feed()` 在 pump 线程、`reset()` 在 bridge 线程，
+   两者都 `synchronized`，不要去掉。
+
+#### 想改 X → 改哪里
+
+| 想做的事 | 改哪里 |
+|---|---|
+| 加一个 API | `definitions.ts`（签名）→ `LinuxPlugin.java`（实现）→ `web.ts`（兜底）→ `verify:ios` 会检查 iOS 是否也实现 |
+| 改 QEMU 参数/加新设备 | `LinuxVm.buildCommand()`；同步更新 `runtime.lock.json` 的模块列表 |
+| 改 exec 协议/性能 | `LinuxVm.exec()` + `scripts/vm/init.sh` 里的 `exec-agent` + `README 3.5` |
+| 改终端行为（回显/信号） | `LinuxVm.write()/keyBytes()`、`scripts/vm/init.sh` 的 shell 循环 |
+| 改端口转发 | `LinuxVm` 的 `netDevSpec/monitorForward*` + `setPortForward*` |
+| 改磁盘/持久化 | `LinuxVm.ensureDisk()`、`scripts/vm/init-bootstrap.sh`、`init.sh` 的 persist 段 |
+| 改 apk 源 | `scripts/vm/apply-mirror.sh` + `LinuxVm.setApkMirror()` |
+| 改 ANSI 规则 | `AnsiStreamFilter.java`（两端规则要一致，iOS 是 `AnsiStreamFilter.swift`） |
+
+### 10.3 iOS 代码
+
+| 文件 | 职责 |
+|---|---|
+| `LinuxPlugin.swift` | 门面 + 生命周期 + `write/sendKey` + `exec` 标记协议 + `ShellSink`/`ExecCollector` + 端口转发调度 + apk 源 |
+| `PortForwarder.swift` | 单个 TCP 代理（`NWListener` + 双向 pump，带背压） |
+| `AnsiStreamFilter.swift` | 与 Android 等价的 ANSI 状态机（`NSLock` 保护） |
+| `Sources/CapISHBridge` | Swift ↔ C 的边界（`capish_*` 函数）；无引擎时是桩，保证能编译 |
+
+关键不变量：
+
+1. **boot 是进程级一次性的**：`mount_root`/`become_first_process` 不能做第二次。
+   `stop()/restart()` 只重启常驻 shell；换 rootfs / `reset({deleteRootfs:true})` 需要重启 App。
+2. **`state` 是锁保护的计算属性**：setter 里发 `vmState`；`getStatus()` 发现 shell pid<=0 会置
+   `stopped`（因此 UI 能收到死亡通知）。不要在别处直接改 `stateValue`。
+3. **端口转发全在 `forwardQueue`（串行）上**：`NWListener.start()`（等 `.ready`）和
+   `stop()`（等 `.cancelled`）会阻塞，不能留在主线程；`forwardRules/forwarders` 由
+   `forwardLock` 保护，`statusPayload()` 读快照。回结果统一 `resolveOnMain/rejectOnMain`。
+4. **`exec` 跑在子 shell**：`( command )` 而不是 `{ command }`，否则 `exec('exit')` 会杀掉常驻 shell。
+5. **共享目录是 realfs 挂载**：`<Documents>/linuxvm/share` ↔ `/mnt/host`，双向实时。
+
+### 10.4 客户机脚本（`scripts/vm/`）执行流程
+
+Android 的 initramfs 里 `/init` 有两个角色：
+
+```
+ram  模式：  /init (init-bootstrap.sh)
+               └─ cmdline 里 capinux.rootfs=ram → 直接 exec /etc/capinux/init-root.sh
+                  （init.sh：加载后台模块 → 前台 shell + exec-agent + 网络 + 9p）
+
+disk 模式：  /init (init-bootstrap.sh)
+               ├─ 加载 disk 模块（virtio_blk/ext4）
+               ├─ 挂 /dev/vda；空盘则 mkfs.ext4 + 解包 /dev/vdb（rootfs.tar）
+               ├─ 比对 etc/capinux/rootfs-version → 不一致只覆盖 /init + /etc/capinux/*
+               └─ switch_root /mnt → 磁盘里的 /init (init.sh)
+```
+
+| 脚本 | 作用 | 注意 |
+|---|---|---|
+| `init.sh` | 运行时 init：前台交互 shell（`setsid -c sh -l`）+ 看门狗、后台加载模块、网络/DNS、9p、exec-agent、apk 源 | shell 必须 `set +m`（无作业控制），否则 Ctrl-C 会留下坏的前台进程组 |
+| `init-bootstrap.sh` | 仅磁盘模式：等 `/dev/vda`、mkfs、解包、版本戳、`switch_root` | 解包/版本戳失败要打日志并 `exec sh`（别静默） |
+| `apply-mirror.sh` | 把宿主 `.capinux-mirror` 应用成 `/etc/apk/repositories`（支持 base URL 或完整多行） | 9p 挂载后才调用 |
+| `udhcpc.sh` | DHCP 客户端钩子：写 IP/路由/DNS | 只在没拿到 10.0.2.x 时才会跑 |
+| `capish-boot-ios.c` / `capish-shell-ios.c` / `capish-rootfs-ios.c` | iOS 的 boot / PTY shell / rootfs 解包 | 改动要重建 xcframework（见 11.4） |
+
+### 10.5 构建期脚本
+
+| 脚本 | 作用 | 何时跑 |
+|---|---|---|
+| `fetch-linux-runtime.py` | 下载 Alpine minirootfs/kernel/模块 + Termux QEMU，解包、裁剪、生成 `runtime/` 与 `manifest.json` | clone 后 / 升级版本后 |
+| `build-initramfs.py` | 把 minirootfs + `scripts/vm/*` 打成 `rootfs.cpio` 与 `rootfs.tar`（含版本戳、默认 apk 源） | 由 fetch 脚本调用；改客户机脚本后必须重跑 |
+| `cpio-lint.py` | 检查 cpio 条目（内核会静默丢弃不合规条目） | 由 fetch 脚本调用 |
+| `fetch-ish-ios-runtime.sh` | 拉 iSH 源码、打补丁、编译、生成 `CapISH.xcframework` | 升级 iSH / 改 C 时 |
+| `dev-ios-local.sh` | macOS 一键构建 + 模拟器跑 autotest | 本机 iOS 调试 |
+
+### 10.6 Android 测试探针（`src/views/PluginTestView.vue`）
+
+| `VITE_AUTOTEST_ONLY=` | 内容 |
+|---|---|
+| `final` | 综合验收：状态/能力、启动、UTF-8、ANSI 跨 chunk、按键字节、apk add、端口转发、中断、stop-during-exec、大输出截断 |
+| `stress` | 压力：20 连发 exec、退出码、stderr 分离、108KB 输出、5 连中断、并发、超时恢复 |
+| `disk` | 持久盘模式全量（含老磁盘脚本热修验证） |
+| `modes` | ram / disk 两种模式对照 |
+| `emu` | x86_64 模拟器降级路径 |
+| `linux` | iOS CI 用的精简探针（含 mirror/persist/modes/vmState/bulkWrite/interrupt） |
+
+> 探针模式优先取环境变量 `VITE_AUTOTEST_ONLY`；没设时才读 `assets/autotest-mode.txt`
+> （方便不重编 web 就切模式）。
+
+### 10.7 改动检查清单
+
+1. 改 API：`definitions.ts` + 两端原生 + `web.ts`，然后 `npm run verify:ios`、`npx tsc --noEmit`；
+2. 改客户机脚本（`scripts/vm/*`）：必须重跑 `fetch-linux-runtime.py`（会重新打 initramfs），
+   否则 APK 里还是旧脚本；
+3. 真机回归：`VITE_AUTOTEST_ONLY=final`（约 5 分钟，含 9MB 大输出那一步）；
+4. 持久盘回归：`=disk`（会验证"老磁盘热修"）；
+5. 压力回归：`=stress`；
+6. iOS：push 触发 CI（`.github/workflows/ios.yml`），看 `PLUGIN_CHECKS` 全 true。
 
 ---
 
@@ -1028,6 +1202,12 @@ Alpine 的 `linux-virt` 包一升级，旧版本包会从 main 仓库消失，�
    ```
    iOS 不需要 Alpine 内核/模块（iSH 自己模拟内核），但 minirootfs 的 musl/ABI 要能跑在
    iSH 的 arm64 上；先小版本升级，别跨太多。
+
+   > **rootfs 变了怎么让老用户也生效？**
+   > 构建脚本会把 `scripts/vm/*` 的内容哈希写成客户机里的 `/etc/capinux/rootfs-version`。
+   > 磁盘模式启动时 `init-bootstrap.sh` 会拿它和磁盘上的比对：不一致就**只覆盖**
+   > `/init` 和 `/etc/capinux/*`（用户 `apk add` 的包和数据不动），然后 `switch_root`。
+   > 所以升级插件**不需要**让用户重装或 `reset()`；ram 模式本来就每次全新。
 5. 构建 + 回归：
    - Android：`apk` 可用、`uname -r` 与 `manifest.kernelRelease` 一致、9p `/mnt/host`、
      `rootfsMode:'disk'` 首次 mkfs 成功；
@@ -1088,17 +1268,46 @@ cd android && ./gradlew assembleDebug
 xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 ```
 
-- `npm run verify:ios` / `npm run audit:plugins` 通过；
-- iOS 全量 autotest `ok:true`；
-- Android 真机启动 + `apk add` + 共享目录 + disk 模式；
+- `npm run verify:ios` / `npm run audit:plugins` 通过；`npx tsc --noEmit`（插件目录）通过；
+- **iOS**：push 触发 CI，`.github/workflows/ios.yml` 里 `PLUGIN_CHECKS` 必须全 `true`
+  （`exec/bulkWrite/vmState/interrupt/mirror/persistence/modes/network/share/writeWritten`），
+  端口转发还要过"宿主侧 curl"那一步；
+- **Android 真机**（约 5 分钟）：
+  ```bash
+  VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=final npm run build
+  npx cap sync android
+  (cd android && ./gradlew assembleDebug)
+  adb -s <serial> install -r android/app/build/outputs/apk/debug/app-debug.apk
+  adb -s <serial> shell am start -n com.myapp.testionic/.MainActivity
+  adb -s <serial> logcat -d -s Capacitor/Console:* | grep PLUGIN_FINAL
+  ```
+  期望：`2.start` running、`3.utf8_exec` 无 `�`、`4.ansi_*` 无 ESC、`5.keys` 全对、
+  `6.apk_add` code 0、`7.port_forward` active、`8.after_interrupt` code 0、
+  `10.stop_during_exec` aborted、`11.big_output` truncated；
+- **持久盘**：`VITE_AUTOTEST_ONLY=disk`（会顺带验证"老磁盘脚本热修"）；
+- **压力**：`VITE_AUTOTEST_ONLY=stress`；
 - 记录新版本到 README 的「当前锁定版本」和 `runtime.lock.json` 的注释。
 
 ### 11.6 回滚
+
 
 - Android：`git checkout -- runtime.lock.json`，重新跑 `fetch-linux-runtime.py`，重装 APK；
 - iOS：`git checkout -- runtime.lock.json` 不恢复引擎；重新用旧 `ISH_COMMIT` 构建
   （删 vendor/build/xcframework），rootfs 也要回到对应 Alpine 版本；
 - 保留上一版 APK/IPA 或模拟器 App 容器，避免升级失败后无法对照。
+
+### 11.7 升级后需要重新生成 / 提交的产物
+
+| 产物 | 谁生成 | 要不要入库 |
+|---|---|---|
+| `runtime/android/assets/linux/{kernel,rootfs.cpio,rootfs.tar,manifest.json}` | `fetch-linux-runtime.py` | ❌ 不入库（clean clone 重新生成） |
+| `runtime/android/jniLibs/arm64-v8a/*.so`（QEMU + 闭包） | 同上 | ❌ 不入库 |
+| `ios/Sources/LinuxPlugin/Resources/rootfs.tar` | 同上（脚本会同步拷一份） | ✅ **要提交**（iOS 从 SPM 资源读） |
+| `ios/CapISH.xcframework` | `fetch-ish-ios-runtime.sh` | ✅ **要提交**（预编译引擎，GPLv3） |
+| `runtime.lock.json` | 手工维护 | ✅ 要提交（版本 + sha256 的唯一来源） |
+
+> 只改 `scripts/vm/*`（客户机脚本）时：重跑 `fetch-linux-runtime.py` 即可，`runtime.lock.json`
+> 不用动；版本戳会自动变，老磁盘用户下次启动时被热修。
 
 ## 12. 许可证
 

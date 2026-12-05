@@ -34,32 +34,85 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * One Alpine Linux VM running under QEMU's TCG emulator as a child process.
+ * 一台跑在 QEMU TCG 里的 Alpine Linux（QEMU 是**独立子进程**）。
  *
- * <h3>Why QEMU and not a chroot/proot</h3>
- * Since Android 10 an app targeting API 29+ runs in {@code untrusted_app}, and
- * SELinux only grants {@code execute_no_trans} on {@code apk_data_file}
- * (i.e. {@code nativeLibraryDir}). Binaries unpacked into the app's data
- * directory cannot be {@code execve()}'d, so a userspace Linux ("proot") only
- * works for apps that keep {@code targetSdk <= 28}. QEMU sidesteps this
- * entirely: the guest never executes anything on the Android host, it is
- * interpreted, and only the QEMU binary itself is exec'd - from
- * {@code nativeLibraryDir}, which is allowed.
+ * <h3>为什么是 QEMU（而不是 chroot / proot）</h3>
+ * Android 10+ 的应用一旦 {@code targetSdk >= 29} 就跑在 {@code untrusted_app} 域里，
+ * SELinux 只允许对 {@code apk_data_file}（也就是 {@code nativeLibraryDir}）执行
+ * {@code execute_no_trans}。解包到 App 私有目录里的二进制**不能 execve**，所以
+ * proot 那类方案只对 {@code targetSdk <= 28} 的老 App 有效。QEMU 绕开了这个限制：
+ * 客户机里的东西一条指令都不会在 Android 上真执行，只有 QEMU 自己从
+ * {@code nativeLibraryDir} 被 exec。
  *
- * <h3>Isolation</h3>
- * QEMU is a separate process. A guest kernel panic, a runaway program or an
- * OOM inside the VM kills that process, never the app. The plugin reports it
- * through {@code vmExited} and can start a fresh VM.
+ * <h3>隔离</h3>
+ * QEMU 是独立进程：客户机 kernel panic / 死循环 / OOM 只会杀掉它，App 不受影响。
+ * 插件通过 {@code vmExited} 事件告知，随后可以重新 {@link #start}。
  *
- * <h3>I/O model</h3>
+ * <h3>通道（这是理解本文件的关键）</h3>
+ * <pre>
+ *   ttyAMA0  ← QEMU chardev unix socket ── 用户终端（console）：read/write/sendKey 走它
+ *   ttyAMA1  ← 第二条串口（当前保留，exec 已不再用它承载 stderr）
+ *   monitor  ← QEMU HMP unix socket ────── 运行中增删 hostfwd（端口转发）
+ *   virtio-9p ──────────────────────────── shareDir ↔ 客户机 /mnt/host（exec 通道也在这里）
+ *   virtio-blk ─────────────────────────── disk.img（rootfsMode='disk'）
+ *   virtio-net ─────────────────────────── user 网络 + hostfwd
+ * </pre>
+ *
+ * <h3>exec 协议（2026-12-04 重做，务必先读）</h3>
+ * <b>exec 不走 tty</b>：早期版本把命令写进 ttyAMA0，Ctrl-C 会打乱 tty 的前台进程组、
+ * 把交互 shell 一起带走，导致"中断之后下一次 exec 永远等不到输出"。现在改成文件通道：
+ * <pre>
+ *   宿主：写  shareDir/.capinux-exec/req-&lt;id&gt;      （内容就是命令本身）
+ *   客户机：/run/exec-agent.sh（init.sh 启动，setsid 常驻）轮询
+ *           ( . req; rc=$?; echo $rc &gt; code-&lt;id&gt; ) &gt; out-&lt;id&gt; 2&gt; err-&lt;id&gt; &amp;
+ *           轮询 kill-&lt;id&gt; → kill -9 -$child（整组，子进程不残留）
+ *   宿主：轮询 code-&lt;id&gt; → 读 out/err/code → 清理
+ * </pre>
+ * 于是：Ctrl-C / 超时只影响那条命令，交互 shell 和后续 exec 都不受影响。
+ *
+ * <h3>rootfsMode</h3>
  * <ul>
- *   <li>{@code -serial stdio} -> the guest console on /dev/ttyAMA0, mapped to
- *       this process's stdin/stdout (raw bytes, streaming, unbuffered).</li>
- *   <li>A second emulated 16550 (/dev/ttyAMA1) is backed by a QEMU unix-socket
- *       chardev; the app reads it through a {@link LocalSocket}. {@link #exec}
- *       redirects a command's stderr there, which is how stdout and stderr can
- *       be delivered as separate streams.</li>
+ *   <li>{@code ram}（默认）：内核把 {@code rootfs.cpio}（gzip）解进内存当根；重启还原。</li>
+ *   <li>{@code disk}：额外挂 {@code disk.img}（raw ext4，sparse）与只读的
+ *       {@code rootfs.tar}；客户机自己的 {@code /init}（init-bootstrap.sh）负责 mkfs、
+ *       解包、版本戳比对，然后 {@code switch_root}。整盘持久，{@code apk add} 会留下。</li>
  * </ul>
+ *
+ * <h3>状态机</h3>
+ * <pre>
+ *   STOPPED ──start()──&gt; STARTING ──READY 标记──&gt; RUNNING
+ *      ^                    │                        │
+ *      │                    └─超时/退出─&gt; ERROR       └─stop()──&gt; STOPPING ──&gt; STOPPED
+ *      └───────────────────────────── 崩溃 ──&gt; CRASHED
+ * </pre>
+ * {@link #setState} 负责发 {@code vmState}；{@link #waitForExit} 负责
+ * {@code readyLatch.countDown()}（否则 start 会干等满超时）。
+ *
+ * <h3>线程模型</h3>
+ * <ul>
+ *   <li>{@code worker}（单线程）：{@link #start} / {@link #restart} / {@link #reset} /
+ *       {@link #exec} / {@link #setApkMirror} 这些"重"操作；</li>
+ *   <li>{@code ioWorker}（单线程）：{@link #stop}、{@link #write}、端口转发；
+ *       里面不要做长阻塞；</li>
+ *   <li>{@code consoleWriter}（单线程，有界队列）：真正往控制台 socket 写字节。
+ *       写 socket 是阻塞的，所以调用方用 {@link #writeConsole} 带超时；</li>
+ *   <li>pump 线程：读串口 socket → 增量 UTF-8 解码 → 事件/exec 缓冲；</li>
+ *   <li>{@code caphinux-wait}：{@code Process.waitFor()} 收尾。</li>
+ * </ul>
+ *
+ * <h3>不变量（改代码时不要破坏）</h3>
+ * <ol>
+ *   <li>QEMU 参数只在 {@link #buildCommand} 里拼；内核与模块必须来自同一个 Alpine 包
+ *       （见 {@code runtime.lock.json}）。</li>
+ *   <li>exec 永远走 9p 文件通道，不要退回写 tty。</li>
+ *   <li>{@code portForwards} 的所有访问都在 {@code portForwardLock} 内。</li>
+ *   <li>{@code disk.img} 只允许变大（缩容会截断 ext4）。</li>
+ *   <li>控制台写入必须经过 {@code consoleWriter}（有超时），否则会卡住 ioWorker。</li>
+ * </ol>
+ *
+ * <h3>这个文件里的章节</h3>
+ * 字段/常量 → paths → 运行时解包 → 端口转发 → status → start/buildCommand → I/O(pump/write)
+ * → exec → reset → stop → 进程辅助 → 工具函数。
  */
 public class LinuxVm {
 
@@ -184,6 +237,10 @@ public class LinuxVm {
     /** Wall clock of the last Ctrl-C/Ctrl-\ we sent; used to tell "wedged" from "busy". */
     private volatile long lastInterruptAt = 0L;
 
+    /**
+     * 用 application context 构造（不要传 Activity，否则会泄漏）。
+     * 此时不会启动任何东西；{@link #start} 才会拉起 QEMU。
+     */
     public LinuxVm(Context context, Listener listener) {
         this.context = context.getApplicationContext();
         this.listener = listener;
@@ -196,6 +253,10 @@ public class LinuxVm {
         }
     }
 
+    /**
+     * 摘掉监听器（Activity 销毁时）。只有当前监听器是它时才清空，
+     * 避免把新 attach 的实例误清掉。VM 本身继续运行。
+     */
     public void detachListener(Listener oldListener) {
         if (this.listener == oldListener) {
             this.listener = NOOP;
@@ -422,6 +483,13 @@ public class LinuxVm {
 
     // ------------------------------------------------------- port forwarding
 
+    /**
+     * 新建/覆盖一条端口转发规则（宿主 127.0.0.1:hostPort → 客户机 guestPort）。
+     *
+     * <p>运行中通过 QEMU HMP monitor 立刻生效；未运行时只存进 map，等下次
+     * {@link #start} 由 {@link #netDevSpec} 拼成 `hostfwd`。新规则添加失败会回滚旧规则
+     * （否则会出现"改一下端口转发就全没了"）。
+     */
     public JSObject setPortForward(int hostPort, int guestPort, boolean enabled) throws Exception {
         if (state == State.STARTING || state == State.STOPPING) {
             throw new IllegalStateException("BUSY_STARTING: VM 正在启动/停止，稍后再设置端口转发");
@@ -457,6 +525,9 @@ public class LinuxVm {
         }
     }
 
+    /**
+     * 开关一条已存在的规则（端口不变）。运行中即时增删 hostfwd；未运行只改期望状态。
+     */
     public JSObject setPortForwardEnabled(int hostPort, boolean enabled) throws Exception {
         if (state == State.STARTING || state == State.STOPPING) {
             throw new IllegalStateException("BUSY_STARTING: VM 正在启动/停止，稍后再切换端口转发");
@@ -479,6 +550,9 @@ public class LinuxVm {
         }
     }
 
+    /**
+     * 删除规则：运行中先移除 hostfwd，再从 map 删除。
+     */
     public void removePortForward(int hostPort) throws Exception {
         synchronized (portForwardLock) {
             PortForward old = portForwards.get(hostPort);
@@ -492,6 +566,10 @@ public class LinuxVm {
         }
     }
 
+    /**
+     * 规则列表。`enabled` 是期望状态，`active` 是"此刻是否真的在监听"
+     * （VM 停止后规则还在，但 active=false）。
+     */
     public JSONArray listPortForwards() {
         JSONArray arr = new JSONArray();
         synchronized (portForwardLock) {
@@ -502,6 +580,9 @@ public class LinuxVm {
         return arr;
     }
 
+    /**
+     * 清空所有规则（reset 时用）。
+     */
     public void clearPortForwards() {
         synchronized (portForwardLock) {
             for (PortForward pf : portForwards.values()) {
@@ -641,15 +722,28 @@ public class LinuxVm {
 
     // ----------------------------------------------------------------- status
 
+    /**
+     * 当前状态机状态（volatile 读，无需加锁）。
+     */
     public State getState() {
         return state;
     }
 
+    /**
+     * 是否"活着"：STARTING / RUNNING / STOPPING 都算（用于 API 校验与 stop 幂等），
+     * 需要"能执行命令"请判 {@code getState() == RUNNING}。
+     */
     public boolean isRunning() {
         State s = state;
         return s == State.STARTING || s == State.RUNNING || s == State.STOPPING;
     }
 
+    /**
+     * 状态快照（getStatus 的返回体）：state/running/pid/startedAt/uptime/exitCode/
+     * lastError/rootfsMode/persistence/portForwards/shareDir 等。
+     *
+     * <p>只读内存 + 少量文件 stat，所以直接跑在 bridge 线程。
+     */
     public JSObject status() {
         JSObject ret = new JSObject();
         ret.put("state", state.name().toLowerCase(Locale.ROOT));
@@ -1627,6 +1721,10 @@ public class LinuxVm {
         process = null;
     }
 
+    /**
+     * "重"操作的执行器（单线程）：start/restart/reset/exec/setApkMirror。
+     * 单线程天然避免并发 start，也让 exec 串行化。
+     */
     public ExecutorService worker() {
         return worker;
     }
@@ -1636,6 +1734,9 @@ public class LinuxVm {
         return ioWorker;
     }
 
+    /**
+     * 进程/插件销毁时的收尾：停 VM 并关闭各执行器。仅测试或明确要丢弃 VM 时调用。
+     */
     public void shutdown() {
         stopRequested = true;
         killProcess();
@@ -1643,6 +1744,9 @@ public class LinuxVm {
         ioWorker.shutdownNow();
     }
 
+    /**
+     * 上次 {@link #buildCommand} 拼出的 QEMU 命令行（诊断用，不含环境变量）。
+     */
     public String configSummary() {
         return configSummary;
     }

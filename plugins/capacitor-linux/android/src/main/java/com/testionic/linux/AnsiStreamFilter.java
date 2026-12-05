@@ -14,6 +14,23 @@ package com.testionic.linux;
  *
  * <p>线程安全：{@link #feed} 在串口 pump 线程调用，{@link #reset} 在 bridge/worker
  * 线程调用（start/restart），两者必须互斥，否则跨 chunk 的状态会被打断。
+ *
+ * <h3>状态机</h3>
+ * <pre>
+ *   NORMAL ──ESC──&gt; ESC ──'['──&gt; CSI ──final(0x40..0x7e)──&gt; NORMAL
+ *                    ├──']'──&gt; OSC ──BEL──&gt; NORMAL
+ *                    │            └──ESC──&gt; OSC_ESC ──'\'──&gt; NORMAL（ST 结尾）
+ *                    └──其它──&gt; NORMAL（两字符转义，整段丢弃）
+ * </pre>
+ * 未完成的序列会被"挂起"（不输出），下一块数据接着解析 —— 这正是它存在的理由：
+ * 无状态过滤遇到 `ESC[3` + `1m` 会把 `1m` 当普通文本漏出来。
+ *
+ * <h3>其它规则</h3>
+ * <ul>
+ *   <li>保留 `\n` 和 `\t`；丢弃 `\r`、退格、BEL 以及其它控制字符；</li>
+ *   <li>exec 协议标记（0x1f … 0x1f）整段丢弃（旧协议遗留，保留以防串口里出现）；</li>
+ *   <li>规则必须与 iOS 的 {@code AnsiStreamFilter.swift} 保持一致（同一套 UI 两端跑）。</li>
+ * </ul>
  */
 final class AnsiStreamFilter {
     private static final int NORMAL = 0;

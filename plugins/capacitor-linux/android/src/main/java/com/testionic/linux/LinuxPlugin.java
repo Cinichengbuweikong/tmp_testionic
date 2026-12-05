@@ -14,12 +14,36 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
- * Capacitor bridge for the Alpine Linux VM.
+ * Capacitor 桥：把 JS 调用翻译成 {@link LinuxVm} 的操作，并把 VM 事件转发成 Capacitor 事件。
  *
- * <p>All work that can block (booting, extracting the rootfs, running a
- * command) happens on {@link LinuxVm}'s own worker thread, never on Capacitor's
- * serial plugin thread: a TCG boot takes 10-20 s and would otherwise stall every
- * other plugin call in the app.
+ * <h3>职责边界</h3>
+ * 这一层只做四件事：参数校验、线程调度、结果/错误码映射、事件转发。
+ * 真正的 QEMU / 9p / exec 协议都在 {@link LinuxVm} 里。
+ *
+ * <h3>线程（改方法时选对执行器）</h3>
+ * <pre>
+ *   worker（单线程，vm.worker()）  start / restart / reset / exec / setApkMirror
+ *   ioWorker（单线程）             stop / write / 端口转发相关
+ *   keyWorker（本类持有）          sendKey 的 repeat 循环（中间有 sleep）
+ *   bridge 线程（直接返回）        getCapabilities / getStatus / getInfo / getShareDir / listPortForwards
+ * </pre>
+ * 原则：会阻塞几十毫秒以上的都别放 bridge 线程；"重"操作放 worker，"短 IO"放 ioWorker。
+ *
+ * <h3>事件</h3>
+ * <ul>
+ *   <li>{@code consoleOutput}：{@code {data, stream}}，已经过 {@code ansiStrip} 过滤；</li>
+ *   <li>{@code vmState}：{@code {state, detail}}，状态机每次变化都发；</li>
+ *   <li>{@code vmExited}：{@code {code, uptimeMs, requested, reason}}，QEMU 进程退出；</li>
+ *   <li>{@code engineLog}：QEMU 自己的 stderr（调试用，非稳定接口）。</li>
+ * </ul>
+ *
+ * <h3>ansiStrip</h3>
+ * 默认 true：consoleOutput 走有状态的 {@link AnsiStreamFilter}（跨 chunk），exec 的完整输出走
+ * {@link AnsiStreamFilter#stripOnce}。设 false 时原样返回（给需要自己渲染终端的 UI）。
+ *
+ * <h3>静态 sharedVm</h3>
+ * VM 是进程级单例：Activity 重建（旋转/换主题）时重新 attach，而不是把客户机杀掉重来。
+ * 真正的清理发生在进程被杀（QEMU 是子进程，随进程一起结束）。
  */
 @CapacitorPlugin(name = "Linux")
 public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
@@ -174,11 +198,22 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
 
     // ----------------------------------------------------------------- methods
 
+    /**
+     * 设备/平台能力（**不启动 VM**）。
+     *
+     * <p>`supported` 只看 ABI（是否含 `arm64-v8a`）；运行时缺失（没跑 fetch-runtime）
+     * 由 `getInfo().runtimeBundled/executablePresent` 和 `start()` 的 `ENGINE_MISSING` 体现。
+     */
     @PluginMethod
     public void getCapabilities(PluginCall call) {
         call.resolve(capabilities());
     }
 
+    /**
+     * 运行时信息（**不启动 VM**）：发行版/内核/QEMU 版本、运行时是否已解包、磁盘大小、state 等。
+     *
+     * <p>只做 stat/长度这类轻量操作，所以直接在 bridge 线程返回。
+     */
     @PluginMethod
     public void getInfo(PluginCall call) {
         JSObject ret = vm.info();
@@ -188,11 +223,24 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         call.resolve(ret);
     }
 
+    /**
+     * 状态快照：state/running/uptime/exitCode/lastError/rootfsMode/persistence/portForwards 等。
+     *
+     * <p>纯内存读取（`status()` 会读少量文件大小），bridge 线程直接返回。
+     */
     @PluginMethod
     public void getStatus(PluginCall call) {
         call.resolve(vm.status());
     }
 
+    /**
+     * 启动 VM。阻塞到客户机打印 READY 标记或超时（`bootTimeoutMs`，默认 180s），
+     * 所以在 `worker` 线程上跑。
+     *
+     * <p>校验：`memoryMb` 256..4096、`cpus` 1..8、`diskSizeMb` 64..8192；
+     * 错误码：`UNSUPPORTED_DEVICE` / `ALREADY_RUNNING` / `INVALID_OPTION` /
+     * `ENGINE_MISSING` / `BOOT_TIMEOUT` / `START_ABORTED`。
+     */
     @PluginMethod
     public void start(PluginCall call) {
         if (!isSupportedAbi()) {
@@ -246,6 +294,10 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         });
     }
 
+    /**
+     * 停止 VM。先往控制台写 `sync; poweroff -f`（最多等 3s），8s 内没退出就强杀 QEMU；
+     * `force:true` 直接杀。跑在 `ioWorker` 上（不占 bridge 线程）。
+     */
     @PluginMethod
     public void stop(PluginCall call) {
         final boolean force = call.getBoolean("force", false);
@@ -267,6 +319,10 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         });
     }
 
+    /**
+     * 重启：`stop(false)` → 等进程退出 → `start(...)`。参数校验与 {@link #start} 相同，
+     * 磁盘模式会保留 `disk.img`（数据不丢）。
+     */
     @PluginMethod
     public void restart(PluginCall call) {
         // 与 start() 保持一致：不支持 arm64 的设备直接给出明确的错误，
@@ -320,6 +376,13 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         });
     }
 
+    /**
+     * 往客户机终端写字节（键盘输入）。
+     *
+     * <p>跑在 `ioWorker` 上，真正写字节在 `LinuxVm.consoleWriter`；
+     * 最多等 5s，超时 reject `WRITE_PARTIAL`（数据仍在后台继续写）。
+     * 成功返回 `{written}`。
+     */
     @PluginMethod
     public void write(PluginCall call) {
         String data = call.getString("data");
@@ -404,6 +467,9 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         call.resolve(vm.getApkMirror());
     }
 
+    /**
+     * 共享目录：宿主路径 + 客户机挂载点（`/mnt/host`）+ 是否可用。**不启动 VM**。
+     */
     @PluginMethod
     public void getShareDir(PluginCall call) {
         java.io.File dir = vm.shareDir();
@@ -425,6 +491,12 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         call.resolve(ret);
     }
 
+    /**
+     * 新建/覆盖一条端口转发规则（`hostPort` → `guestPort`，只绑宿主 `127.0.0.1`）。
+     *
+     * <p>VM 运行中会立刻通过 QEMU monitor 生效；未运行时只存规则（`active:false`），
+     * 等下次 `start()` 拼进 `hostfwd`。失败会回滚到旧规则。
+     */
     @PluginMethod
     public void setPortForward(PluginCall call) {
         final int hostPort = call.getInt("hostPort", 0);
@@ -443,6 +515,9 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         });
     }
 
+    /**
+     * 开关一条**已存在**的规则（不改端口）。运行中即时生效，未运行时只改期望状态。
+     */
     @PluginMethod
     public void setPortForwardEnabled(PluginCall call) {
         final int hostPort = call.getInt("hostPort", 0);
@@ -456,6 +531,9 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         });
     }
 
+    /**
+     * 删除规则：运行中先移除 hostfwd，再从内存里删掉。
+     */
     @PluginMethod
     public void removePortForward(PluginCall call) {
         final int hostPort = call.getInt("hostPort", 0);
@@ -471,6 +549,9 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         });
     }
 
+    /**
+     * 列出所有规则。`enabled` 是期望状态、`active` 是"此刻真的在监听"（stop 后为 false）。
+     */
     @PluginMethod
     public void listPortForwards(PluginCall call) {
         JSObject ret = new JSObject();
@@ -478,6 +559,12 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         call.resolve(ret);
     }
 
+    /**
+     * 发送特殊键（`enter`/`tab`/方向键/`f1`..`f12`/`ctrl+a`.. 等，键表见 {@link LinuxVm#keyBytes}）。
+     *
+     * <p>跑在 `keyWorker` 上（`repeat` 之间要 sleep，不能占 ioWorker）；
+     * 每次写最多等 2s。`ctrl+c` / `break` 还会中断正在跑的 `exec`（返回 code 130）。
+     */
     @PluginMethod
     public void sendKey(PluginCall call) {
         final String key = call.getString("key");
@@ -517,6 +604,12 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         });
     }
 
+    /**
+     * 执行一条命令并拿完整结果（`code/stdout/stderr/durationMs/timedOut/interrupted`）。
+     *
+     * <p>跑在 `worker` 上；内部是 9p 文件通道（见 {@link LinuxVm#exec}），
+     * 与终端完全解耦。输出超过 8 MiB 会截断并附标记。
+     */
     @PluginMethod
     public void exec(PluginCall call) {
         final String command = call.getString("command");

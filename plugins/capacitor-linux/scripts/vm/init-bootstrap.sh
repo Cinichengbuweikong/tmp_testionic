@@ -1,13 +1,32 @@
 #!/bin/sh
-# capinux bootstrap /init — PID 1 of the *initramfs* when the VM boots from a
-# persistent disk (`start({ rootfsMode: 'disk' })`).
+# capinux 的 **initramfs** /init —— 只用于 `start({ rootfsMode: 'disk' })`。
 #
-# Its only job: load the few virtio modules, then either mount the existing
-# ext4 rootfs on /dev/vda or (first boot) format it and unpack the rootfs from
-# the read-only tar drive (/dev/vdb), and finally switch_root into it. The real
-# /init (shell, 9p share, network) lives inside the disk image, see init.sh.
+# ## 它为什么存在
 #
-# Everything is offline: the tar drive is `assets/linux/rootfs.tar.gz` from the APK.
+# 磁盘模式要"整盘持久"：rootfs 在一块 raw ext4 镜像（`disk.img` ↔ /dev/vda）上，
+# 客户机要能从这块盘上启动。内核只能从 initramfs 起，所以 initramfs 里的 /init
+# 先做引导工作，最后 switch_root 到磁盘上的真正 /init（init.sh）。
+#
+# ## 流程
+#
+#   1. 只同步加载"挂盘"需要的模块（virtio_blk + ext4 栈）—— TCG 下 insmod 很慢，
+#      其余（网络/9p）留到 switch_root 之后由 init.sh 在后台加载。
+#   2. 等 /dev/vda 出现（virtio-blk 是异步 probe 的）。
+#   3. 尝试 mount：成功且 /mnt/init 可执行 → 复用现有 rootfs；
+#      失败或空盘 → mkfs.ext4 + 从只读的 /dev/vdb 解包（rootfs.tar，gzip）。
+#   4. **版本戳检查**：比较 initramfs 里的 /etc/capinux/rootfs-version 与磁盘上的。
+#      不一致（插件升级过）→ 只从 /dev/vdb 覆盖 `init` 和 `etc/capinux/*`，
+#      不动用户 `apk add` 的包和数据 → 老用户不用重装/重置也能拿到新脚本。
+#   5. switch_root 到磁盘，交给 init.sh。
+#
+# ## 调试
+#
+# 这个脚本的所有输出都走 /dev/ttyAMA0（客户机控制台），宿主侧看
+# `adb logcat -s Capacitor/Console:*` 或 `consoleOutput` 事件。
+# 任何一步失败都会 `exec sh`（留一个可用的 shell），不会静默卡住。
+#
+# 安装位置：scripts/build-initramfs.py 的 --bootstrap-init；改完重跑
+# scripts/fetch-linux-runtime.py。
 
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
 export PATH

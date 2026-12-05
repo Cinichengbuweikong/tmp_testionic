@@ -1,19 +1,55 @@
 #!/bin/sh
-# capinux /init — PID 1 inside the Alpine VM.
+# capinux 的运行时 /init —— 客户机里的 PID 1。
 #
-# The root filesystem is an initramfs (RAM), so this script must never exit: if
-# PID 1 exits the kernel panics. It mounts the pseudo filesystems, loads the few
-# virtio modules the QEMU `virt` machine needs, brings the SLIRP NIC up in the
-# background, prints the readiness marker and then keeps a root shell alive on
-# the serial console (/dev/ttyAMA0).
+# ## 它在整个启动流程里的位置
 #
-# Serial layout (see LinuxVm.java):
-#   /dev/ttyAMA0  console: stdin + stdout + stderr of the interactive shell
-#   /dev/ttyAMA1  side-channel: `exec()` sends the command's stderr here so the
-#                 plugin can deliver stdout and stderr as separate streams
+#   ram 模式：  内核 → initramfs 的 /init（init-bootstrap.sh）
+#                 └ 命令行里有 capinux.rootfs=ram → 直接 exec 本脚本
 #
-# Installed as /init by scripts/build-initramfs.py; edit here, then re-run
-# scripts/fetch-linux-runtime.py.
+#   disk 模式： 内核 → initramfs 的 /init（init-bootstrap.sh）
+#                 ├ 加载 virtio_blk/ext4，等 /dev/vda
+#                 ├ 空盘则 mkfs.ext4 + 解包 /dev/vdb（rootfs.tar）
+#                 ├ 比对 /etc/capinux/rootfs-version（插件升级热修）
+#                 └ switch_root 到磁盘 → 本脚本（磁盘里的 /init）
+#
+# ## 本脚本做的事（按顺序）
+#
+#   1. 挂 /proc /sys /dev /dev/pts /tmp /run，设置 hostname
+#   2. 后台（不阻塞启动）：insmod 网络/9p 模块 → 拉起 SLIRP 网卡（10.0.2.15）
+#      → 写 /etc/resolv.conf（10.0.2.3 必须第一位）→ 挂 9p 到 /mnt/host
+#      → 应用宿主指定的 apk 源（/mnt/host/.capinux-mirror）→ 起 exec 代理
+#   3. 前台：在 /dev/ttyAMA0 上跑一个交互 shell（setsid -c），并用看门狗保证它
+#      永远活着；打印 "capinux: ready"（宿主靠它判断 boot 完成）
+#
+# ## 串口布局（对应 LinuxVm.java）
+#
+#   /dev/ttyAMA0  控制台：交互 shell 的 stdin/stdout/stderr，也就是 `write()`/`sendKey()`
+#                 和 `consoleOutput` 的那条 tty。
+#   /dev/ttyAMA1  第二条串口。历史上用来承载 exec 的 stderr；2026-12-04 起 exec 改成
+#                 9p 文件通道（见下），这条串口目前只是保留（QEMU 侧仍然连着）。
+#
+# ## 为什么 exec 不用 tty（重要，别改回去）
+#
+# 早期 exec 把命令写进 ttyAMA0，Ctrl-C 会打乱 tty 的前台进程组，把交互 shell 一起
+# 带走 —— 表现为"中断之后下一次 exec 永远等不到输出"。现在 exec 走 9p 文件通道：
+#
+#   宿主写 /mnt/host/.capinux-exec/req-<id>（命令原文）
+#   ↓ 下面的 exec-agent（常驻、独立会话）轮询
+#   ( . req; rc=$?; echo $rc > code-<id> ) > out-<id> 2> err-<id> &
+#   轮询 kill-<id> → kill -9 -$child（整组，sleep 之类的子进程不会残留）
+#   宿主轮询 code-<id>，读 out/err/code，清理
+#
+# 这样 Ctrl-C / 超时只影响那条命令，交互 shell 与后续 exec 都不受影响。
+#
+# ## TCG 的约束（写脚本时必须考虑）
+#
+# - 每次 fork/exec 约 300ms，主循环里尽量只用内建命令；`sleep 0.02` 本身就要 fork。
+# - insmod 很慢（netfs 517KB），所以模块加载、网络、9p 全部放后台。
+# - 交互 shell 必须 `set +m`（关作业控制），否则 Ctrl-C 后 tty 的前台进程组会指向
+#   已死的作业，shell 会卡在 SIGTTIN 上，看起来像"终端死了"。
+#
+# 安装位置：由 scripts/build-initramfs.py 打进 initramfs；改完必须重跑
+# scripts/fetch-linux-runtime.py，否则 APK 里还是旧脚本。
 
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/sbin:/usr/local/bin
 export PATH

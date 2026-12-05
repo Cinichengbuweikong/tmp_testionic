@@ -1,7 +1,7 @@
 {
   "name": "capacitor-linux",
   "version": "0.1.0",
-  "description": "Capacitor 插件：在 App 内运行真正的 Alpine Linux 虚拟机（Android QEMU + 离线 rootfs），提供流式 stdin/stdout/stderr、可交互的 shell、apk 包管理，崩溃与 App 隔离。",
+  "description": "在 Capacitor App 里离线运行真正的 Alpine Linux：Android 用 QEMU（独立进程，崩溃不拖垮 App），iOS 用进程内 iSH-ARM64；提供流式终端、exec、9p 文件共享、TCP 端口转发、apk 包管理与镜像源切换。",
   "main": "dist/esm/index.js",
   "module": "dist/esm/index.js",
   "types": "dist/esm/index.d.ts",
@@ -23,15 +23,19 @@
     "dist/"
   ],
   "keywords": [
-    "capacitor",
-    "plugin",
-    "linux",
     "alpine",
+    "apk",
+    "capacitor",
+    "exec",
+    "ios",
+    "ish",
+    "linux",
+    "offline",
+    "plugin",
     "qemu",
-    "vm",
     "shell",
     "terminal",
-    "apk"
+    "vm"
   ],
   "license": "MIT",
   "scripts": {
