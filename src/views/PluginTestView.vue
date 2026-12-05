@@ -490,6 +490,16 @@ async function runLinuxOnlyProbe() {
   }
   const step = (n) => console.log('PLUGIN_STEP ' + n);
   step('begin');
+  // 监听 vmState（两端都应有；iOS 之前完全没有这个事件）
+  out.vmEvents = [];
+  let vmStateHandle = null;
+  try {
+    vmStateHandle = await Linux.addListener('vmState', (ev) => {
+      if (ev && ev.state) out.vmEvents.push(ev.state);
+    });
+  } catch (e) {
+    // ignore
+  }
   const t0 = Date.now();
   out.start = await Linux.start({ bootTimeoutMs: 180000 });
   // 客户机网络/模块诊断（DNS 排查用；放到最前面，避免后面慢步骤把它挤掉）
@@ -767,11 +777,19 @@ async function runLinuxOnlyProbe() {
   }
   step('ci-forward-done');
 
+  try {
+    vmStateHandle && vmStateHandle.remove && (await vmStateHandle.remove());
+  } catch (e) {
+    // ignore
+  }
+  console.log('PLUGIN_VM_EVENTS ' + JSON.stringify(out.vmEvents));
+
   // ---- 汇总：CI 用 out.ok 判定通过与否 ----
   try {
     const checks = {
       exec: !!out.exec && out.exec.code === 0,
       bulkWrite: !!(out.bulkWrite && out.bulkWrite.timedOut !== true),
+      vmState: !!(out.vmEvents && out.vmEvents.indexOf('running') >= 0),
       interrupt: !!(out.interrupt && out.interrupt.interrupted === true
         && out.interrupt.afterCode === 0
         && (out.interrupt.afterOut || '').indexOf('AFTER-8') >= 0),

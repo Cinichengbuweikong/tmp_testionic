@@ -134,7 +134,7 @@ await consoleOut.remove();
 - 交互式终端：`write()` / `sendKey()` + `consoleOutput`；
 - 文件交换：往 `share.hostPath` 写，客户机 `/mnt/host` 读；
 - 持久化（仅 Android）：`start({ rootfsMode: 'disk' })`；
-- 状态：轮询 `getStatus()`（iOS 没有 `vmState` 事件）；
+- 状态：`vmState` 事件（两端都支持）或轮询 `getStatus()`；
 - 打包/签名：iOS 引擎是 GPLv3，商用前看 [ISH-IOS.md](ISH-IOS.md) 的许可证说明。
 
 ### 1.1 宿主 App
@@ -600,7 +600,7 @@ await Linux.reset({ deleteRootfs: false, deleteDisk: true });
 - `getInfo()`：发行版/引擎/版本、运行时文件存在性、`runtimeExtracted`、`runtimeBundled`、
   `shareMounted`（iOS）、`state`。
 - `getStatus()`：`state`、`running`、`shellPid`/`pid`、`startedAt`、`uptimeMs`、`memoryMb`、
-  `cpus`、`persistence`、`lastError` 等；iOS 没有 `vmState` 事件，需要轮询。
+  `cpus`、`persistence`、`lastError` 等。`vmState` 事件两端都有；`vmExited` 只有 Android（iOS 是进程内模拟，没有独立的 VM 进程退出；shell 意外退出会通过 `vmState` 回落 `stopped` 体现）。
 
 ### 3.10 apk 源（`setApkMirror` / `getApkMirror`）
 

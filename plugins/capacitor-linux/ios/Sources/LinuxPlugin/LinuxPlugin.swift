@@ -54,7 +54,14 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     /// 调用者线程上。如果借用 GCD 的全局池线程，那条线程之后可能被用来跑别的任务，
     /// 语义会很脏。固定一条自己的线程，既干净也不占用池线程。
     private let bootQueue = DispatchQueue(label: "com.testionic.capinux.boot", qos: .userInitiated)
-    private var state = "stopped"
+    private var state = "stopped" {
+        didSet {
+            // 状态变化自动发 `vmState`（与 Android 对齐）。用 didSet 而不是在十几个
+            // 赋值点手写 notify：漏一处 UI 就会不同步。
+            guard oldValue != state else { return }
+            notifyListeners("vmState", data: ["state": state])
+        }
+    }
     private var startedAt: Date?
     private var execCounter = 0
     /// 是否剥掉 ANSI 控制字符（默认 true；start({ ansiStrip:false }) 可看原始字节）。
