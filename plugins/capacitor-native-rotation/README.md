@@ -218,6 +218,13 @@ npm run build        # tsc → dist/esm
 - `requestGeometryUpdate` 失败会回滚 `lockedOrientation`；
 - iOS 15 仍走 KVC 兼容路径。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - iOS 16+ 依赖 `requestGeometryUpdate`；ViewController 未挂到 `windowScene` 时返回

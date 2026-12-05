@@ -120,6 +120,13 @@ npm run build   # tsc → dist/esm
 - `backgroundDuration` 在 `background → inactive → active` 路径上正确计算
   （此前只在直接 `background → active` 时计算，iOS 实际路径永远命中不了）。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - App 被系统杀死/用户强杀后无法再派发 `stateChanged`；只能在下次启动时读到当前状态。

@@ -70,3 +70,7 @@ LiveUpdate.verifyBundle({ zipBase64, sha256, signature, publicKey })  // 离线�
 Android 10 真机 + Android 16 模拟器：安装 51 文件 / 1.19MB → reload → 冷启动直接进新包（无闪屏）
 → `notifyAppReady` → `rollback`；"安装后不确认，第 2 次冷启动自动回滚"也实测通过。
 iOS 模拟器验证 zip 解析（deflate）+ CryptoKit 验签。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

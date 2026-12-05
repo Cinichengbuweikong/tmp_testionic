@@ -568,7 +568,7 @@ await Linux.setPortForward({ hostPort: 28080, guestPort: 18080 });
 4. 确认宿主 `127.0.0.1:28080` 没有被其它程序占用；
 5. 用 `listPortForwards()` 看规则 `active` 是否为 true。
 
-Android 的 monitor 路径已实现但本机没有 Android 环境，未编译/未真机验证。
+Android 的 monitor 路径已实现，并在 arm64 真机上验证（见 `7.1` 的 `hostfwd_add` 与端口转发数据面测试）。
 
 页面里的 **Linux 实验台 → 端口转发** 区域也提供了 `设置/开启/关闭/列表/删除` 和
 **一键 HTTP 测试** 按钮，方便手动验证。
@@ -865,7 +865,7 @@ await Linux.exec({ command: 'echo hi' }); // ❌ reject: VM_NOT_RUNNING
   只适合纯 Python 包（当前是 `typing_extensions`）；
 - **无设备节点 0/15**：`/dev/null` 等缺失（iSH realfs + iOS 禁 mknod）；
 - **rootfs 重装会重新解包**（`share/` 不受影响）；
-- **真机未回归**：目前只在 iOS 26.5 模拟器实测。
+- **iOS 真机未回归**：目前只在 iOS 模拟器（CI 每次跑）实测；Android 侧已在 arm64 真机全量验证。
 
 ### 5.3 iOS 测试
 
@@ -907,6 +907,17 @@ iOS 全量 autotest 当前结果：`ok:true`（secure-storage 在未签名模拟
 Android 侧现在有真机回归：`VITE_AUTOTEST_ONLY=final`（综合验收）、`=stress`（压力）、
 `=disk`（持久盘）、`=modes`（ram/disk 对照）、`=emu`（x86_64 降级）几种探针，
 结果看 `adb logcat -s Capacitor/Console:* | grep PLUGIN_FINAL`。
+
+**归档前最终回归（2026-12-05）**
+
+| 端 | 跑的项 | 结果 |
+|---|---|---|
+| Android 真机（Redmi K30S / API 29 / arm64） | `final`、全量 autotest、`stress`、`disk`、`verify:android` smoke | 全绿（`fileUrl` 先经 `requestAllFilesAccess()` 授予 legacy 存储权限后通过） |
+| Android 模拟器（Pixel 6 / API 36 / x86_64） | 全量 autotest、`verify:android` smoke、边界探针 | 全绿（Linux 相关按设计 `UNSUPPORTED_DEVICE` 降级） |
+| CI（iOS 模拟器） | 编译 + `linux` 探针 + 端口转发数据面 | `PLUGIN_CHECKS` 全 true、`ok:true`、`port forward data plane OK` |
+
+> 边界探针覆盖：非法参数、重复 start/stop、缺失文件（`NOT_FOUND`/`IS_A_DIRECTORY`）、
+> Python 会话不存在（`SESSION_NOT_FOUND`）、超大值、超时恢复、C++ 原生内存、存储权限申请。
 
 ---
 

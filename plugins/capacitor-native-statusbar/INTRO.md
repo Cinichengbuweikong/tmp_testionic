@@ -25,3 +25,7 @@ const info = await NativeStatusBar.getInfo();
   并把背景设为透明；
 - `setBackgroundColor` 传 `transparent`/`#00000000` 会移除色块；
 - 与 `capacitor-fullscreen` 同用时，状态栏隐藏后自绘色块可能仍可见，见 fullscreen INTRO。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

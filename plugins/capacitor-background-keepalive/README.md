@@ -467,6 +467,13 @@ Safari 的进程挂起），WebSocket 也可能被断开。`start()` 会返回 `
   `audio`/`location` 模式因缺少 plist 配置会明确 reject（`BACKGROUND_MODE_MISSING`）。
   `keepaliveExpired` 的补发逻辑需要真机/长时间后台才能触发，模拟器上只验证了监听注册。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制
 
 - 用户从"最近任务"里划掉 App 后，`START_STICKY` 的服务通常会被重建，但 MIUI 等 ROM 可能直接冻结 App；

@@ -25,3 +25,7 @@ SetForceDark.addListener('themeChanged', (t) => {});
 - iOS 的 `setForceDark` 是 no-op，`getInfo().forceDarkEnabled` 只反映设置值，不改变渲染；
 - 主题注入在页面 reload 后可能丢失，重新调用 `setTheme()`/`getInfo()` 或监听 `themeChanged` 处理；
 - 页面 CSS 用 `html[data-theme='dark']` 比 `prefers-color-scheme` 更可控。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

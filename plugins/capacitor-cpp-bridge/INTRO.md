@@ -103,3 +103,7 @@ console.log(await CppBridge.getBufferStats()); // { count: 0, bytes: 0 }
 2. `c++_static`（默认）适合只有一个 native 库的 App；多个 C++ 插件共存时建议统一改 `c++_shared`；
 3. 后台运行限制与所有原生代码一致（iOS 后台挂起、Android 需要前台服务）；
 4. 大块数据不要走 Capacitor 桥（实测约 10–11 MB/s），用句柄或 data-channel。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

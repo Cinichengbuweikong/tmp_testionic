@@ -69,8 +69,15 @@ capacitor-native-basics/
 - 改了 `package.json` 的 `capacitor` 字段 / 增删插件：需要 `npx cap sync android`（或 `ios`）。
 - 改了 Swift：在 macOS 上直接 `xcodebuild`/Xcode 验证；也可先 `npm run verify:ios` 做静态检查。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - Toast/设备信息是演示能力；Toast 的时长、位置、样式由各平台原生控件决定，三端不会完全一致。
 - `getDeviceInfo()` 只返回公开字段，不包含唯一设备标识（iOS 不允许）。
-- 没有真机回归；模拟器上 Toast 的视觉与真机可能略有差异。
+- Toast 的视觉/时长在真机（Android 10）与模拟器（Android 16）上都验证过启动与显示；不同 ROM 的样式仍可能略有差异。

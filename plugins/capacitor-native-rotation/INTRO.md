@@ -25,3 +25,7 @@ Rotation.addListener('rotationChanged', (s) => {});
   `ROTATION_UNAVAILABLE`；等页面 attach 后再调用；
 - `requestGeometryUpdate` 失败会回滚锁定状态；
 - Android 的锁定会改 Activity 的 requestedOrientation，退出页面时记得 `unlock()`。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

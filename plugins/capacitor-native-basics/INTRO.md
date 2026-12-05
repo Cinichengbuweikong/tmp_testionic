@@ -20,3 +20,7 @@ const { value } = await NativeBasics.echo({ value: 'ping' }); // 原样返回
 - 不引入第三方 UI 库时给用户一个系统 Toast；
 - 启动日志/反馈里带上设备型号与系统版本；
 - 作为插件桥接/权限/打包是否正常的冒烟测试。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

@@ -24,3 +24,7 @@ KeyboardAvoiding.addListener('keyboardChanged', (s) => {});
   插件在 disable 时会恢复开启前的 baseline，但多个插件同时改 inset 时仍建议只启用一个。
 - iOS 上键盘高度是 CSS px（pt），Android 是 dp，使用前按平台换算。
 - 页面自己的 `position: fixed` 底部栏需要监听 `keyboardChanged` 自己做位移，插件只保证 WebView 可视区域。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

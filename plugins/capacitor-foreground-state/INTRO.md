@@ -96,3 +96,7 @@ await handle.remove();
 ---
 
 **更多细节**：[README.md](README.md)（API 字段表、平台差异、实测记录、与其它插件配合）。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

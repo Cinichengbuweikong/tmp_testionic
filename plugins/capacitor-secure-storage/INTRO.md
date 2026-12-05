@@ -56,3 +56,7 @@ SecureStorage.authenticate({ reason })                // 只做一次身份验�
 
 Android 10（真机，AES-256-GCM + 指纹）/ Android 16（模拟器）/ iOS 模拟器全部通过；
 生物识别弹窗与取消路径在真机验证（取消后无任何残留写入）。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

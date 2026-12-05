@@ -51,3 +51,7 @@ BackgroundKeepalive.addListener('keepaliveChanged' | 'keepaliveExpired', cb)
 Android 10（真机，MIUI 12）/ Android 16（模拟器）起停、通知、电池优化豁免均验证通过；
 `specialUse` / `mediaPlayback` / `dataSync` 三种类型都能启动。iOS 模拟器验证默认
 `backgroundTask` 模式与 `keepaliveExpired` 事件注册。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

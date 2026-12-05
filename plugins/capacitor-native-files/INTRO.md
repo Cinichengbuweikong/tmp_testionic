@@ -123,3 +123,7 @@ await NativeFiles.writeFile({
   `pickFiles`/`pickFolders`/读写/列目录/改名/递归删除 全部实测通过；
 - autotest（App 私有目录全链路）与 smoke 均通过；iOS 已在本机模拟器构建并通过 autotest；
 - 23 个目录 API 在两端逐个验证，单条耗时 2–35ms。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

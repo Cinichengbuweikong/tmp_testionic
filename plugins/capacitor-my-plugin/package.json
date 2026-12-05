@@ -1,7 +1,7 @@
 {
   "name": "capacitor-my-plugin",
   "version": "1.0.0",
-  "description": "",
+  "description": "Capacitor 插件骨架/模板：演示最小可用的插件结构（TS 定义 + Android Java + iOS Swift + Web stub），复制后按业务填充。",
   "main": "dist/esm/index.js",
   "module": "dist/esm/index.js",
   "types": "dist/esm/index.d.ts",

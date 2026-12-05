@@ -50,3 +50,7 @@ const info = await Permissions.getSupported();     // 每个 id 需要什么宿�
 Android 10 真机 / Android 16 模拟器：`check()` 状态正确、`request()` 真实弹窗（拒绝后
 `prompt-with-rationale`）、粗略定位场景返回 `limited`；iOS 模拟器验证 16 个 id 的状态与
 `getSupported()` 结构。autotest 只 `check` 不 `request`（避免系统弹窗阻塞自动测试）。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

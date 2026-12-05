@@ -784,6 +784,13 @@ npm run build   # tsc → dist/esm
   大文件上传/下载不会再被 20s 误杀；
 - WebSocket 分片重组增加 64MB 总长度上限，超限以 1009 关闭，避免无限累积内存。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - OTP/端口状态仍有少量跨队列读写；正常使用（单线程 JS、批量 OTP）已覆盖，极端并发下

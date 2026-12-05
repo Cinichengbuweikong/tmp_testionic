@@ -61,3 +61,7 @@ getEditorValue / setEditorValue / insertEditorText / focusEditor / setEditorRead
 Android 10 真机（WebView 87，Pyodide 跑不动的环境）：原生 CPython 3.11.17，全部用例通过。
 iOS 模拟器（本机 macOS）：原生 CPython 3.11.18，`exec` 返回 3、stdout 事件、编辑器，autotest 全绿。
 Android 16 模拟器同样通过。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

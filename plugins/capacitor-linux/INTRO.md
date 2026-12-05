@@ -52,3 +52,7 @@ npx cap sync ios
 
 详细 API、平台差异、Android 稳定性审计、维护地图见 [README.md](README.md)；
 iSH 引擎的下载/修改/裁剪/补丁/升级见 [ISH-IOS.md](ISH-IOS.md)。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

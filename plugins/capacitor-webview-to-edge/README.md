@@ -243,6 +243,13 @@ await Fullscreen.enable();
 另外，演示页的 `#app { padding: 2rem }` 也会让内容看起来没到边；插件只改 WebView 的
 `contentInset`，不会改页面自己的 CSS。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - 如果 NativeStatusBar 绘制了不透明背景，它会盖住 WebView 顶部，视觉上像“没贴边”；

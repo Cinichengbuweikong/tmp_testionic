@@ -32,3 +32,7 @@ await SystemInfo.getAppInfo();
 - 模拟器电量 `level` 常为 `-1`、`charging:false` 是系统行为，不是插件错误；
 - iOS 没有系统导航栏/挖孔概念，对应 API 返回零值/`exists:false`；
 - Android 的 `navigationBar.mode` 可能是 `gesture`/`three-button`，iOS 为 `gesture`。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

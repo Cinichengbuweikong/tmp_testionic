@@ -142,3 +142,7 @@ await DataChannel.startWebSocket({ debug: true });
 
 插件会从当前 WebView URL 推导 origin 并临时放行；**生产构建不要传**。详细命令与实测结果见 README
 「开发环境：Live Reload」一节。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

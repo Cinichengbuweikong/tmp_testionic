@@ -386,6 +386,13 @@ npm run build        # tsc → dist/esm
   `charging` 不再恒为 false；
 - 横屏时交换 `nativeBounds` 宽高，保证 `px = css × density`。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - WebView 版本靠 UA 解析，iOS 26 可能返回空字符串；不要把它当强保证。

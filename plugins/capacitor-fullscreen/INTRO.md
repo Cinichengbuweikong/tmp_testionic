@@ -31,3 +31,7 @@ Fullscreen.addListener('fullscreenChanged', (s) => {});
 
 - 进入/退出全屏是异步的；连续调用 `toggle()` 已做串行化，避免读到旧状态。
 - 退出后恢复的是进入前的系统栏状态，不是强制“显示”。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

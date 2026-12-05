@@ -1281,6 +1281,13 @@ if __name__ == "__main__":
   避免按声明长度一次性分配导致 OOM；
 - `verifyBundle().valid` 现在要求解压产物里存在 `index.html`，与下载安装路径一致。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - 解压仍需要把 zip 读入内存/临时文件；已限制单条目 64MB/总量 200MB，超大包仍有内存压力。

@@ -420,6 +420,13 @@ npm run verify:ios
 - 预编译 `.so`（可选，本文档不采用）：把各 ABI 的 `.so` 放进 `android/src/main/jniLibs/<abi>/`，
   使用方无需 NDK，但仓库体积变大，且必须覆盖 `arm64-v8a`。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - `nativeCreate/nativeFree` 的 native 内存句柄是**危险示例**，生命周期完全由调用方负责；

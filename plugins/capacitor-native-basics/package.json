@@ -1,7 +1,7 @@
 {
   "name": "capacitor-native-basics",
   "version": "0.1.0",
-  "description": "Capacitor 原生基础能力插件：原生 Toast、设备信息（Android 实现）",
+  "description": "Capacitor 原生基础能力插件：原生 Toast、设备信息（Android + iOS）。",
   "main": "dist/esm/index.js",
   "module": "dist/esm/index.js",
   "types": "dist/esm/index.d.ts",

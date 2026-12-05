@@ -240,6 +240,13 @@ await NativeStatusBar.setBackgroundColor({ color: '#80000000', overlayInEdgeToEd
 | Web | 固定定位的色带（高度取 `env(safe-area-inset-top)`），仅用于开发预览 | 仅记录状态 |
 
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制
 
 iOS 的 `overlayInEdgeToEdge` 只记录/返回，不改变色块绘制（系统状态栏是透明层）。

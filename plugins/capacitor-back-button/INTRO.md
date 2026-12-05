@@ -69,3 +69,7 @@ BackButton.addListener('backButton', ({ canGoBack }) => {
   可回上一级；全量 autotest `ok:true`；
 - 依赖：`@capacitor/core >= 8`，无第三方运行时依赖；
 - Android 无需任何额外 Manifest 配置。
+
+---
+
+> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。

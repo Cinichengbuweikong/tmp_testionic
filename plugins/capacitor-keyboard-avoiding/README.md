@@ -210,6 +210,13 @@ npm run build        # tsc → dist/esm
 - `disable()` 清空 baseline，下一次 `enable()` 重新采样当前 `contentInset`；
   避免把上次/其它插件改过的 inset 当成 baseline 恢复。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - 通过 `scrollView.contentInset.bottom` 让内容可滚动，不是压缩 WebView viewport；

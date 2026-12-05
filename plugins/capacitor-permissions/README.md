@@ -424,6 +424,13 @@ async permissionsOpenSettings() {
 - `check()` 放到后台队列执行，通知权限的首次 XPC 查询不再阻塞 Capacitor bridge；
 - 两个组件同时申请定位时，第二个返回 `prompt`，不会覆盖第一个请求导致 Promise 挂起。
 
+### 验证状态
+
+> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
+> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+
+
 ## 已知限制 / 暂不修复（iOS）
 
 - iOS 权限一旦被拒绝，插件无法替用户重新弹窗；只能引导去系统设置。
