@@ -33,7 +33,7 @@
 
 ```gradle
 android {
-    namespace = "com.testionic.cppbridge"
+    namespace = "capacitorcppbridge"
     ndkVersion = "27.0.12077973"          // 固定 NDK 版本，避免各人环境不一致
     defaultConfig {
         externalNativeBuild {
@@ -89,7 +89,7 @@ private native byte[] nativeHash(byte[] input);
 #include "cpp_core.h"
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_testionic_cppbridge_CppBridgePlugin_nativeEcho(JNIEnv* env, jobject, jstring input) {
+Java_capacitorcppbridge_CppBridgePlugin_nativeEcho(JNIEnv* env, jobject, jstring input) {
     const char* chars = env->GetStringUTFChars(input, nullptr);
     std::string result = cpp_core::echo(chars ? chars : "");
     if (chars) env->ReleaseStringUTFChars(input, chars);
