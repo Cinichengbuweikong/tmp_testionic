@@ -795,11 +795,13 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func apkMirrorPayload() -> [String: Any] {
         let lines = apkMirrorLines()
-        return [
-            "url": lines.count == 1 ? lines[0] : NSNull(),
+        // 显式构造字典：三元表达式里混 String / NSNull 交给类型推断容易出问题
+        var dict: [String: Any] = [
             "lines": lines,
             "configured": !lines.isEmpty,
         ]
+        dict["url"] = lines.count == 1 ? lines[0] : NSNull()
+        return dict
     }
 
     /// 客户机 `/etc/alpine-release` → `v3.23`（用于把 base URL 展开成 main/community）。
