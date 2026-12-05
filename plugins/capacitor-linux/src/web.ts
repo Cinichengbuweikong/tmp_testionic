@@ -11,6 +11,8 @@ import type {
   LinuxInfo,
   LinuxPlugin,
   LinuxSendKeyOptions,
+  LinuxSendKeyResult,
+  LinuxWriteResult,
   LinuxShareDir,
   LinuxPortForwardOptions,
   LinuxPortForwardRule,
@@ -124,11 +126,11 @@ export class LinuxWeb extends WebPlugin implements LinuxPlugin {
   }
 
 
-  async write(_options: LinuxWriteOptions): Promise<void> {
+  async write(_options: LinuxWriteOptions): Promise<LinuxWriteResult> {
     throw this.unsupported();
   }
 
-  async sendKey(_options: LinuxSendKeyOptions): Promise<void> {
+  async sendKey(_options: LinuxSendKeyOptions): Promise<LinuxSendKeyResult> {
     throw this.unsupported();
   }
   async reset(_options?: LinuxResetOptions): Promise<LinuxResetResult> {

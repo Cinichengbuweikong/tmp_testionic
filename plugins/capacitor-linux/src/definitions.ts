@@ -222,6 +222,16 @@ export interface LinuxStatus {
 }
 
 /** `write()` 的参数。 */
+/** `write()` 的返回值（两端原生都返回实际写入的字节数）。 */
+export interface LinuxWriteResult {
+  written: number;
+}
+
+/** `sendKey()` 的返回值（= 单键字节数 × repeat）。 */
+export interface LinuxSendKeyResult {
+  written: number;
+}
+
 export interface LinuxWriteOptions {
   /** 要写到客户机 stdin 的内容。 */
   data: string;
@@ -529,7 +539,7 @@ export interface LinuxPlugin {
   listPortForwards(): Promise<LinuxPortForwardList>;
 
   /** 往客户机 stdin 写数据（相当于在终端里敲键盘）。 */
-  write(options: LinuxWriteOptions): Promise<void>;
+  write(options: LinuxWriteOptions): Promise<LinuxWriteResult>;
 
   /**
    * 发送一个"特殊键"，例如 Ctrl-C / Ctrl-D / 方向键 / F1。
@@ -538,7 +548,7 @@ export interface LinuxPlugin {
    * Ctrl-C 发的是真正的 `0x03`，客户机 tty 会据此给前台进程组发 SIGINT
    * （所以能中断正在运行的程序）；方向键发 xterm 的 `ESC[A` 一类序列。
    */
-  sendKey(options: LinuxSendKeyOptions): Promise<void>;
+  sendKey(options: LinuxSendKeyOptions): Promise<LinuxSendKeyResult>;
 
   /**
    * 在客户机里跑一条命令并拿到**分离的** stdout/stderr。

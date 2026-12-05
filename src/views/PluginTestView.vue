@@ -634,6 +634,7 @@ async function runLinuxOnlyProbe() {
     }
     step('exec-done');
     out.write = await Linux.write({ data: 'echo WRITE-$((5+5))\n' });
+  out.writeResult = { written: out.write && out.write.written };
     step('write-done');
     await new Promise((r) => setTimeout(r, 1500));
     out.sendKey = await Linux.sendKey({ key: 'ctrl+l' });
@@ -782,6 +783,8 @@ async function runLinuxOnlyProbe() {
         && out.modes.ram.exec && out.modes.disk.exec),
       network: !!(out.apkDns && out.apkDns.installCode === 0),
       share: !!(out.share && out.share.available === true),
+      writeWritten: !!(out.writeResult && typeof out.writeResult.written === 'number'
+        && out.writeResult.written > 0),
     };
     out.checks = checks;
     out.ok = Object.keys(checks).every((k) => checks[k] === true);
@@ -871,6 +874,14 @@ async function runFinalProbe() {
     });
   } catch (e) {
     log('3.utf8_console_ERROR', String((e && e.message) || e));
+  }
+
+  // ---------- 2.5) write() 返回实际写入字节数（两端契约一致） ----------
+  try {
+    const w = await Linux.write({ data: 'echo WRITTEN-$((6+6))\n' });
+    log('2_5.write_result', { written: w && w.written, isNumber: typeof (w && w.written) === 'number' });
+  } catch (e) {
+    log('2_5.write_result_ERROR', String((e && e.message) || e));
   }
 
   // ---------- 3) ANSI 跨 chunk：把 CSI 序列刻意拆成两次输出 ----------

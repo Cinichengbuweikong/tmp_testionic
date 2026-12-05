@@ -343,7 +343,9 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
                             + " 字节），写入仍在后台继续", "WRITE_PARTIAL");
                     return;
                 }
-                call.resolve();
+                JSObject ok = new JSObject();
+                ok.put("written", bytes.length);
+                call.resolve(ok);
             } catch (Exception e) {
                 call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "WRITE_FAILED");
             }
