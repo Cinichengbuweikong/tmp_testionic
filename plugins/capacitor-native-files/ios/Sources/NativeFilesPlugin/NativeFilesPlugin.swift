@@ -198,8 +198,12 @@ public class NativeFilesPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
 
         do {
             let payload = try withScopedAccess(path) { url -> [String: Any] in
-                guard FileManager.default.fileExists(atPath: url.path) else {
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
                     throw FsError("NOT_FOUND: \(url.path)")
+                }
+                if isDirectory.boolValue {
+                    throw FsError("IS_A_DIRECTORY: \(url.path)")
                 }
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }

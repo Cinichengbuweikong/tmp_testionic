@@ -236,8 +236,14 @@ public class NativeFilesPlugin extends Plugin {
         if (length <= 0 || length > DEFAULT_READ_LIMIT) {
             length = DEFAULT_READ_LIMIT;
         }
-        if (!file.isFile()) {
-            call.reject("NOT_A_FILE: " + file.getAbsolutePath());
+        // 和 iOS 保持一致，也符合 README 的错误码表：
+        //   不存在 -> NOT_FOUND；存在但那是目录 -> IS_A_DIRECTORY。
+        if (!file.exists()) {
+            call.reject("NOT_FOUND: " + file.getAbsolutePath());
+            return;
+        }
+        if (file.isDirectory()) {
+            call.reject("IS_A_DIRECTORY: " + file.getAbsolutePath());
             return;
         }
         // 用 RandomAccessFile.seek() 而不是 FileInputStream.skip()：
