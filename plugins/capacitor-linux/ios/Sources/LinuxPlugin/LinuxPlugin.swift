@@ -140,6 +140,12 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// 返回平台能力/引擎/最低要求。iOS 的 `isolation` 恒为 `none`、`engine` 为 `ish-arm64`；
     /// 没有链接引擎时 `supported:false` 并在 `reasons` 里给出原因。
+    /// WebView 重建/刷新后 Capacitor 会新建插件实例：这里重新把它挂到 ShellSink 上。
+    /// 否则客户机还在跑，但 consoleOutput 事件会静默丢失（Android 侧在 load() 里做了同样的事）。
+    @objc override public func load() {
+        ShellSink.shared.attach(plugin: self)
+    }
+
     @objc func getCapabilities(_ call: CAPPluginCall) {
         let available = capish_available() != 0
         var reasons: [String] = []
