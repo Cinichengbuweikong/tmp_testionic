@@ -320,6 +320,11 @@ interface LinuxExecResult {
 - **Android 的 exec 不走终端**（见下），所以命令输出**不会**出现在 `consoleOutput`；
   用户终端的 `write()`/`sendKey()` 行为不受影响。
 
+- **输出有上限**：单条命令的 stdout/stderr 各自最多 **8 MiB**，超出会被截断并带上
+  `[capinux: output truncated…]` 标记（Android 读文件时截断；iOS 保留尾部 8 MiB）。
+  这样 `cat` 一个大文件不会把 App 内存打爆。要处理更大的输出，请把结果写进
+  `getShareDir()` 的共享目录、由宿主分块读取。
+
 #### Android 的 exec 通道（2026-12-04 重做）
 
 早期实现把命令写进用户终端（`/dev/ttyAMA0`），于是 Ctrl-C 会打乱 tty 的前台进程组，
@@ -780,6 +785,24 @@ await Linux.exec({ command: 'echo hi' }); // ❌ reject: VM_NOT_RUNNING
 
 > 结论：**功能验证必须在 arm64 真机上做**；x86_64 模拟器只用来验证
 > "不支持时不崩溃、错误信息清楚"。不要因为模拟器起不来 Linux 就认为插件有问题。
+
+---
+
+### 4.6 已知限制（评估过，决定不修）
+
+这些不是 bug，是刻意的取舍；列出来免得后来人重复排查：
+
+| 项 | 平台 | 说明 / 为什么保留 |
+|---|---|---|
+| 没有 `vmExited` 事件 | iOS | iOS 是进程内模拟，没有"VM 进程"可退出；shell 意外退出通过 `vmState: stopped` 体现（`vmExited` 只有 Android 有） |
+| `getCapabilities().persistence` 恒为 `"disk"` | Android | 它表达"这个平台**支持**磁盘持久化"；当前实际模式看 `getStatus().persistence` / `rootfsMode` |
+| `getInfo()` 有少量文件 I/O 在 bridge 线程 | Android | 只是 stat/长度，几十毫秒；改成异步会破坏"同步返回信息"的 API 形态 |
+| exec 的原始输出在客户机写 `/tmp` | Android | ram 模式下 `/tmp` 是 tmpfs；超大输出会先在客户机侧失败（ENOSPC），宿主侧另有 8 MiB 读取上限保护 App |
+| `write()` 超时后的剩余字节 | 两端 | Android 在后台继续写完；iOS 丢弃剩余并报 `WRITE_PARTIAL`。两者都会 reject，调用方按需重发 |
+| 端口转发只支持 TCP | 两端 | UDP 需要单独的数据报代理，不在当前 API 范围（`setPortForward` 语义就是 TCP） |
+
+> 其余历史问题（ANSI 跨 chunk、UTF-8 跨 chunk、exec 中断后卡死、大段写入阻塞、
+> 端口转发重复端口、iOS WebView 重载丢输出等）都已修复，见 4.3 的"已修复"表。
 
 ---
 

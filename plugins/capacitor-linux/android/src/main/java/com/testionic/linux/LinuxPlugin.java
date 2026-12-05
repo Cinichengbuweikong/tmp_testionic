@@ -45,6 +45,15 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
 
     private LinuxVm vm;
 
+    /** sendKey 专用线程：repeat 之间有 sleep（最多 100×30ms），不能占住 ioWorker，
+     *  否则同时发起的 write()/stop() 会被拖慢。 */
+    private final java.util.concurrent.ExecutorService keyWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "caphinux-sendkey");
+                t.setDaemon(true);
+                return t;
+            });
+
     @Override
     public void load() {
         synchronized (LOCK) {
@@ -485,7 +494,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
             return;
         }
         final int repeat = Math.max(1, Math.min(100, call.getInt("repeat", 1)));
-        vm.ioWorker().execute(() -> {
+        keyWorker.execute(() -> {
             try {
                 for (int i = 0; i < repeat; i++) {
                     if (!vm.writeConsole(bytes, 2000)) {

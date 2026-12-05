@@ -183,10 +183,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let extracted = FileManager.default.fileExists(
             atPath: docs.appendingPathComponent("linuxvm/ish-root").path)
         let bundled = LinuxPlugin.findBundledRootfs() != nil
-        // 与 getStatus() 保持一致：shell 意外退出后不要把状态还报成 running。
-        if state == "running" && capish_shell_pid_wrapper() <= 0 {
-            state = "stopped"
-        }
+        // 与 getStatus() 保持一致，但**不改写** state：这里可能跑在 bridge 线程，
+        // 而 boot 线程也在写 state（数据竞争）。只计算对外展示的有效状态。
+        let infoState = (state == "running" && capish_shell_pid_wrapper() <= 0) ? "stopped" : state
         call.resolve([
             "supported": available,
             "distribution": "alpine",
@@ -201,7 +200,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             "runtimeBundled": bundled,
             "shareMounted": capish_share_mounted_wrapper() != 0,
             "runtimeError": available ? "" : String(cString: capish_unavailable_reason()),
-            "state": state
+            "state": infoState
         ])
     }
 
@@ -211,10 +210,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     private func statusPayload() -> [String: Any] {
         // shell 可能已经被外部杀掉（guest 崩溃/进程退出），不要还报 running。
         let shellPid = capish_shell_pid_wrapper()
-        if state == "running" && shellPid <= 0 {
-            state = "stopped"
-        }
-        var effectiveState = state
+        // 不要把 state 改成 stopped：getStatus 可能在 bridge 线程调用，和 boot 线程
+        // 的 state 写入构成数据竞争。只计算"对外的有效状态"。
+        let effectiveState = (state == "running" && shellPid <= 0) ? "stopped" : state
         var payload: [String: Any] = [
             "state": effectiveState,
             "running": shellPid > 0,
@@ -430,7 +428,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                 guard settle.claim() else { return }
                 self.state = "running"
                 self.startedAt = Date()
-                self.restoreForwarders()
+                // 端口转发在队列上恢复（start/stop 都要等 listener 就绪/释放，不占主线程）
+                self.forwardQueue.async { self.restoreForwarders() }
                 call.resolve([
                     "state": self.state,
                     "running": true,
@@ -451,7 +450,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                     capishLog("!!! 主线程 3s 内没发出 start() 结果 -> 从后台兜底 resolve")
                     self.state = "running"
                     self.startedAt = Date()
-                    self.restoreForwarders()
+                    self.forwardQueue.async { self.restoreForwarders() }
                     call.resolve([
                         "state": "running",
                         "running": true,
@@ -508,11 +507,17 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         ShellSink.shared.abort()
         ansiFilter.reset()
-        stopAllForwarders()
         _ = capish_shell_kill_wrapper(9)
         state = "stopped"
         startedAt = nil
-        call.resolve(statusPayload())
+        // 关 listener 要等 .cancelled（最多 1s/条），放到队列上做，完成后从主线程 resolve。
+        forwardQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.stopAllForwarders()
+            DispatchQueue.main.async {
+                call.resolve(self.statusPayload())
+            }
+        }
     }
 
     /// 删除/重建虚拟机：iOS 侧没有独立磁盘镜像，"持久化"就是 Documents 里的 rootfs 目录。
@@ -543,8 +548,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         ShellSink.shared.abort()
         ansiFilter.reset()
         _ = capish_shell_kill_wrapper(9)
-        stopAllForwarders()
-        forwardRules.removeAll()
+        forwardQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.stopAllForwarders()
+            self.withRules { self.forwardRules.removeAll() }
+        }
         if !booted {
             capish_reset_state()
         }
@@ -591,7 +599,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         ShellSink.shared.abort()
         ansiFilter.reset()
-        stopAllForwarders()
+        // 先让队列把 listener 关掉，再 start()；两者都在同一个串行队列上，顺序有保证。
+        forwardQueue.async { [weak self] in
+            self?.stopAllForwarders()
+        }
         _ = capish_shell_kill_wrapper(9)
         state = "stopped"
         startedAt = nil
@@ -866,98 +877,152 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    // ------------------------------------------------------------ port forwarding
+    //
+    // 所有 listener 的创建/销毁都跑在 **forwardQueue** 上：NWListener.start() 会同步
+    // 等到 .ready、stop() 会等 .cancelled —— 这些等待（最坏 1–2s/条）留在主线程会卡 UI。
+    // forwardRules/forwarders 用 **forwardLock** 保护：statusPayload() 会在 bridge 线程读它们。
+
+    private let forwardQueue = DispatchQueue(label: "com.testionic.capinux.forward-ops")
+    private let forwardLock = NSLock()
+
+    private func resolveOnMain(_ call: CAPPluginCall, _ data: [String: Any]) {
+        DispatchQueue.main.async { call.resolve(data) }
+    }
+
+    private func rejectOnMain(_ call: CAPPluginCall, _ message: String, _ code: String) {
+        DispatchQueue.main.async { call.reject(message, code) }
+    }
+
+    private func withRules<T>(_ body: () -> T) -> T {
+        forwardLock.lock()
+        defer { forwardLock.unlock() }
+        return body()
+    }
+
+    private func ruleSnapshot(_ host: UInt16) -> ForwardRule? {
+        withRules { forwardRules[host] }
+    }
+
     @objc func setPortForward(_ call: CAPPluginCall) {
         guard let host = validPort(call.getInt("hostPort", 0)),
               let guest = validPort(call.getInt("guestPort", 0)) else {
-            call.reject("INVALID_PORT: hostPort/guestPort 必须在 1..65535", "INVALID_PORT")
+            rejectOnMain(call, "INVALID_PORT: hostPort/guestPort 必须在 1..65535", "INVALID_PORT")
             return
         }
         guard host != guest else {
-            call.reject("INVALID_PORT: hostPort 不能等于 guestPort（会与 guest 监听冲突）", "INVALID_PORT")
+            rejectOnMain(call, "INVALID_PORT: hostPort 不能等于 guestPort（会与 guest 监听冲突）", "INVALID_PORT")
             return
         }
         let enabled = call.getBool("enabled", true)
-        if forwardRules[host] == nil && forwardRules.count >= 64 {
-            call.reject("LIMIT_EXCEEDED: 最多 64 条端口转发规则", "LIMIT_EXCEEDED")
+        if withRules({ forwardRules[host] == nil && forwardRules.count >= 64 }) {
+            rejectOnMain(call, "LIMIT_EXCEEDED: 最多 64 条端口转发规则", "LIMIT_EXCEEDED")
             return
         }
-        // 同 hostPort/guestPort 重复 set（页面“一键测试”会这样做）不能 stop 再 start：
-        // NWListener.cancel() 是异步释放端口，紧接着 bind 同一端口会 EADDRINUSE。
-        // 规则没变时只更新 enabled，复用现有 listener。
-        if let existing = forwardRules[host], existing.guestPort == guest {
-            var updated = existing
-            updated.enabled = enabled
-            forwardRules[host] = updated
-            if enabled && capish_shell_pid_wrapper() > 0 {
-                do {
-                    try startForwarder(host)
-                } catch {
-                    updated.enabled = false
-                    forwardRules[host] = updated
-                    call.reject("PORT_FORWARD_FAILED: \(error.localizedDescription)", "PORT_FORWARD_FAILED")
-                    return
+        forwardQueue.async { [weak self] in
+            guard let self = self else { return }
+            let running = capish_shell_pid_wrapper() > 0
+            if let existing = self.ruleSnapshot(host), existing.guestPort == guest {
+                // 同 hostPort/guestPort 重复 set：只更新 enabled、复用 listener
+                // （NWListener.cancel() 是异步释放端口，stop+start 会 EADDRINUSE）
+                var updated = existing
+                updated.enabled = enabled
+                self.withRules { self.forwardRules[host] = updated }
+                if enabled && running {
+                    do {
+                        try self.startForwarder(host)
+                    } catch {
+                        updated.enabled = false
+                        self.withRules { self.forwardRules[host] = updated }
+                        rejectOnMain(call, "PORT_FORWARD_FAILED: \(error.localizedDescription)", "PORT_FORWARD_FAILED")
+                        return
+                    }
+                } else if !enabled {
+                    self.stopForwarder(host)
                 }
-            } else if !enabled {
-                stopForwarder(host)
-            }
-            call.resolve(forwardRuleDict(forwardRules[host]!))
-            return
-        }
-        stopForwarder(host)
-        forwardRules[host] = ForwardRule(hostPort: host, guestPort: guest, enabled: enabled)
-        // 允许在 start 前先配置；VM 未运行时不启动代理，start 成功后会 restoreForwarders()。
-        if enabled && capish_shell_pid_wrapper() > 0 {
-            do {
-                try startForwarder(host)
-            } catch {
-                forwardRules.removeValue(forKey: host)
-                call.reject("PORT_FORWARD_FAILED: \(error.localizedDescription)", "PORT_FORWARD_FAILED")
+                if let rule = self.ruleSnapshot(host) {
+                    resolveOnMain(call, self.forwardRuleDict(rule))
+                } else {
+                    rejectOnMain(call, "NOT_FOUND", "NOT_FOUND")
+                }
                 return
             }
+            self.stopForwarder(host)
+            self.withRules {
+                self.forwardRules[host] = ForwardRule(hostPort: host, guestPort: guest, enabled: enabled)
+            }
+            // 允许在 start 前先配置；VM 未运行时不启动代理，start 成功后会 restoreForwarders()
+            if enabled && running {
+                do {
+                    try self.startForwarder(host)
+                } catch {
+                    self.withRules { self.forwardRules.removeValue(forKey: host) }
+                    rejectOnMain(call, "PORT_FORWARD_FAILED: \(error.localizedDescription)", "PORT_FORWARD_FAILED")
+                    return
+                }
+            }
+            if let rule = self.ruleSnapshot(host) {
+                resolveOnMain(call, self.forwardRuleDict(rule))
+            } else {
+                rejectOnMain(call, "NOT_FOUND", "NOT_FOUND")
+            }
         }
-        call.resolve(forwardRuleDict(forwardRules[host]!))
     }
 
-    /// 只控制某条规则是否开启（规则必须已存在）。
     @objc func setPortForwardEnabled(_ call: CAPPluginCall) {
-        guard let host = validPort(call.getInt("hostPort", 0)),
-              var rule = forwardRules[host] else {
-            call.reject("NOT_FOUND: 没有 hostPort=\(call.getInt("hostPort", 0)) 的转发规则", "NOT_FOUND")
+        guard let host = validPort(call.getInt("hostPort", 0)) else {
+            rejectOnMain(call, "INVALID_PORT", "INVALID_PORT")
             return
         }
         let enabled = call.getBool("enabled", false)
-        rule.enabled = enabled
-        forwardRules[host] = rule
-        if enabled && capish_shell_pid_wrapper() > 0 {
-            do {
-                try startForwarder(host)
-            } catch {
-                rule.enabled = false
-                forwardRules[host] = rule
-                call.reject("PORT_FORWARD_FAILED: \(error.localizedDescription)", "PORT_FORWARD_FAILED")
+        forwardQueue.async { [weak self] in
+            guard let self = self else { return }
+            guard var rule = self.ruleSnapshot(host) else {
+                rejectOnMain(call, "NOT_FOUND: 没有 hostPort=\(host) 的转发规则", "NOT_FOUND")
                 return
             }
-        } else {
-            stopForwarder(host)
+            rule.enabled = enabled
+            self.withRules { self.forwardRules[host] = rule }
+            if enabled && capish_shell_pid_wrapper() > 0 {
+                do {
+                    try self.startForwarder(host)
+                } catch {
+                    rule.enabled = false
+                    self.withRules { self.forwardRules[host] = rule }
+                    rejectOnMain(call, "PORT_FORWARD_FAILED: \(error.localizedDescription)", "PORT_FORWARD_FAILED")
+                    return
+                }
+            } else {
+                self.stopForwarder(host)
+            }
+            if let updated = self.ruleSnapshot(host) {
+                resolveOnMain(call, self.forwardRuleDict(updated))
+            } else {
+                rejectOnMain(call, "NOT_FOUND", "NOT_FOUND")
+            }
         }
-        call.resolve(forwardRuleDict(forwardRules[host]!))
     }
 
     @objc func removePortForward(_ call: CAPPluginCall) {
         guard let host = validPort(call.getInt("hostPort", 0)) else {
-            call.reject("INVALID_PORT", "INVALID_PORT")
+            rejectOnMain(call, "INVALID_PORT", "INVALID_PORT")
             return
         }
-        stopForwarder(host)
-        forwardRules.removeValue(forKey: host)
-        call.resolve(["removed": host])
+        forwardQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.stopForwarder(host)
+            self.withRules { self.forwardRules.removeValue(forKey: host) }
+            resolveOnMain(call, ["removed": host])
+        }
     }
 
     @objc func listPortForwards(_ call: CAPPluginCall) {
-        let list = forwardRules.values
-            .sorted { $0.hostPort < $1.hostPort }
-            .map(forwardRuleDict)
-        call.resolve(["forwards": list])
+        forwardQueue.async { [weak self] in
+            guard let self = self else { return }
+            let rules = self.withRules { Array(self.forwardRules.values) }
+            let list = rules.sorted { $0.hostPort < $1.hostPort }.map(self.forwardRuleDict)
+            resolveOnMain(call, ["forwards": list])
+        }
     }
 
     private func validPort(_ value: Int) -> UInt16? {
@@ -967,7 +1032,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func forwardRuleDict(_ rule: ForwardRule) -> [String: Any] {
         // enabled 是"期望状态"，active 是"当前代理真的在监听"；stop 后规则保留但 active=false。
-        let active = forwarders[rule.hostPort]?.isRunning ?? false
+        let active = withRules { forwarders[rule.hostPort]?.isRunning ?? false }
         return [
             "hostPort": Int(rule.hostPort),
             "guestPort": Int(rule.guestPort),
@@ -976,43 +1041,52 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         ]
     }
 
+    /// 只能在 forwardQueue 上调用。
     private func startForwarder(_ host: UInt16) throws {
-        guard let rule = forwardRules[host] else { return }
-        if forwarders[host]?.isRunning == true { return }
+        guard let rule = ruleSnapshot(host) else { return }
+        if withRules({ forwarders[host]?.isRunning == true }) { return }
         let forwarder = PortForwarder(hostPort: rule.hostPort, guestPort: rule.guestPort)
         forwarder.onError = { [weak self, weak forwarder] message in
             capishLog("port forward \(host) error: \(message)")
-            DispatchQueue.main.async {
+            guard let self = self else { return }
+            self.forwardQueue.async {
                 // 旧 forwarder 的异步失败不能把同 hostPort 的新 forwarder 停掉。
-                guard let self, let forwarder,
-                      self.forwarders[host] === forwarder else { return }
+                guard let forwarder = forwarder,
+                      self.withRules({ self.forwarders[host] === forwarder }) else { return }
                 self.stopForwarder(host)
             }
         }
         try forwarder.start()
-        forwarders[host] = forwarder
+        withRules { forwarders[host] = forwarder }
     }
 
+    /// 只能在 forwardQueue 上调用。
     private func stopForwarder(_ host: UInt16) {
-        forwarders[host]?.stop()
-        forwarders.removeValue(forKey: host)
+        let forwarder = withRules { forwarders.removeValue(forKey: host) }
+        forwarder?.stop()
     }
 
+    /// 只能在 forwardQueue 上调用。
     private func stopAllForwarders() {
-        for host in Array(forwarders.keys) { stopForwarder(host) }
+        let hosts = withRules { Array(forwarders.keys) }
+        for host in hosts {
+            stopForwarder(host)
+        }
     }
 
     /// VM 启动成功后，把之前保存的启用规则重新拉起来（stop/start 场景）。
+    /// 只能在 forwardQueue 上调用。
     private func restoreForwarders() {
-        for host in Array(forwardRules.keys) {
-            guard var rule = forwardRules[host], rule.enabled else { continue }
+        let rules = withRules { Array(forwardRules.values) }
+        for rule in rules where rule.enabled {
             do {
-                try startForwarder(host)
+                try startForwarder(rule.hostPort)
             } catch {
-                // 恢复失败不要留下“enabled 但没监听”的假状态。
-                rule.enabled = false
-                forwardRules[host] = rule
-                capishLog("port forward restore failed (host=\(host)): \(error.localizedDescription)")
+                // 恢复失败不要留下"enabled 但没监听"的假状态。
+                var updated = rule
+                updated.enabled = false
+                withRules { forwardRules[rule.hostPort] = updated }
+                capishLog("port forward restore failed (host=\(rule.hostPort)): \(error.localizedDescription)")
             }
         }
     }
