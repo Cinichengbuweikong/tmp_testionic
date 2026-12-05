@@ -702,6 +702,364 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
 | `vmExited` | ✅ | ❌ | VM/进程退出 |
 | `engineLog` | ✅ | ❌ | QEMU/iSH 引擎日志 |
 
+### 使用例
+
+```vue
+<section class="card">
+  <h2>Linux 实验台（QEMU + 离线 Alpine Linux）</h2>
+  <div class="actions">
+    <button @click="linStart">启动 VM</button>
+    <button @click="linStop">停止</button>
+    <button @click="linRestart">重启</button>
+    <button @click="linShowStatus">状态</button>
+    <button @click="linShowInfo">运行时信息</button>
+    <button @click="linShareDir">共享目录</button>
+    <label class="hint">
+      rootfs：
+      <select v-model="linRootfsMode">
+        <option value="ram">内存（快，重启还原）</option>
+        <option value="disk">磁盘 2GB（整盘持久化，首次启动约 1 分钟）</option>
+      </select>
+    </label>
+    <button @click="linClearOutput">清空输出</button>
+    <span class="hint">状态：{{ linState }}</span>
+  </div>
+
+  <div class="actions">
+    <span class="hint">端口转发（宿主 127.0.0.1 → 客户机）：</span>
+    <input
+      v-model.number="linForwardHost"
+      type="number"
+      min="1"
+      max="65535"
+      placeholder="hostPort"
+      style="width: 110px"
+    />
+    <span class="hint">→</span>
+    <input
+      v-model.number="linForwardGuest"
+      type="number"
+      min="1"
+      max="65535"
+      placeholder="guestPort"
+      style="width: 110px"
+    />
+    <button @click="linSetPortForward">设置转发</button>
+    <button @click="linSetPortForwardEnabled(true)">开启转发</button>
+    <button @click="linSetPortForwardEnabled(false)">关闭转发</button>
+    <button @click="linListPortForwards">转发列表</button>
+    <button @click="linRemovePortForward">删除转发</button>
+    <button @click="linTestPortForward">一键 HTTP 测试</button>
+  </div>
+  <p class="hint">
+    一键测试会在客户机里用 busybox `nc` 起一个 HTTP 服务，设置 {{ linForwardHost }} →
+    {{ linForwardGuest }}，并让 WebView 请求 `http://127.0.0.1:{{ linForwardHost }}/`。
+    iOS 会走宿主侧 TCP 代理；Android 走 QEMU hostfwd。若 WebView 被 ATS/CORS 拦住，
+    直接在宿主浏览器打开同样的地址即可。
+  </p>
+  <div class="py-stdin">
+    <input
+      v-model="linCommand"
+      @keyup.enter="linExec"
+      placeholder="在 Linux 里执行的命令（exec：stdout/stderr 分开返回）"
+    />
+    <button @click="linExec">执行</button>
+  </div>
+  <div class="py-stdin">
+    <input
+      v-model="linStdinText"
+      @keyup.enter="linSendStdin"
+      placeholder="stdin：写进客户机控制台（相当于在终端里敲键盘）"
+    />
+    <button @click="linSendStdin">发送</button>
+  </div>
+  <div
+    v-for="group in linKeyGroups"
+    :key="group.label"
+    class="actions key-group"
+  >
+    <span class="hint key-group-label">{{ group.label }}</span>
+    <button v-for="key in group.keys" :key="key" @click="linSendKey(key)">{{ key }}</button>
+  </div>
+  <pre class="py-output">{{ linOutput }}</pre>
+  <p class="hint">
+    Alpine Linux 3.23 + 内核 6.18（QEMU TCG 模拟，arm64），kernel/rootfs/QEMU 全部随 APK
+    离线分发，启动不需要网络。客户机是独立进程：Linux 崩溃（kernel panic / OOM）只杀
+    QEMU，App 不受影响。`apk add &lt;pkg&gt;` 需要 VM 网络（QEMU SLIRP，走宿主网络）。
+  </p>
+</section>
+
+<script>
+async linEnsureListeners() {
+  if (this.linHandles.length) return;
+  // 用 in-flight Promise 防重入：快速双击启动时只注册一套监听器。
+  if (this.linListenersPromise) return this.linListenersPromise;
+  this.linListenersPromise = (async () => {
+    const handles = [];
+    try {
+      handles.push(
+        await Linux.addListener('consoleOutput', (ev) => {
+          this.linAppend(ev.data);
+        }),
+      );
+      handles.push(
+        await Linux.addListener('vmState', (ev) => {
+          this.linState = ev.detail ? `${ev.state} (${ev.detail})` : ev.state;
+        }),
+      );
+      handles.push(
+        await Linux.addListener('vmExited', (ev) => {
+          this.linAppend(
+            `\n[VM 退出] code=${ev.code} uptime=${ev.uptimeMs}ms requested=${ev.requested} reason=${ev.reason}\n`,
+          );
+        }),
+      );
+      handles.push(
+        await Linux.addListener('engineLog', (ev) => {
+          this.linAppend(`[qemu] ${ev.line}\n`);
+        }),
+      );
+      this.linHandles = handles;
+    } catch (error) {
+      // 注册失败时把已经注册的摘掉，避免留下半套监听器
+      for (const h of handles) {
+        try { void h.remove(); } catch (e) { /* ignore */ }
+      }
+      throw error;
+    }
+  })().finally(() => {
+    this.linListenersPromise = null;
+  });
+  return this.linListenersPromise;
+},
+
+/** 所有 Linux 输出都走这里，保证统一的滚动缓冲上限。 */
+linAppend(text) {
+  this.linOutput += text;
+  this.linTrimOutput();
+},
+
+linTrimOutput() {
+  // 控制台会一直涨：超过 60KB 就只留最后 50KB（终端语义本来也是滚动缓冲）
+  if (this.linOutput.length > 60000) this.linOutput = this.linOutput.slice(-50000);
+},
+
+async linShowInfo() {
+  try {
+    this.linInfo = await Linux.getInfo();
+    this.print('Linux 运行时信息', this.linInfo);
+  } catch (error) {
+    this.error('Linux.getInfo', error);
+  }
+},
+
+async linShowStatus() {
+  try {
+    const [status, caps] = await Promise.all([Linux.getStatus(), Linux.getCapabilities()]);
+    this.linState = status.running ? `${status.state} (running)` : status.state;
+    this.print('Linux 状态', { status, caps });
+  } catch (error) {
+    this.error('Linux.getStatus', error);
+  }
+},
+
+async linStart() {
+  try {
+    await this.linEnsureListeners();
+    const caps = await Linux.getCapabilities();
+    if (!caps.supported) {
+      this.linAppend(`\n[不支持] ${(caps.reasons || []).join('; ')}\n`);
+      return;
+    }
+    this.linState = '启动中…';
+    this.linAppend(
+      '\n[启动 VM] 首次启动会先把 kernel/rootfs 解压到 App 私有目录（约 15MB），' +
+      '然后 QEMU 用 TCG 引导 Alpine，真机约 10–20 秒…\n',
+    );
+    const status = await Linux.start({
+      memoryMb: 1024,
+      cpus: 2,
+      rootfsMode: this.linRootfsMode,
+      diskSizeMb: 2048,
+    });
+    this.linState = status.state;
+    this.linAppend('[VM 就绪] 可以直接敲命令（at bottom）或点「执行」\n');
+  } catch (error) {
+    this.linState = '失败';
+    this.linAppend(`\n[启动失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linStop() {
+  try {
+    const status = await Linux.stop({ force: false });
+    this.linState = status.state;
+    this.linAppend('\n[已停止]\n');
+  } catch (error) {
+    this.linAppend(`\n[停止失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linRestart() {
+  try {
+    await this.linEnsureListeners();
+    this.linState = '重启中…';
+    const status = await Linux.restart({
+      memoryMb: 1024,
+      cpus: 2,
+      rootfsMode: this.linRootfsMode,
+      diskSizeMb: 2048,
+    });
+    this.linState = status.state;
+    this.linAppend('\n[VM 已重启]\n');
+  } catch (error) {
+    this.linAppend(`\n[重启失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linSendStdin() {
+  const text = this.linStdinText;
+  if (!text) return;
+  this.linStdinText = '';
+  try {
+    await Linux.write({ data: `${text}\n` });
+  } catch (error) {
+    this.linAppend(`\n[stdin 失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linShareDir() {
+  try {
+    const share = await Linux.getShareDir();
+    this.linInfo = share;
+    this.print('Linux 共享目录', share);
+    this.linAppend(`\n[共享目录] 宿主 ${share.hostPath}  <->  客户机 ${share.guestPath}\n`);
+  } catch (error) {
+    this.error('Linux.getShareDir', error);
+  }
+},
+
+async linSetPortForward() {
+  const host = Number(this.linForwardHost);
+  const guest = Number(this.linForwardGuest);
+  try {
+    const rule = await Linux.setPortForward({ hostPort: host, guestPort: guest });
+    this.linAppend(`\n[端口转发] ${JSON.stringify(rule)}\n`);
+    await this.linListPortForwards();
+  } catch (error) {
+    this.linAppend(`\n[端口转发失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linSetPortForwardEnabled(enabled) {
+  const host = Number(this.linForwardHost);
+  try {
+    const rule = await Linux.setPortForwardEnabled({ hostPort: host, enabled });
+    this.linAppend(`\n[端口转发 ${enabled ? '开启' : '关闭'}] ${JSON.stringify(rule)}\n`);
+  } catch (error) {
+    this.linAppend(`\n[端口转发开关失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linListPortForwards() {
+  try {
+    const list = await Linux.listPortForwards();
+    this.linAppend(`\n[端口转发列表] ${JSON.stringify(list.forwards)}\n`);
+  } catch (error) {
+    this.linAppend(`\n[端口转发列表失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linRemovePortForward() {
+  const host = Number(this.linForwardHost);
+  try {
+    await Linux.removePortForward({ hostPort: host });
+    this.linAppend(`\n[端口转发] 已删除 hostPort=${host}\n`);
+    await this.linListPortForwards();
+  } catch (error) {
+    this.linAppend(`\n[删除端口转发失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linTestPortForward() {
+  const host = Number(this.linForwardHost);
+  const guest = Number(this.linForwardGuest);
+  if (!Number.isInteger(host) || host < 1 || host > 65535 ||
+      !Number.isInteger(guest) || guest < 1 || guest > 65535) {
+    this.linAppend('\n[端口转发测试] hostPort/guestPort 必须是 1..65535\n');
+    return;
+  }
+  if (host === guest) {
+    this.linAppend('\n[端口转发测试] hostPort 不能等于 guestPort\n');
+    return;
+  }
+  try {
+    const status = await Linux.getStatus();
+    if (!status.running) {
+      this.linAppend('\n[端口转发测试] 请先启动 VM\n');
+      return;
+    }
+    // 客户机里的最小 HTTP 服务：每接受一次连接就回一次 200，然后继续监听。
+    // 用 CORS 头让 WebView 的 fetch 能读到响应；用 nc 而不是 httpd，因为
+    // 精简 rootfs 的 busybox 没有 httpd applet。
+    // Content-Length 必须和 body 完全一致；加 Connection: close 并让 nc 在
+    // 1s 空闲后退出，否则 Safari 会按 HTTP/1.1 keep-alive 一直转圈。
+    const command =
+      `(while true; do printf 'HTTP/1.1 200 OK\\r\\n` +
+      `Content-Type: text/plain; charset=utf-8\\r\\n` +
+      `Access-Control-Allow-Origin: *\\r\\nConnection: close\\r\\n` +
+      `Content-Length: 11\\r\\n\\r\\nPORT-FWD-OK' ` +
+      `| nc -l -p ${guest} -w 1; done) >/dev/null 2>&1 & echo PORT_FORWARD_SERVER_STARTED`;
+    const server = await Linux.exec({ command, timeoutMs: 30000 });
+    this.linAppend(`\n[端口转发测试] 客户机服务：${server.stdout.trim()}\n`);
+    const rule = await Linux.setPortForward({ hostPort: host, guestPort: guest });
+    this.linAppend(`[端口转发测试] 规则：${JSON.stringify(rule)}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    try {
+      const response = await fetch(`http://127.0.0.1:${host}/`, { cache: 'no-store' });
+      const text = await response.text();
+      this.linAppend(`[端口转发测试] 宿主访问成功：HTTP ${response.status} ${text}\n`);
+    } catch (error) {
+      this.linAppend(
+        `[端口转发测试] WebView fetch 失败（可能被 ATS/CORS 拦）：` +
+        `${String((error && error.message) || error)}\n` +
+        `  请在宿主浏览器/终端访问 http://127.0.0.1:${host}/\n`,
+      );
+    }
+  } catch (error) {
+    this.linAppend(`\n[端口转发测试失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linSendKey(key) {
+  try {
+    await Linux.sendKey({ key });
+  } catch (error) {
+    this.linAppend(`\n[sendKey ${key} 失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+async linExec() {
+  const command = this.linCommand;
+  if (!command) return;
+  try {
+    await this.linEnsureListeners();
+    const result = await Linux.exec({ command, timeoutMs: 180000 });
+    let summary = `\n[exec code=${result.code} ${result.durationMs}ms${result.timedOut ? ' TIMEOUT' : ''}]`;
+    if (result.stdout) summary += `\n${result.stdout}`;
+    if (result.stderr) summary += `\n[exec stderr]\n${result.stderr}`;
+    this.linAppend(`${summary}\n`);
+  } catch (error) {
+    this.linAppend(`\n[exec 失败] ${String((error && error.message) || error)}\n`);
+  }
+},
+
+linClearOutput() {
+  this.linOutput = '';
+},
+</script>
+```
+
 ---
 
 ## 4. Android 细节
