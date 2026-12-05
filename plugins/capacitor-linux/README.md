@@ -899,6 +899,7 @@ Keychain entitlement，secure-storage 会标记 `skipped`，真机/正常签名�
 | `npm run build:plugins` | 构建所有插件 `dist/` |
 | `npm run verify:ios` | iOS 插件 wiring/方法/包检查 |
 | `npm run audit:plugins` | 结构、jsName、方法数、陈旧引用 |
+| `npm run audit:errors` | 同名方法两端的错误码是否对齐（防止 Android/iOS 漂移） |
 | `VITE_AUTOTEST=1 npm run build` | 构建全量 autotest（App 启动自动跑） |
 | `VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=linux npm run build` | 只跑 Linux 探针 |
 

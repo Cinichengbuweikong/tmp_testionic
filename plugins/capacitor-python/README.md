@@ -884,6 +884,23 @@ npm run verify:ios              # Swift 导出 vs TS 声明
 
 ---
 
+## 错误码速查
+
+| 码 | 何时出现 |
+|---|---|
+| `SESSION_NOT_FOUND` | `exec` / `run` 传入不存在的 `sessionId`（**两端一致**，2026-12-05 对齐） |
+| `SESSION_TERMINATED` | 会话已销毁，或执行期间被 `terminateSession` 打断 |
+| `PYTHON_INIT_FAILED` | `initialize()` 启动解释器失败（Android/iOS 同名，2026-12-05 对齐） |
+| `PYTHON_EXEC_FAILED` | **引擎层**执行异常（不是 Python 业务异常） |
+| `PYTHON_RESULT_PARSE_FAILED` | 引擎返回的结果不是合法 JSON（内部错误） |
+| `WHEEL_*` / `DOWNLOAD_*` | `installWheels` 的下载/解压失败（条目数/体积上限、zip-slip 等） |
+
+> **业务异常**（`raise ValueError(...)`、语法错误）的 `code` 是 **Python 异常类型名**
+> （`ValueError` / `SyntaxError` …），不是 `PYTHON_EXEC_FAILED`；两端行为一致。
+> 这些码也由 `npm run audit:errors` 自动检查两端是否漂移。
+
+---
+
 ## 已知限制
 
 ### Android（原生引擎）

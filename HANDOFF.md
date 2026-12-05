@@ -3395,3 +3395,31 @@ console 上、`reset()` 不等 QEMU 完全退出、`getInfo()` 的 bridge 线程
   写 `/storage/emulated/0/Documents` 必然 EACCES（环境限制，与本轮改动无关）；
 - Android `assembleDebug` 通过；`npm run verify:ios` / `tsc --noEmit` 通过；CI 见 Actions。
 
+---
+
+## 14. 2026-12-05 跨平台错误码审计（新增自动检查）
+
+起因：`native-files.readFile` 在 Android 返回 `NOT_A_FILE`、iOS 返回 `NOT_FOUND`，
+而 README 的错误码表写的是 `NOT_FOUND` / `IS_A_DIRECTORY` —— 典型的"两份实现漂移"。
+
+**修复**：
+
+- `native-files`：Android `readFile` 拆成 `NOT_FOUND`（不存在）/ `IS_A_DIRECTORY`（是目录）；
+  iOS 补上目录检查（之前读目录会落到通用错误）。
+- `python`：Android `exec` / `run` 增加会话预校验（`SESSION_NOT_FOUND`，与 iOS 一致，
+  以前会被包成 `PYTHON_EXEC_FAILED`，`run` 甚至会先 resolve 再发 `sessionError`）；
+  `initialize` 的 `PYTHON_START_FAILED` 改为 `PYTHON_INIT_FAILED`（与 iOS 一致）；
+  README 补了"错误码速查"表。
+
+**新增自动检查 `npm run audit:errors`**（`scripts/audit-error-codes.mjs`）：
+
+- 按**方法**切开 Android/Swift，收集 `call.reject("CODE: ...")` / `call.reject(msg, "CODE")` /
+  `throw XxxError("CODE: ...")` 里的错误码，对比同名方法两端是否重叠；
+- 完全没有交集 → ⚠️（`--strict` 时 exit 1）；部分交集 → 提示；一端无码（helper 产生）→ 跳过；
+- 已知的"同名但语义不同"用脚本内 `ALLOW` 白名单标注原因（目前只有 `linux.restart`）；
+- 已串进 `npm run audit:plugins`（非 strict），CI 需要更严格时加 `--strict` 即可。
+
+**回归**：真机 `exec(bad session)` / `run(bad session)` → `SESSION_NOT_FOUND`；
+`native-files` 三种情况（缺失/目录/正常）验证通过；`npm run audit:plugins` 通过；
+`verify:android`（模拟器）PASS；CI 见 Actions。
+

@@ -6,13 +6,14 @@
     "prebuild": "npm run build:plugins",
     "build": "vite build",
     "build:plugins": "node scripts/build-plugins.mjs",
-    "audit:plugins": "node scripts/audit-plugins.mjs",
+    "audit:plugins": "node scripts/audit-plugins.mjs && node scripts/audit-error-codes.mjs",
     "preview": "vite preview --port 4173",
     "android:sync": "cap sync android",
     "android:deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-android.ps1",
     "verify:android": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-android.ps1",
     "verify:ios": "node scripts/verify-ios.mjs",
-    "python:runtime": "node plugins/capacitor-python/scripts/fetch-python-runtime.mjs"
+    "python:runtime": "node plugins/capacitor-python/scripts/fetch-python-runtime.mjs",
+    "audit:errors": "node scripts/audit-error-codes.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",

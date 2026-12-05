@@ -73,7 +73,7 @@ public class PythonPlugin extends Plugin {
                 ret.put("sdkInt", Build.VERSION.SDK_INT);
                 call.resolve(ret);
             } catch (Exception error) {
-                call.reject("PYTHON_START_FAILED: " + error.getMessage(), error);
+                call.reject("PYTHON_INIT_FAILED: " + error.getMessage(), "PYTHON_INIT_FAILED", error);
             }
         });
     }
@@ -166,6 +166,12 @@ public class PythonPlugin extends Plugin {
             call.reject("sessionId is required");
             return;
         }
+        // 和 iOS 对齐：会话不存在时立刻 SESSION_NOT_FOUND，而不是等到 worker 里
+        // 被包成 PYTHON_EXEC_FAILED（两端错误码不一致会让调用方难以统一处理）。
+        if (!PythonEngine.hasSession(sessionId)) {
+            call.reject("SESSION_NOT_FOUND: " + sessionId, "SESSION_NOT_FOUND");
+            return;
+        }
         String executionId = "exec-" + sequence.incrementAndGet();
         PythonEngine.EXECUTOR.execute(() -> {
             try {
@@ -198,6 +204,10 @@ public class PythonPlugin extends Plugin {
         String code = call.getString("code", "");
         if (sessionId == null) {
             call.reject("sessionId is required");
+            return;
+        }
+        if (!PythonEngine.hasSession(sessionId)) {
+            call.reject("SESSION_NOT_FOUND: " + sessionId, "SESSION_NOT_FOUND");
             return;
         }
         String executionId = call.getString("executionId", "run-" + sequence.incrementAndGet());

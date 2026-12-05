@@ -92,6 +92,11 @@ final class PythonEngine {
         return session;
     }
 
+    /** 会话是否存在（用于在执行前快速拒绝，和 iOS 的 guard 对齐）。 */
+    static boolean hasSession(String sessionId) {
+        return sessionId != null && SESSIONS.containsKey(sessionId);
+    }
+
     static PythonSession require(String sessionId) {
         PythonSession session = SESSIONS.get(sessionId);
         if (session == null) {
