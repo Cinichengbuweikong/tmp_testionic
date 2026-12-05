@@ -59,7 +59,12 @@ foreach ($device in $Devices) {
     if ($obj.out.deviceInfo -match '"model":\s*"([^"]+)"') { $model = $Matches[1] }
 
     if ($obj.ok) {
-        $summary += [pscustomobject]@{ Device = $device; Result = 'PASS'; Detail = "platform=$($obj.out.platform) model=$model" }
+        $skipNote = ''
+        if ($obj.skipped -and $obj.skipped.Count -gt 0) {
+            $skipNote = ' | skipped: ' + ($obj.skipped -join '; ')
+            Write-Host "[$device] SKIP $skipNote" -ForegroundColor DarkYellow
+        }
+        $summary += [pscustomobject]@{ Device = $device; Result = 'PASS'; Detail = "platform=$($obj.out.platform) model=$model$skipNote" }
     } else {
         $summary += [pscustomobject]@{ Device = $device; Result = 'FAIL'; Detail = "failed: $($obj.failures -join ', ')" }
         Write-Host $raw -ForegroundColor Yellow

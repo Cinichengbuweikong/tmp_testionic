@@ -947,6 +947,12 @@ const part = await fetch(`${http.baseUrl}/download?path=paper.pdf`, {
 > 关于 iOS：`capacitor://localhost/_capacitor_file_/...` 的 `fetch` / `<img>` / `<script>` 已由 iOS CI 的 autotest 验证通过；
 > **Range 行为未单独断言**，需要精确 Range 时同样建议用 data-channel。
 
+> **测试页「一键自检」的输出怎么读**：它会打印 `rangeOk` / `rangeEndIgnored` / `rangeBody`。
+> 在 Capacitor 8.6.0 上 **`rangeOk:false` 是预期结果**（就是上面坑 1：服务端返回了
+> `start` 之后的全部字节，正文不等于请求的那 12 字节），`rangeEndIgnored:true` 是同一
+> 原因的显式标记。这个自检真正要保证的是 `fetchOk` / `imageOk` / `scriptOk`，
+> 不要因为 `rangeOk:false` 认为插件回归。
+
 还有一个 Capacitor.js 自己的坑:
 ...文档的示例里写的是 http://localhost/_capacitor_file_/... ，但实测（Capacitor 8.6.0）生成的是 https://localhost/_capacitor_file_/... （iOS 是 capacitor://localhost/_capacitor_file_/...）。以实际输出为准——我们 README 里记的是实测值。
 ---
