@@ -546,9 +546,11 @@ async function runLinuxOnlyProbe() {
       const guestPort = 28081;
       const server = await Linux.exec({
         command:
-          `(while true; do printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n` +
-          `Connection: close\r\nContent-Length: 11\r\n\r\nPORT_FWD_OK' ` +
-          `| nc -l -p ${guestPort} -w 1; done) >/dev/null 2>&1 & ` +
+          // ⚠️ nc 的 stdin 要撑住（sleep），否则它发完就关连接，客户端会看到
+          // "connection closed" —— 这是测试脚本的坑，不是端口转发的问题。
+          `(while true; do { printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n` +
+          `Connection: close\r\nContent-Length: 11\r\n\r\nPORT_FWD_OK'; sleep 3; } ` +
+          `| nc -l -p ${guestPort}; done) >/dev/null 2>&1 & ` +
           `echo PORT_FORWARD_SERVER_STARTED`,
         timeoutMs: 30000,
       });
@@ -562,8 +564,10 @@ async function runLinuxOnlyProbe() {
         const resp = await fetch(`http://127.0.0.1:${hostPort}/`, { cache: 'no-store' });
         out.portForward.httpStatus = resp.status;
         out.portForward.body = (await resp.text()).slice(0, 64);
+        out.portForward.ok = resp.status === 200 && (out.portForward.body || '').indexOf('PORT_FWD_OK') >= 0;
       } catch (err) {
         out.portForward.fetchError = String((err && err.message) || err);
+        out.portForward.ok = false;
       }
 
       out.portForward.list = (await Linux.listPortForwards()).forwards;
@@ -696,6 +700,50 @@ async function runLinuxOnlyProbe() {
     out.modes = { error: String((err && err.message) || err).slice(0, 200) };
   }
   step('modes-done');
+
+  // ---- 给 CI 的宿主侧 curl 留一条真正可用的转发（WebView 里的 fetch 可能被
+  //      混合内容策略拦，不能代表插件；宿主 curl 才是数据面的可靠验证） ----
+  step('ci-forward-begin');
+  try {
+    await Linux.exec({
+      command:
+        `pkill -f 'nc -l -p 28081' 2>/dev/null; ` +
+        `(while true; do { printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n` +
+        `Connection: close\r\nContent-Length: 11\r\n\r\nPORT_FWD_OK'; sleep 3; } ` +
+        `| nc -l -p 28081; done) >/dev/null 2>&1 & echo SERVER_UP`,
+      timeoutMs: 30000,
+    });
+    out.ciPortForward = await Linux.setPortForward({ hostPort: 28090, guestPort: 28081 });
+    out.ciPortForwardRule = (await Linux.listPortForwards()).forwards;
+    console.log('PLUGIN_CI_FORWARD ' + JSON.stringify({
+      rule: out.ciPortForwardRule,
+      hint: 'host: curl -sS http://127.0.0.1:28090/',
+    }).slice(0, 300));
+  } catch (err) {
+    out.ciPortForward = { error: String((err && err.message) || err).slice(0, 160) };
+  }
+  step('ci-forward-done');
+
+  // ---- 汇总：CI 用 out.ok 判定通过与否 ----
+  try {
+    const checks = {
+      exec: !!out.exec && out.exec.code === 0,
+      mirror: !!(out.mirror && out.mirror.set && out.mirror.set.applied === true
+        && out.mirror.reset && out.mirror.reset.configured === false),
+      persistence: !!(out.persistence && out.persistence.ok === true),
+      modes: !!(out.modes && out.modes.ram && out.modes.disk
+        && out.modes.ram.running === true && out.modes.disk.running === true
+        && out.modes.ram.exec && out.modes.disk.exec),
+      network: !!(out.apkDns && out.apkDns.installCode === 0),
+      share: !!(out.share && out.share.available === true),
+    };
+    out.checks = checks;
+    out.ok = Object.keys(checks).every((k) => checks[k] === true);
+    console.log('PLUGIN_CHECKS ' + JSON.stringify(checks));
+  } catch (err) {
+    out.ok = false;
+    out.checksError = String((err && err.message) || err);
+  }
 
   step('all-done');
   out.console = chunks.join('').slice(-3000);
@@ -2331,7 +2379,12 @@ export default {
     if (probeMode === 'linux') {
       const onlyResults = { ok: true, platform: Capacitor.getPlatform(), only: 'linux' };
       try {
-        onlyResults.linuxIos = await runLinuxOnlyProbe();
+        const probe = await runLinuxOnlyProbe();
+        onlyResults.linuxIos = probe;
+        if (probe && probe.ok === false) {
+          onlyResults.ok = false;
+          onlyResults.failedChecks = probe.checks || null;
+        }
       } catch (err) {
         onlyResults.ok = false;
         onlyResults.linuxIos = { fatal: String((err && err.message) || err) };

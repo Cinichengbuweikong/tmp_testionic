@@ -379,6 +379,25 @@ jobs:
                   print('::error::' + key.upper() + '|' + text[-900:])
           PY
 
+      # 端口转发的**数据面**必须从宿主侧验证：WebView 里的 fetch 到 http://127.0.0.1
+      # 可能被混合内容 / ATS 策略拦，那不代表插件坏了。autotest 结束时探针会留一条
+      # host:28090 → guest:28081 的规则和一个 nc 服务器。
+      - name: Verify port-forward data plane (host curl)
+        run: |
+          set -uo pipefail
+          ok=0
+          for i in 1 2 3 4 5; do
+            body=$(curl -sS --max-time 8 http://127.0.0.1:28090/ 2>/dev/null || true)
+            echo "attempt ${i}: ${body:0:80}"
+            if printf '%s' "$body" | grep -q PORT_FWD_OK; then ok=1; break; fi
+            sleep 3
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::PORT_FORWARD|宿主 curl 拿不到 PORT_FWD_OK（数据面不通）"
+            exit 1
+          fi
+          echo "port forward data plane OK"
+
       - name: Upload simulator artifacts
         if: always()
         uses: actions/upload-artifact@v4
