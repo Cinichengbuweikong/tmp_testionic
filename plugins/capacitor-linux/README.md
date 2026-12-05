@@ -243,6 +243,19 @@ const caps = await Linux.getCapabilities();
 
 iOS 首次启动会自动解包 rootfs；第二次启动复用 `ish-root`。已 boot 后**不要再换 rootfs**。
 
+#### iOS 的 `rootfsMode`
+
+iOS 是**进程内**模拟（iSH realfs）：客户机 `/` 就是 App `Documents/linuxvm/ish-root/` 这个宿主目录，
+没有独立的磁盘镜像，所以：
+
+- `start({ rootfsMode: 'ram' })` 与 `start({ rootfsMode: 'disk' })` **都能正常启动**，
+  但 `status.rootfsMode` 恒为 `"disk"`、`persistence` 恒为 `"disk"`（数据本来就在宿主文件系统里，重启 App 也在）；
+- 想要"每次全新"的效果用 `reset({ deleteRootfs: true })`（需在 App 重启后执行，见 3.8）；
+- `diskSizeMb` / `memoryMb` / `cpus` 在 iOS 上被忽略。
+
+> CI 会分别用 `ram` / `disk` 两种参数各启动一次并跑 `exec`，确认两种入参都不报错
+> （`.github/workflows/ios.yml`，结果里 `linuxIos.modes`）。
+
 ### 3.3 `stop()` / `restart()`
 
 - Android：`stop()` 先 `poweroff`，8 秒不退再杀；`restart()` 重启 VM 进程。
