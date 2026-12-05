@@ -397,8 +397,13 @@ public class LinuxVm {
                     Log.w(TAG, "ignoring out-of-range forwardPorts entry: " + rule);
                     continue;
                 }
+                // 同一个宿主端口出现两次时 QEMU 的第二条 hostfwd 会绑不上（甚至会
+                // 让启动失败），这里保留第一条、后面的忽略并记日志。
+                if (!seenHostPorts.add(hostPort)) {
+                    Log.w(TAG, "ignoring duplicate forwardPorts host port: " + rule);
+                    continue;
+                }
                 sb.append(",hostfwd=tcp:127.0.0.1:").append(hostPort).append("-:").append(guestPort);
-                seenHostPorts.add(hostPort);
             } catch (NumberFormatException e) {
                 Log.w(TAG, "ignoring non-numeric forwardPorts entry: " + rule);
             }

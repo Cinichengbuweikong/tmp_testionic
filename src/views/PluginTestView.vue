@@ -644,6 +644,27 @@ async function runLinuxOnlyProbe() {
   } finally {
     try { await handle.remove(); } catch (e) { /* ignore */ }
   }
+  // ---- 中断后立刻 exec（回归保护：Android 修过的同类问题，iOS 也要稳） ----
+  step('interrupt-begin');
+  try {
+    out.interrupt = {};
+    const p = Linux.exec({ command: 'sleep 30', timeoutMs: 90000 });
+    await new Promise((r) => setTimeout(r, 1200));
+    await Linux.sendKey({ key: 'ctrl+c' });
+    const r = await p;
+    const after = await Linux.exec({ command: 'echo AFTER-$((4+4))', timeoutMs: 30000 });
+    out.interrupt = {
+      code: r.code,
+      interrupted: r.interrupted,
+      afterCode: after.code,
+      afterOut: (after.stdout || '').trim(),
+    };
+    console.log('PLUGIN_INTERRUPT ' + JSON.stringify(out.interrupt));
+  } catch (err) {
+    out.interrupt = { error: String((err && err.message) || err).slice(0, 200) };
+  }
+  step('interrupt-done');
+
   // ---- apk 源 API（两个平台语义一致） ----
   step('mirror-begin');
   try {
@@ -728,6 +749,9 @@ async function runLinuxOnlyProbe() {
   try {
     const checks = {
       exec: !!out.exec && out.exec.code === 0,
+      interrupt: !!(out.interrupt && out.interrupt.interrupted === true
+        && out.interrupt.afterCode === 0
+        && (out.interrupt.afterOut || '').indexOf('AFTER-8') >= 0),
       mirror: !!(out.mirror && out.mirror.set && out.mirror.set.applied === true
         && out.mirror.reset && out.mirror.reset.configured === false),
       persistence: !!(out.persistence && out.persistence.ok === true),

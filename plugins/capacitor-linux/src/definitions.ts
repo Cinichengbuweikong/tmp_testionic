@@ -6,9 +6,9 @@
  * - 客户机是独立进程：Linux 崩溃（kernel panic / OOM / 死循环）只杀 QEMU，不连累 App；
  * - 控制台是真实的串口（/dev/ttyAMA0），所以 stdin/stdout/stderr 是**流式**的，
  *   运行中的程序（node、python、vi…）都能正常交互；
- * - `/dev/ttyAMA1` 是第二条串口，专门承载 `exec()` 的 stderr，用来把 stdout 和 stderr
- *   分成两条独立的流；
- * - iOS 目前不支持（Apple 不允许 JIT/fork，需要把解释器级内核移植进来，见 README「iOS 路线」）。
+ * - `exec()` 在 Android 上走 9p 文件通道（宿主写请求文件、客户机 exec-agent 执行并回写），
+ *   与 tty 完全解耦 —— Ctrl-C / 超时都不会把交互 shell 带死；iOS 则用常驻 shell 的标记协议；
+ * - 两端都支持：iOS 用进程内的 iSH-ARM64 引擎（realfs，客户机 `/` 就是宿主目录）。
  */
 
 /** VM 生命周期状态。 */
@@ -149,6 +149,8 @@ export interface LinuxStartOptions {
    *   之后 `switch_root` 到磁盘。**整块盘都是持久的**：`apk add` 的包、改过的文件、
    *   家目录全部保留；代价是首次启动多花约 1 分钟、占 `diskSizeMb` 存储。
    *
+   * iOS 忽略这个参数（永远是 realfs/disk 形态）。
+   *
    * 这就是"为什么不能把 rootfs 解压到 App 可写目录再启动"的答案：**能**，
    * 而且 `'disk'` 就是这么做的——注意客户机要的是**块设备/ext4**（QEMU 用 virtio-blk
    * 提供），不是宿主目录；宿主目录那种方案是 9p（可以直接 `getShareDir()` 看到）。
@@ -174,7 +176,8 @@ export interface LinuxStartOptions {
    * 例：客户机里 `python3 -m http.server 8000`，然后
    * `start({ forwardPorts: '8080:8000' })` → 宿主 `http://127.0.0.1:8080` 就能访问。
    *
-   * iOS 不支持（iSH 的网络栈与宿主隔离，需要另写 Swift 桥，见 README）。
+   * **仅 Android**：iOS 请在启动后用 `setPortForward({ hostPort, guestPort })` 建规则
+   * （iOS 侧是宿主进程内的 TCP 代理，支持 enable/disable/remove）。
    */
   forwardPorts?: string;
 }

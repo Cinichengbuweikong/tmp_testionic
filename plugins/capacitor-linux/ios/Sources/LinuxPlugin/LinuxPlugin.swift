@@ -1038,7 +1038,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         // 标记 + 命令 + 退出码标记，一次性写进 shell 的 stdin（pty）。
         // 每个标记后面都带 \n：shell 的 stdout 现在是 tty（行缓冲），
         // 不带换行的 printf 会留在客户机的 stdio 缓冲里，exec 永远等不到结束标记。
-        let wrapped = "printf '\\037B\(id)\\037\\n'; { \(command) ; } ; printf '\\037E\(id):%s\\037\\n' \"$?\"\n"
+        // 用**子 shell** `( ... )` 而不是花括号 `{ ... }`：
+        //  - `exec('exit')` 不会杀掉常驻交互 shell（Android 侧也是子 shell 语义）；
+        //  - `cd` / `export` 不会泄漏到下一次 exec，两个平台行为一致。
+        let wrapped = "printf '\\037B\(id)\\037\\n'; ( \(command) ) ; printf '\\037E\(id):%s\\037\\n' \"$?\"\n"
         let bytes = Array(wrapped.utf8)
         // exec 的包装命令行会被 shell 的行编辑器回显：先登记，让 ShellSink 把它从终端输出里吞掉。
         // （用户自己 write()/sendKey 的输入不登记，所以照常回显。）
