@@ -640,6 +640,63 @@ async function runLinuxOnlyProbe() {
   } finally {
     try { await handle.remove(); } catch (e) { /* ignore */ }
   }
+  // ---- apk 源 API（两个平台语义一致） ----
+  step('mirror-begin');
+  try {
+    out.mirror = {};
+    out.mirror.before = await Linux.getApkMirror();
+    out.mirror.set = await Linux.setApkMirror({ url: 'https://mirrors.tuna.tsinghua.edu.cn/alpine' });
+    const repos = await Linux.exec({ command: 'cat /etc/apk/repositories 2>/dev/null', timeoutMs: 30000 });
+    out.mirror.repos = (repos.stdout || '').replace(/\n/g, ' | ').trim().slice(0, 200);
+    out.mirror.reset = await Linux.setApkMirror({});
+    const repos2 = await Linux.exec({ command: 'cat /etc/apk/repositories 2>/dev/null', timeoutMs: 30000 });
+    out.mirror.reposAfterReset = (repos2.stdout || '').replace(/\n/g, ' | ').trim().slice(0, 200);
+    console.log('PLUGIN_MIRROR_E2E ' + JSON.stringify(out.mirror).slice(0, 700));
+  } catch (err) {
+    out.mirror = { error: String((err && err.message) || err).slice(0, 200) };
+  }
+  step('mirror-done');
+
+  // ---- 重启后持久化（iOS 只有 disk/realfs，Android 由 rootfsMode 决定） ----
+  step('persist-begin');
+  try {
+    out.persistence = {};
+    const write = await Linux.exec({
+      command: 'mkdir -p /root/capinux-test && echo PERSIST-$((7+7)) > /root/capinux-test/marker && cat /root/capinux-test/marker',
+      timeoutMs: 30000,
+    });
+    out.persistence.before = (write.stdout || '').trim();
+    await Linux.restart({ bootTimeoutMs: 180000 });
+    const read = await Linux.exec({ command: 'cat /root/capinux-test/marker 2>/dev/null', timeoutMs: 60000 });
+    out.persistence.afterRestart = (read.stdout || '').trim();
+    out.persistence.ok = out.persistence.afterRestart.indexOf('PERSIST-14') >= 0;
+    console.log('PLUGIN_PERSIST ' + JSON.stringify(out.persistence));
+  } catch (err) {
+    out.persistence = { error: String((err && err.message) || err).slice(0, 200) };
+  }
+  step('persist-done');
+
+  // ---- ram / disk 两种启动参数（iOS 忽略 rootfsMode，但必须都能正常启动） ----
+  step('modes-begin');
+  try {
+    out.modes = {};
+    for (const mode of ['ram', 'disk']) {
+      await Linux.stop();
+      const st = await Linux.start({ rootfsMode: mode, bootTimeoutMs: 180000 });
+      const ping = await Linux.exec({ command: `echo MODE-${mode}-$((1+1))`, timeoutMs: 60000 });
+      out.modes[mode] = {
+        running: st.running,
+        state: st.state,
+        reportedMode: st.rootfsMode,
+        exec: (ping.stdout || '').trim(),
+      };
+    }
+    console.log('PLUGIN_MODES_IOS ' + JSON.stringify(out.modes).slice(0, 600));
+  } catch (err) {
+    out.modes = { error: String((err && err.message) || err).slice(0, 200) };
+  }
+  step('modes-done');
+
   step('all-done');
   out.console = chunks.join('').slice(-3000);
   return out;

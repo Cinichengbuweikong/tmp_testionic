@@ -33,6 +33,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getCapabilities", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setApkMirror", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getApkMirror", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "start", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "restart", returnType: CAPPluginReturnPromise),
@@ -240,7 +242,9 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         // 并发 start 的保护：boot 在串行队列上跑，重复调用必须早退，
         // 否则第二个 call 会覆盖状态、并把 boot.log 清掉。
         if state == "starting" {
-            call.reject("ALREADY_RUNNING: state=\(state)", "ALREADY_RUNNING")
+            // 与 Android 的 BUSY_STARTING 对齐（之前这里用的是 ALREADY_RUNNING，
+            // 语义不对：VM 还没起来，只是正在启动）。
+            call.reject("BUSY_STARTING: state=\(state)", "BUSY_STARTING")
             return
         }
         if state == "running" && capish_shell_pid_wrapper() > 0 {
@@ -347,6 +351,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
             // rootfs 就绪后补 DNS（apk 在线安装 python3 等依赖它）
             LinuxPlugin.ensureGuestResolvConf(rootDir)
+            // 之前用 setApkMirror() 存过源的话，这里在每次 boot 后重新应用一次
+            _ = self.applyApkMirror()
 
             // 共享目录：<Documents>/linuxvm/share ↔ 客户机 /mnt/host（realfs 挂载）
             let shareDir = linuxDir.appendingPathComponent("share")
@@ -739,6 +745,108 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// 设置/更新一条端口转发：宿主 `127.0.0.1:hostPort` → 客户机 `127.0.0.1:guestPort`。
     /// `enabled` 默认 true。已存在的 hostPort 会覆盖（先停旧的再建新的）。
+    // -------------------------------------------------------------- apk mirror
+
+    private var linuxDirURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("linuxvm")
+    }
+
+    /// realfs 的客户机 `/`（iSH 的 root 就是这个宿主目录）。
+    private var guestRootURL: URL { linuxDirURL.appendingPathComponent("ish-root") }
+
+    private var mirrorConfigURL: URL { linuxDirURL.appendingPathComponent(".capinux-mirror") }
+
+    /// 读当前的 apk 源配置（不访问客户机，纯宿主文件）。
+    @objc func getApkMirror(_ call: CAPPluginCall) {
+        call.resolve(apkMirrorPayload())
+    }
+
+    /// 设置 apk 源。iOS 是 realfs（客户机 `/` = 宿主 `ish-root/`），所以直接写
+    /// `<root>/etc/apk/repositories`，无需 9p；配置同时存一份在 `linuxvm/.capinux-mirror`，
+    /// 下次 start() 时会自动重新应用。
+    @objc func setApkMirror(_ call: CAPPluginCall) {
+        let url = call.getString("url")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = (call.getArray("lines", String.self) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: linuxDirURL, withIntermediateDirectories: true)
+        if !lines.isEmpty {
+            try? (lines.joined(separator: "\n") + "\n")
+                .write(to: mirrorConfigURL, atomically: true, encoding: .utf8)
+        } else if let url = url, !url.isEmpty {
+            try? (url + "\n").write(to: mirrorConfigURL, atomically: true, encoding: .utf8)
+        } else {
+            try? fm.removeItem(at: mirrorConfigURL)
+        }
+        let applied = applyApkMirror()
+        var ret = apkMirrorPayload()
+        ret["applied"] = applied
+        call.resolve(ret)
+    }
+
+    private func apkMirrorLines() -> [String] {
+        guard let text = try? String(contentsOf: mirrorConfigURL, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func apkMirrorPayload() -> [String: Any] {
+        let lines = apkMirrorLines()
+        return [
+            "url": lines.count == 1 ? lines[0] : NSNull(),
+            "lines": lines,
+            "configured": !lines.isEmpty,
+        ]
+    }
+
+    /// 客户机 `/etc/alpine-release` → `v3.23`（用于把 base URL 展开成 main/community）。
+    private func alpineBranch() -> String {
+        let release = guestRootURL.appendingPathComponent("etc/alpine-release")
+        if let text = try? String(contentsOf: release, encoding: .utf8) {
+            let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".")
+            if parts.count >= 2 { return "v\(parts[0]).\(parts[1])" }
+        }
+        return "v3.23"
+    }
+
+    /// 把配置写进客户机；rootfs 还没解包时返回 false（等 start() 时再应用）。
+    @discardableResult
+    private func applyApkMirror() -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: guestRootURL.path) else { return false }
+        let repos = guestRootURL.appendingPathComponent("etc/apk/repositories")
+        let lines = apkMirrorLines()
+        do {
+            if lines.isEmpty {
+                // 恢复出厂默认源（构建时写进 rootfs 的那份）
+                let fallback = guestRootURL.appendingPathComponent("etc/capinux/repositories.default")
+                if let text = try? String(contentsOf: fallback, encoding: .utf8) {
+                    try text.write(to: repos, atomically: true, encoding: .utf8)
+                } else {
+                    let branch = alpineBranch()
+                    let text = "https://dl-cdn.alpinelinux.org/alpine/\(branch)/main\n"
+                        + "https://dl-cdn.alpinelinux.org/alpine/\(branch)/community\n"
+                    try text.write(to: repos, atomically: true, encoding: .utf8)
+                }
+            } else if lines.count > 1 {
+                try (lines.joined(separator: "\n") + "\n")
+                    .write(to: repos, atomically: true, encoding: .utf8)
+            } else {
+                let base = lines[0].hasSuffix("/") ? String(lines[0].dropLast()) : lines[0]
+                let branch = alpineBranch()
+                let text = "\(base)/\(branch)/main\n\(base)/\(branch)/community\n"
+                try text.write(to: repos, atomically: true, encoding: .utf8)
+            }
+            return true
+        } catch {
+            capishLog("applyApkMirror failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     @objc func setPortForward(_ call: CAPPluginCall) {
         guard let host = validPort(call.getInt("hostPort", 0)),
               let guest = validPort(call.getInt("guestPort", 0)) else {
@@ -1179,7 +1287,9 @@ final class ShellSink {
         lock.unlock()
 
         if payload.isEmpty { return }
-        if let plugin = plugin {
+        // 与 Android 对齐：exec() 运行期间的输出归 exec 所有，**不再**进 consoleOutput。
+        // （否则终端 UI 会把 exec 的输出重复显示，两个平台的语义也不一致。）
+        if c == nil, let plugin = plugin {
             DispatchQueue.main.async {
                 plugin.emitConsole(data: payload, isStderr: isStderr)
             }

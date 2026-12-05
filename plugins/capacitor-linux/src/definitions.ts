@@ -493,6 +493,21 @@ export interface LinuxPlugin {
    * Android 走 QEMU user-net 的 hostfwd（QEMU monitor 动态增删）；
    * iOS 用宿主侧 TCP 代理转发到 iSH 的 guest loopback。
    */
+  /**
+   * 设置 apk 源（国内镜像可改善 `apk add` 的网络耗时）。
+   *
+   * - `url`：base 地址，客户机自动展开成 `<base>/v<major.minor>/main` 与 `.../community`
+   * - `lines`：完整的多行 repositories 内容
+   * - 两者都不传：恢复出厂默认源
+   *
+   * 配置持久化（Android 在 9p 共享目录、iOS 在 Documents/linuxvm），
+   * ram / disk 两种模式重启后都生效；VM 运行中立即生效。
+   */
+  setApkMirror(options?: LinuxApkMirrorOptions): Promise<LinuxApkMirrorResult>;
+
+  /** 读当前 apk 源配置（不会访问客户机）。 */
+  getApkMirror(): Promise<LinuxApkMirror>;
+
   setPortForward(options: LinuxPortForwardOptions): Promise<LinuxPortForwardRule>;
 
   /** 开启/关闭一条已存在的端口转发规则。 */
@@ -568,27 +583,4 @@ export interface LinuxPlugin {
    */
   /** 移除某个事件的全部监听器（桥内置）。 */
   removeAllListeners(): Promise<void>;
-}
-
-/**
- * Android 专属扩展：apk 源切换。
- *
- * iOS 端没有实现（iSH 的 rootfs 是宿主目录，换源语义不同），调用会抛
- * Capacitor 的 "not implemented"。这里用**接口合并**挂到 {@link LinuxPlugin} 上，
- * 而不是写进主接口 —— 否则 `npm run verify:ios` 的 TS↔Swift 对齐检查会误报。
- */
-export interface LinuxPlugin {
-  /**
-   * 设置 apk 源（国内镜像可显著改善 `apk add` 的网络耗时）。
-   *
-   * - `url`：base 地址，客户机自动展开成 `<base>/v<major.minor>/main` 与 `.../community`
-   * - `lines`：完整的多行 repositories 内容
-   * - 两者都不传：恢复出厂默认源
-   *
-   * 配置存在 9p 共享目录，ram / disk 两种模式重启后都生效；VM 运行中立即生效。
-   */
-  setApkMirror(options?: LinuxApkMirrorOptions): Promise<LinuxApkMirrorResult>;
-
-  /** 读当前 apk 源配置（不会访问客户机）。 */
-  getApkMirror(): Promise<LinuxApkMirror>;
 }

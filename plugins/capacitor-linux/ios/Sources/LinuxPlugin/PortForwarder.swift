@@ -34,6 +34,11 @@ final class PortForwarder {
     private var started = false
     /// `.cancelled` 状态回调：stop() 用它等端口真正释放后再返回，避免紧接 bind 同一端口。
     private var cancelledSignal: (() -> Void)?
+    /// `isRunning` 用锁保护，**不能**用 queue.sync：如果从 queue 内部（状态回调）调用会死锁。
+    private let stateLock = NSLock()
+    private var runningFlag = false
+    /// start() 的失败原因由监听回调写入、调用线程读取，需要加锁（否则是数据竞争）。
+    private var startFailure: Error?
 
     /// 监听/连接失败时回调（在内部队列上）。
     var onError: ((String) -> Void)?
@@ -44,7 +49,9 @@ final class PortForwarder {
     }
 
     var isRunning: Bool {
-        queue.sync { started && listener != nil }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return runningFlag
     }
 
     /// 启动 listener，并等待它进入 `.ready`。失败/超时会清理 listener 后抛出。
@@ -58,7 +65,6 @@ final class PortForwarder {
             ])
         }
         let ready = DispatchSemaphore(value: 0)
-        var startError: Error?
         try queue.sync {
             if started { ready.signal(); return }
             let parameters = NWParameters.tcp
@@ -71,7 +77,9 @@ final class PortForwarder {
                 case .ready:
                     ready.signal()
                 case .failed(let error):
-                    startError = error
+                    self.stateLock.lock()
+                    self.startFailure = error
+                    self.stateLock.unlock()
                     self.onError?("PORT_FORWARD_LISTEN_FAILED: \(error.localizedDescription)")
                     self.stopLocked()
                     ready.signal()
@@ -89,6 +97,9 @@ final class PortForwarder {
             listener.start(queue: queue)
             self.listener = listener
             started = true
+            stateLock.lock()
+            runningFlag = true
+            stateLock.unlock()
         }
         if ready.wait(timeout: .now() + 2) == .timedOut {
             stop()
@@ -96,9 +107,13 @@ final class PortForwarder {
                 NSLocalizedDescriptionKey: "PORT_FORWARD_TIMEOUT: 端口 \(hostPort) 2s 内未就绪"
             ])
         }
-        if let startError = startError {
+        stateLock.lock()
+        let failure = startFailure
+        startFailure = nil
+        stateLock.unlock()
+        if let failure = failure {
             stop()
-            throw startError
+            throw failure
         }
     }
 
@@ -137,6 +152,9 @@ final class PortForwarder {
         }
         pairs.removeAll()
         started = false
+        stateLock.lock()
+        runningFlag = false
+        stateLock.unlock()
     }
 
     // MARK: - 连接转发
@@ -165,18 +183,29 @@ final class PortForwarder {
     }
 
     /// 单方向搬运：读到数据就写给对端；EOF/错误时关闭整对连接。
-    /// 注意这是递归调用 receive，Network.framework 不会自动持续读。
+    ///
+    /// **背压**：只有 `send` 完成之后才继续 `receive`。之前是收到就立刻再读，
+    /// 生产者快、消费者慢时会不停把数据堆进 Network.framework 的内存里。
     private func pump(from: NWConnection, to: NWConnection, key: ObjectIdentifier) {
         from.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { return }
-            if let data = data, !data.isEmpty {
-                to.send(content: data, completion: .contentProcessed { _ in })
-            }
-            if isComplete || error != nil {
-                self.closePair(key)
+            let finished = isComplete || error != nil
+            guard let data = data, !data.isEmpty else {
+                if finished {
+                    self.closePair(key)
+                } else {
+                    self.pump(from: from, to: to, key: key)
+                }
                 return
             }
-            self.pump(from: from, to: to, key: key)
+            to.send(content: data, completion: .contentProcessed { [weak self] sendError in
+                guard let self else { return }
+                if sendError != nil || finished {
+                    self.closePair(key)
+                    return
+                }
+                self.pump(from: from, to: to, key: key)
+            })
         }
     }
 

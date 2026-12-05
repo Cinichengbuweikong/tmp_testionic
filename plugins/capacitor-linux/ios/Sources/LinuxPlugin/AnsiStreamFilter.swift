@@ -98,12 +98,19 @@ final class AnsiStreamFilter {
                 // ESC + 中间字节(0x20–0x2f) + 终止字节(0x30–0x7e)，例如 ESC ( B
                 if next.value >= 0x20 && next.value <= 0x2f {
                     var j = i + 2
+                    while j < chars.count, chars[j].value >= 0x20, chars[j].value <= 0x2f {
+                        j += 1
+                    }
                     guard j < chars.count else {
                         pending = String(String.UnicodeScalarView(chars[start...]))
                         break
                     }
-                    j += 1
-                    i = j
+                    // 终止字节不合法（不在 0x30–0x7e）：只吞掉 ESC，剩下的当普通文本
+                    if chars[j].value < 0x30 || chars[j].value > 0x7e {
+                        i += 1
+                        continue
+                    }
+                    i = j + 1
                     continue
                 }
 
@@ -138,7 +145,8 @@ final class AnsiStreamFilter {
                 continue
             }
             if c.value == 0x08 { // 退格：删掉前一个字符（按 Character，emoji 不会被切一半）
-                if !out.isEmpty {
+                // 不要吃掉换行：终端里 `xx\b` 只回退一个可打印字符，跨行回退会把行结构弄乱
+                if let last = out.last, last != "\n" {
                     out.removeLast()
                 }
                 i += 1

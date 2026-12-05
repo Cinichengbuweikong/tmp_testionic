@@ -572,7 +572,7 @@ await Linux.reset({ deleteRootfs: false, deleteDisk: true });
 - `getStatus()`：`state`、`running`、`shellPid`/`pid`、`startedAt`、`uptimeMs`、`memoryMb`、
   `cpus`、`persistence`、`lastError` 等；iOS 没有 `vmState` 事件，需要轮询。
 
-### 3.10 apk 源（`setApkMirror` / `getApkMirror`）—— 仅 Android
+### 3.10 apk 源（`setApkMirror` / `getApkMirror`）
 
 客户机默认用官方 CDN（`dl-cdn.alpinelinux.org`）。国内网络下 `apk update` / `apk add`
 会很慢，这里可以换成任意镜像：
@@ -600,11 +600,36 @@ const cur = await Linux.getApkMirror();
 - 配置写在**9p 共享目录**的 `.capinux-mirror` 里，所以 **ram / disk 两种模式重启后都保留**，
   客户机开机时会自动应用（`/etc/capinux/apply-mirror.sh`）；
 - 虚拟机没启动时也可以调用，只是存配置（`applied:false`）；
-- 恢复默认源用 `setApkMirror({})`。
+- 恢复默认源用 `setApkMirror({})`；
+- 平台差异：Android 写到 9p 共享目录再由客户机开机应用；iOS 是 realfs（客户机 `/` 就是宿主
+  `ish-root/`），直接写 `<root>/etc/apk/repositories`，同样在每次 `start()` 后自动重新应用。
 
-> ⚠️ 实测提醒：`apk update` 的耗时**主要不是下载**，而是 TCG 模拟下解析 APKINDEX 的 CPU 开销
-> （默认源 ~50s、清华镜像 ~59s，差别不大）。换源对"网络慢/被墙"最有用；
-> 想要二次安装快，用 **disk 模式**（索引和包都留在磁盘上，重启后不用重新 update）。
+#### 为什么 `apk add` 这么慢（实测数据，arm64 真机）
+
+```
+apk update                        54.6 s
+apk add --no-cache python3       110.9 s   → OK: 50.2 MiB in 33 packages
+apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
+```
+
+原因按影响从大到小：
+
+| 原因 | 说明 |
+|---|---|
+| **客户机是纯软件模拟（QEMU TCG）** | 每条指令都要解释执行，解 gzip / 校验 sha256 / 写文件这些 CPU 活在 arm64 手机上慢 10–30 倍 |
+| **APKINDEX 解析** | `apk update` 要解压并解析 main + community 两个索引（~1 万条包），这一步几乎全是 CPU，所以换镜像也快不了（镜像 58.7s vs 默认 50.1s） |
+| **包体积** | `python3` 连依赖 33 个包 / 50 MiB，`file` 18 MiB；下载只占其中一小部分 |
+| **`--no-cache` 每次都重新拉索引** | ram 模式下索引不落盘，每次 `apk add --no-cache` 都要重新 `update` |
+| **首次启动解包 rootfs** | disk 模式第一次启动要 mkfs + 解包（~1 分钟），之后不再重复 |
+
+**怎么变快**
+
+1. 用 **disk 模式**（`start({ rootfsMode: 'disk' })`）：索引和包都在磁盘上，
+   后续 `apk add` 不再重新 `apk update`，重启也保留；
+2. 不需要最新索引时用 `apk add`（不带 `--no-cache`），命中缓存更快；
+3. 网络慢/被墙时用 `setApkMirror()` 换国内镜像（对下载阶段有效，解析阶段无解）；
+4. 大包（`python3`、`gcc` 等）预留 1–3 分钟，别当它卡死；
+5. 真要频繁装包，建议在 disk 模式下一次性装好再日常使用。
 
 ### 3.10 事件
 
