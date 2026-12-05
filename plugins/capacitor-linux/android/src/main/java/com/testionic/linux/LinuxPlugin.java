@@ -336,7 +336,13 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         }
         vm.ioWorker().execute(() -> {
             try {
-                vm.write(bytes);
+                // 最多等 5s：客户机不读控制台（前台跑着长命令、或粘贴了很大一段）时
+                // socket 写会阻塞；超时按文档返回 WRITE_PARTIAL，数据仍在后台继续写。
+                if (!vm.writeConsole(bytes, 5000)) {
+                    call.reject("WRITE_PARTIAL: 客户机没有及时消费控制台（" + bytes.length
+                            + " 字节），写入仍在后台继续", "WRITE_PARTIAL");
+                    return;
+                }
                 call.resolve();
             } catch (Exception e) {
                 call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "WRITE_FAILED");
@@ -480,7 +486,10 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         vm.ioWorker().execute(() -> {
             try {
                 for (int i = 0; i < repeat; i++) {
-                    vm.write(bytes);
+                    if (!vm.writeConsole(bytes, 2000)) {
+                        call.reject("WRITE_PARTIAL: 客户机没有及时消费控制台（按键）", "WRITE_PARTIAL");
+                        return;
+                    }
                     if (repeat > 1) {
                         // Give the guest time to react (e.g. arrow keys in a TUI);
                         // otherwise every repeat lands as one burst.

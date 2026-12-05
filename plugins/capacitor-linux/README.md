@@ -272,6 +272,23 @@ iOS 是**进程内**模拟（iSH realfs）：客户机 `/` 就是 App `Documents
 - **这是最快、也是最常用的执行方式**（真机实测 `echo` 往返 15–36ms、`ls` 225ms）；
   与 `exec()` 的延迟差异和原因见 [3.5 末尾](#延迟write终端vs-execapi--务必分清)。
 
+#### 大段写入（粘贴脚本 / 灌数据）与 `WRITE_PARTIAL`
+
+控制台 socket 写是**阻塞**的：客户机不消费时（前台跑着长命令、或一次贴了很大一段），
+写会卡住。两端都做了有界处理：
+
+| 平台 | 行为 |
+|---|---|
+| Android | 写入放到**专用写线程**，`write()` 最多等 **5s**、`sendKey()` 每次最多 **2s**；超时 reject `WRITE_PARTIAL`，**数据仍在后台继续写**（不丢） |
+| iOS | C 层循环写，客户机不消费时最多等 **~0.5s**，返回已写字节数 → reject `WRITE_PARTIAL`；**剩余部分丢弃**（需要重发） |
+
+实测（Android 真机，1 MiB 灌进不读控制台的客户机）：
+`{"ok":false,"err":"WRITE_PARTIAL…","ms":5095}` —— 5.1s 返回，不再把 ioWorker 卡死；
+随后 `stop()` 正常（3s 内 poweroff 写不出去就强杀 QEMU）。
+
+> 建议：单次 `write()` 不要超过几十 KB；大段内容分块写，并在收到 `WRITE_PARTIAL`
+> 时从"已写字节数"（Android 的 `written` 字段）/ 自行切分的位置继续。
+
 #### `sendKey({ key, repeat? })`
 
 | 分组 | 键 |

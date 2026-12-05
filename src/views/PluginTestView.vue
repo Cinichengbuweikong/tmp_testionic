@@ -644,6 +644,27 @@ async function runLinuxOnlyProbe() {
   } finally {
     try { await handle.remove(); } catch (e) { /* ignore */ }
   }
+  // ---- 大段写入必须有界（不能像 Android 旧实现那样把调用线程卡死） ----
+  step('bulk-begin');
+  try {
+    const big = 'y'.repeat(256 * 1024);
+    const t0 = Date.now();
+    let res;
+    try {
+      res = await Promise.race([
+        Linux.write({ data: big }).then(() => ({ ok: true })),
+        new Promise((r) => setTimeout(() => r({ timedOut: true }), 8000)),
+      ]);
+    } catch (err) {
+      res = { partial: String((err && err.message) || err).slice(0, 120) };
+    }
+    out.bulkWrite = { ...res, ms: Date.now() - t0 };
+    console.log('PLUGIN_BULK_WRITE ' + JSON.stringify(out.bulkWrite));
+  } catch (err) {
+    out.bulkWrite = { error: String((err && err.message) || err).slice(0, 160) };
+  }
+  step('bulk-done');
+
   // ---- 中断后立刻 exec（回归保护：Android 修过的同类问题，iOS 也要稳） ----
   step('interrupt-begin');
   try {
@@ -749,6 +770,7 @@ async function runLinuxOnlyProbe() {
   try {
     const checks = {
       exec: !!out.exec && out.exec.code === 0,
+      bulkWrite: !!(out.bulkWrite && out.bulkWrite.timedOut !== true),
       interrupt: !!(out.interrupt && out.interrupt.interrupted === true
         && out.interrupt.afterCode === 0
         && (out.interrupt.afterOut || '').indexOf('AFTER-8') >= 0),
@@ -2118,6 +2140,60 @@ async function runDisk2Probe() {
   return { done: true };
 }
 
+
+/** 大段写入的健壮性（VITE_AUTOTEST_ONLY=bulk）：write() 会不会阻塞 ioWorker / 卡住 stop()。 */
+async function runBulkProbe() {
+  const log = (k, v) => {
+    const body = typeof v === 'string' ? v : JSON.stringify(v);
+    console.log('PLUGIN_BULK ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 460));
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const race = (p, ms, tag) =>
+    Promise.race([
+      p.then((v) => ({ tag, ok: true, v })).catch((e) => ({ tag, ok: false, err: String((e && e.message) || e).slice(0, 100) })),
+      sleep(ms).then(() => ({ tag, timedOut: true })),
+    ]);
+
+  try {
+    await Linux.start({ bootTimeoutMs: 180000 });
+  } catch (e) {
+    log('start_ERROR', String((e && e.message) || e));
+    return { fatal: true };
+  }
+
+  // 让客户机不去读控制台（sleep 期间没有进程读 tty），再把 1MB 灌进控制台：
+  // 如果 QEMU chardev 不缓冲，宿主 socket 写会阻塞 -> ioWorker 卡死 -> stop() 也卡。
+  try {
+    await Linux.exec({ command: 'sleep 120', timeoutMs: 10000 });
+  } catch (e) {
+    // exec 会等到超时（10s）——这里故意不等它，用 fire-and-forget
+  }
+  await sleep(500);
+
+  const big = 'x'.repeat(1024 * 1024);   // 1 MiB
+  const t0 = Date.now();
+  const w = await race(Linux.write({ data: big }), 12000, 'write-1mb');
+  log('1.write_1mb', { ...w, ms: Date.now() - t0 });
+
+  await sleep(300);
+  const t1 = Date.now();
+  const st = await race(Linux.stop(), 15000, 'stop-graceful');
+  log('2.stop_after_big_write', { ...st, ms: Date.now() - t1 });
+
+  // 再启动一次，确认还能用
+  try {
+    const t2 = Date.now();
+    await Linux.start({ bootTimeoutMs: 180000 });
+    const r = await Linux.exec({ command: 'echo BULK-RECOVER-$((2+3))', timeoutMs: 30000 });
+    log('3.recover', { code: r.code, out: (r.stdout || '').trim(), ms: Date.now() - t2 });
+  } catch (e) {
+    log('3.recover_ERROR', String((e && e.message) || e).slice(0, 160));
+  }
+
+  log('DONE', {});
+  return { done: true };
+}
+
 export default {
   data() {
     return {
@@ -2280,6 +2356,17 @@ export default {
         console.log('PLUGIN_DIAG2 done ' + JSON.stringify(r));
       } catch (err) {
         console.log('PLUGIN_DIAG2 fatal ' + String((err && err.message) || err));
+      }
+      return;
+    }
+
+    // 大段写入健壮性：VITE_AUTOTEST_ONLY=bulk
+    if (probeMode === 'bulk') {
+      try {
+        const r = await runBulkProbe();
+        console.log('PLUGIN_BULK done ' + JSON.stringify(r));
+      } catch (err) {
+        console.log('PLUGIN_BULK fatal ' + String((err && err.message) || err));
       }
       return;
     }

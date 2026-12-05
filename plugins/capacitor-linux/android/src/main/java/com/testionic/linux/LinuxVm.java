@@ -1074,6 +1074,55 @@ public class LinuxVm {
 
     // --------------------------------------------------------------------- I/O
 
+    /**
+     * 控制台写入专用的单线程执行器。
+     *
+     * <p>为什么需要：写 socket 是**阻塞**的。客户机不读控制台时（例如前台在跑
+     * `sleep 60`，或者一次粘贴了 1MB），QEMU 的 chardev 缓冲塞满后 socket 写会一直阻塞，
+     * 把 ioWorker 卡死 —— 连带 `stop()` 的 poweroff 也写不出去（实测 1MB 写入 12s 未返回）。
+     *
+     * <p>所以所有控制台写入都提交到这个线程，调用方只等一个有上限的时间：
+     * 超时就返回 false（调用方报 `WRITE_PARTIAL`），数据仍在后台继续写、不会丢。
+     */
+    private final ExecutorService consoleWriter = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "caphinux-console-writer");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /**
+     * 写控制台并最多等待 {@code timeoutMs}。
+     *
+     * @return true = 已经写完；false = 超时（写入仍在后台继续，可能稍后完成）
+     */
+    public boolean writeConsole(byte[] data, long timeoutMs) throws IOException {
+        if (!isRunning()) {
+            throw new IllegalStateException("VM_NOT_RUNNING");
+        }
+        java.util.concurrent.Future<?> future = consoleWriter.submit(() -> {
+            try {
+                write(data);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        try {
+            future.get(Math.max(100, timeoutMs), TimeUnit.MILLISECONDS);
+            return true;
+        } catch (java.util.concurrent.TimeoutException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException && cause.getCause() instanceof IOException) {
+                throw (IOException) cause.getCause();
+            }
+            throw new IOException(String.valueOf(cause), cause);
+        }
+    }
+
     /** Writes raw bytes to the guest console (what a user types in a terminal). */
     public void write(byte[] data) throws IOException {
         if (!isRunning()) {
@@ -1451,12 +1500,19 @@ public class LinuxVm {
             killProcess();
             return;
         }
+        boolean wrote = false;
         try {
             // `sync` first: with rootfsMode 'disk' an unclean poweroff leaves the ext4
             // journal dirty and the next boot pays for a replay (measured ~20s).
-            write("sync; poweroff -f\n".getBytes(StandardCharsets.UTF_8));
+            // 用 writeConsole 带超时：客户机不读控制台时不至于把 stop() 一起卡死。
+            wrote = writeConsole("sync; poweroff -f\n".getBytes(StandardCharsets.UTF_8), 3000);
         } catch (Exception e) {
             Log.w(TAG, "poweroff write failed: " + e.getMessage());
+        }
+        if (!wrote) {
+            Log.w(TAG, "poweroff could not be written in 3s (console busy), killing qemu");
+            killProcess();
+            return;
         }
         try {
             if (p != null && !waitForTimeout(p, 8000)) {
