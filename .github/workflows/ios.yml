@@ -259,10 +259,31 @@ jobs:
           done
           sleep 2
 
+          # ---- 端口转发数据面：必须在 App 还活着时从宿主侧验证 ----
+          # （WebView 里的 fetch 到 http://127.0.0.1 可能被混合内容/ATS 策略拦，
+          #   不能代表插件；探测脚本结束时留了一条 host:28090 → guest:28081 的规则）
+          pf_ok=0
+          for i in 1 2 3 4 5; do
+            body=$(curl -sS --max-time 8 http://127.0.0.1:28090/ 2>/dev/null || true)
+            echo "pf attempt ${i}: $(printf '%s' "$body" | head -c 60)"
+            if printf '%s' "$body" | grep -q PORT_FWD_OK; then pf_ok=1; break; fi
+            sleep 2
+          done
+          if [ "$pf_ok" -ne 1 ]; then
+            echo "::error::PORT_FORWARD|宿主 curl 拿不到 PORT_FWD_OK（数据面不通）"
+          else
+            echo "port forward data plane OK"
+          fi
+
           xcrun simctl io "$UDID" screenshot ios-launch.png || true
           # 不要 wait: simctl launch --console-pty 会一直挂着（App 还活着），wait 会把 step 拖到超时
           kill "$LAUNCH_PID" 2>/dev/null || true
           sleep 1
+          # 端口转发数据面失败的话，现在才退出（先让上面的诊断日志都打印出来）
+          if [ "${pf_ok:-0}" -ne 1 ]; then
+            echo "::error::PORT_FORWARD|port-forward data plane check failed"
+            exit 1
+          fi
 
           echo "----- simulator console (tail) -----"
           tail -n 100 sim-console.log || true
@@ -378,25 +399,6 @@ jobs:
                   text = json.dumps(data[key], ensure_ascii=False)
                   print('::error::' + key.upper() + '|' + text[-900:])
           PY
-
-      # 端口转发的**数据面**必须从宿主侧验证：WebView 里的 fetch 到 http://127.0.0.1
-      # 可能被混合内容 / ATS 策略拦，那不代表插件坏了。autotest 结束时探针会留一条
-      # host:28090 → guest:28081 的规则和一个 nc 服务器。
-      - name: Verify port-forward data plane (host curl)
-        run: |
-          set -uo pipefail
-          ok=0
-          for i in 1 2 3 4 5; do
-            body=$(curl -sS --max-time 8 http://127.0.0.1:28090/ 2>/dev/null || true)
-            echo "attempt ${i}: ${body:0:80}"
-            if printf '%s' "$body" | grep -q PORT_FWD_OK; then ok=1; break; fi
-            sleep 3
-          done
-          if [ "$ok" -ne 1 ]; then
-            echo "::error::PORT_FORWARD|宿主 curl 拿不到 PORT_FWD_OK（数据面不通）"
-            exit 1
-          fi
-          echo "port forward data plane OK"
 
       - name: Upload simulator artifacts
         if: always()
