@@ -1084,11 +1084,19 @@ public class LinuxVm {
      * <p>所以所有控制台写入都提交到这个线程，调用方只等一个有上限的时间：
      * 超时就返回 false（调用方报 `WRITE_PARTIAL`），数据仍在后台继续写、不会丢。
      */
-    private final ExecutorService consoleWriter = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "caphinux-console-writer");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService consoleWriter = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS,
+            new java.util.concurrent.LinkedBlockingQueue<Runnable>(4),
+            r -> {
+                Thread t = new Thread(r, "caphinux-console-writer");
+                t.setDaemon(true);
+                return t;
+            },
+            // 队列满 = 客户机长期不消费；直接拒绝，调用方报 WRITE_PARTIAL，
+            // 而不是把大段数据无限堆在内存里。
+            (r, executor) -> {
+                throw new java.util.concurrent.RejectedExecutionException("console writer busy");
+            });
 
     /**
      * 写控制台并最多等待 {@code timeoutMs}。
@@ -1099,13 +1107,18 @@ public class LinuxVm {
         if (!isRunning()) {
             throw new IllegalStateException("VM_NOT_RUNNING");
         }
-        java.util.concurrent.Future<?> future = consoleWriter.submit(() -> {
-            try {
-                write(data);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-        });
+        final java.util.concurrent.Future<?> future;
+        try {
+            future = consoleWriter.submit(() -> {
+                try {
+                    write(data);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            return false;
+        }
         try {
             future.get(Math.max(100, timeoutMs), TimeUnit.MILLISECONDS);
             return true;

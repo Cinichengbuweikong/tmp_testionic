@@ -54,12 +54,24 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     /// 调用者线程上。如果借用 GCD 的全局池线程，那条线程之后可能被用来跑别的任务，
     /// 语义会很脏。固定一条自己的线程，既干净也不占用池线程。
     private let bootQueue = DispatchQueue(label: "com.testionic.capinux.boot", qos: .userInitiated)
-    private var state = "stopped" {
-        didSet {
-            // 状态变化自动发 `vmState`（与 Android 对齐）。用 didSet 而不是在十几个
-            // 赋值点手写 notify：漏一处 UI 就会不同步。
-            guard oldValue != state else { return }
-            notifyListeners("vmState", data: ["state": state])
+    /// VM 状态。线程安全（bridge 线程会读、boot 线程会写），变化时自动发 `vmState`。
+    /// 用锁保护的计算属性而不是 didSet：后者在跨线程读写 `state` 时是数据竞争。
+    private let stateLock = NSLock()
+    private var stateValue = "stopped"
+    private var state: String {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return stateValue
+        }
+        set {
+            stateLock.lock()
+            let changed = stateValue != newValue
+            stateValue = newValue
+            stateLock.unlock()
+            if changed {
+                notifyListeners("vmState", data: ["state": newValue])
+            }
         }
     }
     private var startedAt: Date?
@@ -183,9 +195,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let extracted = FileManager.default.fileExists(
             atPath: docs.appendingPathComponent("linuxvm/ish-root").path)
         let bundled = LinuxPlugin.findBundledRootfs() != nil
-        // 与 getStatus() 保持一致，但**不改写** state：这里可能跑在 bridge 线程，
-        // 而 boot 线程也在写 state（数据竞争）。只计算对外展示的有效状态。
-        let infoState = (state == "running" && capish_shell_pid_wrapper() <= 0) ? "stopped" : state
+        // 与 getStatus() 保持一致（state 的读写都有锁，跨线程安全）
+        if state == "running" && capish_shell_pid_wrapper() <= 0 {
+            state = "stopped"
+        }
+        let infoState = state
         call.resolve([
             "supported": available,
             "distribution": "alpine",
@@ -210,9 +224,14 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     private func statusPayload() -> [String: Any] {
         // shell 可能已经被外部杀掉（guest 崩溃/进程退出），不要还报 running。
         let shellPid = capish_shell_pid_wrapper()
-        // 不要把 state 改成 stopped：getStatus 可能在 bridge 线程调用，和 boot 线程
-        // 的 state 写入构成数据竞争。只计算"对外的有效状态"。
-        let effectiveState = (state == "running" && shellPid <= 0) ? "stopped" : state
+        // shell 可能已被外部杀掉（guest 崩溃/进程退出）：置 stopped 并让 vmState 通知出去。
+        // state 的 setter 有锁，从 bridge 线程改也是安全的。
+        if state == "running" && shellPid <= 0 {
+            state = "stopped"
+        }
+        let effectiveState = state
+        // forwardRules 由 forwardQueue 写，这里必须加锁读快照（map 时锁已释放）。
+        let rules = withRules { Array(forwardRules.values) }
         var payload: [String: Any] = [
             "state": effectiveState,
             "running": shellPid > 0,
@@ -222,9 +241,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             "stderrTty": "",
             "persistence": "disk",
             "shellPid": Int(shellPid),
-            "portForwards": forwardRules.values
-                .sorted { $0.hostPort < $1.hostPort }
-                .map(forwardRuleDict)
+            "portForwards": rules
         ]
         if let startedAt = startedAt {
             payload["startedAt"] = Int(startedAt.timeIntervalSince1970 * 1000)
