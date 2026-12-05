@@ -19,6 +19,16 @@ const router = new VueRouter({
       component: () => import('../views/PluginTestView.vue')
     },
     {
+      path: '/python',
+      name: 'python-playground',
+      component: () => import('../views/PythonPlayground.vue')
+    },
+    {
+      path: '/terminal',
+      name: 'terminal-playground',
+      component: () => import('../views/TerminalPlayground.vue')
+    },
+    {
       path: '/about',
       name: 'about',
       // route level code-splitting

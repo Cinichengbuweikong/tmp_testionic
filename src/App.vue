@@ -5,12 +5,30 @@ export default {
   components: {
     HelloWorld,
   },
+  computed: {
+    // 体验页（Python / 终端）要全屏，不显示这个演示用的头部
+    fullscreenPage() {
+      return this.$route.name === 'python-playground' || this.$route.name === 'terminal-playground';
+    },
+  },
+  watch: {
+    fullscreenPage: {
+      immediate: true,
+      handler(v) {
+        // 演示壳的 body 是 flex 居中 + #app 有 grid/padding，体验页需要解除
+        document.body.classList.toggle('app-playground', !!v);
+      },
+    },
+  },
+  beforeDestroy() {
+    document.body.classList.remove('app-playground');
+  },
 };
 </script>
 
 <template>
-  <div id="app">
-    <header>
+  <div id="app" :class="{ 'app-fullscreen': fullscreenPage }">
+    <header v-if="!fullscreenPage">
       <img alt="Vue logo" class="logo" src="@/assets/logo.svg" width="125" height="125" />
 
       <div class="wrapper">
@@ -18,8 +36,10 @@ export default {
 
         <nav>
           <router-link to="/">Home</router-link>
-          <router-link to="/about">About</router-link>
+          <router-link to="/python">Python</router-link>
+          <router-link to="/terminal">Terminal</router-link>
           <router-link to="/plugin-test">Plugin Test</router-link>
+          <router-link to="/about">About</router-link>
         </nav>
       </div>
     </header>
@@ -89,5 +109,23 @@ nav a:first-of-type {
     padding: 1rem 0;
     margin-top: 1rem;
   }
+}
+</style>
+
+<style>
+/* Python / 终端体验页：解除演示壳的居中布局与宽度限制，让页面占满整屏 */
+body.app-playground {
+  display: block;
+  place-items: initial;
+  margin: 0;
+  overflow: hidden;
+}
+#app.app-fullscreen {
+  max-width: none;
+  width: 100%;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  display: block;
 }
 </style>

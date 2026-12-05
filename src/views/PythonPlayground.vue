@@ -1,0 +1,523 @@
+<template>
+  <div class="pg">
+    <header class="bar">
+      <h1>Python 实验台</h1>
+      <router-link class="navlink" to="/">← 首页</router-link>
+      <router-link class="navlink" to="/terminal">Linux 终端 →</router-link>
+      <span class="chip" :class="stateClass">{{ stateText }}</span>
+      <span class="meta">{{ engineText }}</span>
+      <span class="spacer" />
+      <select v-model="preset" class="sel" @change="loadPreset">
+        <option value="">示例…</option>
+        <option v-for="(p, i) in presets" :key="i" :value="String(i)">{{ p.name }}</option>
+      </select>
+      <button class="btn" :disabled="busy" @click="newSession">新会话</button>
+      <button class="btn" :disabled="!sessionId" @click="terminate">终止</button>
+      <button class="btn" @click="clearOutput">清空</button>
+      <button class="btn primary" :disabled="running || !ready" @click="run">
+        {{ running ? '运行中…' : '▶ 运行 (Ctrl+Enter)' }}
+      </button>
+    </header>
+
+    <main class="split">
+      <section class="editor-pane">
+        <div id="py-editor" ref="editorHost" class="editor-host" />
+      </section>
+
+      <section ref="outPane" class="out-pane">
+        <div v-if="!chunks.length" class="empty">
+          右上角「运行」执行代码；打印会实时出现在这里。<br />
+          支持 <code>input()</code>：下方输入一行后点「发送 stdin」。
+        </div>
+        <template v-for="(c, i) in chunks">
+          <div :key="'d' + i" v-if="c.kind === 'divider'" class="divider">{{ c.text }}</div>
+          <pre :key="'c' + i" v-else class="chunk" :class="c.kind">{{ c.text }}</pre>
+        </template>
+        <div v-if="running" class="running">… 正在执行</div>
+      </section>
+    </main>
+
+    <footer class="bar foot">
+      <span class="prompt-label">stdin</span>
+      <input
+        v-model="stdinText"
+        class="input"
+        :disabled="!sessionId"
+        placeholder="给 input() 发送一行（回车发送）"
+        @keydown.enter="sendStdin"
+      />
+      <button class="btn" :disabled="!sessionId" @click="sendStdin">发送 stdin</button>
+      <span class="spacer" />
+      <span class="meta">{{ statusLine }}</span>
+    </footer>
+  </div>
+</template>
+
+<script>
+import { Capacitor } from '@capacitor/core';
+import { Python } from 'capacitor-python';
+import { initEditor } from 'capacitor-python/editor';
+
+const DEFAULT_CODE = `# 欢迎！Ctrl/Cmd+Enter 运行
+name = 'Capacitor Python'
+print('hello,', name)
+
+for i in range(3):
+    print('tick', i)
+
+1 + 1
+`;
+
+const PRESETS = [
+  {
+    name: '入门：print / 表达式',
+    code: `print('hello from CPython')\n\nx = 6 * 7\nx\n`,
+  },
+  {
+    name: '流式输出（for + sleep）',
+    code: `import time\n\nfor i in range(5):\n    print('tick', i, flush=True)\n    time.sleep(0.4)\n\n'done'\n`,
+  },
+  {
+    name: 'input() 交互（阻塞 stdin）',
+    code: `name = input('你叫什么？ ')\nprint('你好，' + name)\n`,
+  },
+  {
+    name: '捕获异常（traceback）',
+    code: `def boom():\n    raise ValueError('演示异常')\n\nboom()\n`,
+  },
+  {
+    name: '多行结果 + repr',
+    code: `data = {'a': 1, 'b': [2, 3]}\ndata\n`,
+  },
+  {
+    name: '标准库：json / math',
+    code: `import json, math\n\nprint(json.dumps({'pi': math.pi}, ensure_ascii=False))\n[f for f in range(1, 6)]\n`,
+  },
+];
+
+export default {
+  name: 'PythonPlayground',
+  data() {
+    return {
+      code: DEFAULT_CODE,
+      preset: '',
+      chunks: [],
+      running: false,
+      busy: false,
+      ready: false,
+      sessionId: '',
+      sessionState: 'idle',
+      pythonVersion: '',
+      engineName: '',
+      stdinText: '',
+      lastDurationMs: 0,
+      listeners: [],
+      editor: null,
+      tickTimer: null,
+    };
+  },
+  computed: {
+    presets() {
+      return PRESETS;
+    },
+    stateText() {
+      if (!this.ready) return this.busy ? '初始化中' : '未初始化';
+      return this.sessionState || 'idle';
+    },
+    stateClass() {
+      const s = this.sessionState;
+      if (s === 'running') return 'busy';
+      if (s === 'error') return 'error';
+      if (s === 'terminated') return 'off';
+      return 'ok';
+    },
+    engineText() {
+      const bits = [];
+      if (this.engineName) bits.push(this.engineName);
+      if (this.pythonVersion) bits.push('CPython ' + this.pythonVersion);
+      if (!bits.length) bits.push(Capacitor.getPlatform());
+      return bits.join(' · ');
+    },
+    statusLine() {
+      if (this.running) return '执行中…';
+      if (!this.sessionId) return '尚未创建会话';
+      return (
+        '会话 ' +
+        this.sessionId +
+        (this.lastDurationMs ? ` · 上次 ${this.lastDurationMs} ms` : '')
+      );
+    },
+  },
+  async mounted() {
+    // 编辑器（CodeMirror 6，Python 高亮 + 自动缩进）
+    this.editor = initEditor('#py-editor', {
+      value: this.code,
+      theme: 'dark',
+      height: '100%',
+      placeholder: '# 在这里写 Python…',
+      onRun: () => this.run(),
+      onChange: (v) => {
+        this.code = v;
+      },
+    });
+
+    await this.initSession();
+  },
+  beforeDestroy() {
+    if (this.tickTimer) clearInterval(this.tickTimer);
+    this.detachListeners();
+    if (this.editor) {
+      this.editor.destroy();
+      this.editor = null;
+    }
+  },
+  methods: {
+    async initSession() {
+      if (!Capacitor.isNativePlatform()) {
+        this.push('chunk error', '当前平台没有原生 Python 引擎（Web 端会走 Pyodide，本页未启用）。');
+        return;
+      }
+      this.busy = true;
+      try {
+        const info = await Python.initialize();
+        this.engineName = info && info.engine ? info.engine : 'native';
+        if (info && info.version) this.pythonVersion = info.version;
+        const native = await Python.getInfo().catch(() => null);
+        if (native && native.pythonVersion) this.pythonVersion = native.pythonVersion;
+        await this.newSession();
+        this.ready = true;
+      } catch (err) {
+        this.push('chunk error', '初始化失败：' + this.errText(err));
+      } finally {
+        this.busy = false;
+      }
+    },
+    attachListeners() {
+      this.detachListeners();
+      const sid = () => this.sessionId;
+      this.listeners.push(
+        Python.addListener('sessionOutput', (e) => {
+          if (e.sessionId !== sid()) return;
+          this.push(e.stream === 'stderr' ? 'chunk stderr' : 'chunk stdout', e.data);
+        }),
+        Python.addListener('sessionState', (e) => {
+          if (e.sessionId !== sid()) return;
+          this.sessionState = e.state;
+        }),
+        Python.addListener('sessionError', (e) => {
+          if (e.sessionId !== sid()) return;
+          const tb = e.traceback ? '\n' + e.traceback : '';
+          this.push('chunk error', `${e.type}: ${e.message}${tb}`);
+        })
+      );
+    },
+    detachListeners() {
+      for (const l of this.listeners) {
+        try {
+          l.remove();
+        } catch (e) {
+          /* ignore */
+        }
+      }
+      this.listeners = [];
+    },
+    async newSession() {
+      if (this.busy) return;
+      this.busy = true;
+      try {
+        if (this.session) {
+          try {
+            await this.session.terminate();
+          } catch (e) {
+            /* ignore */
+          }
+        }
+        this.session = await Python.createSession({ name: 'playground' });
+        this.sessionId = this.session.sessionId;
+        this.sessionState = this.session.state || 'idle';
+        this.pythonVersion = this.session.pythonVersion || this.pythonVersion;
+        this.attachListeners();
+        this.push('divider', `新会话 ${this.sessionId}（${this.session.pythonVersion || 'CPython'}）`);
+      } catch (err) {
+        this.push('chunk error', '创建会话失败：' + this.errText(err));
+      } finally {
+        this.busy = false;
+      }
+    },
+    async terminate() {
+      if (!this.session) return;
+      try {
+        await this.session.terminate();
+        this.sessionState = 'terminated';
+        this.push('divider', '会话已终止');
+      } catch (err) {
+        this.push('chunk error', '终止失败：' + this.errText(err));
+      }
+    },
+    loadPreset() {
+      const idx = Number(this.preset);
+      if (Number.isNaN(idx) || !PRESETS[idx]) return;
+      this.code = PRESETS[idx].code;
+      if (this.editor) this.editor.setValue(this.code);
+      this.preset = '';
+      if (this.editor) this.editor.focus();
+    },
+    async run() {
+      if (this.running) return;
+      if (!this.session) {
+        await this.newSession();
+        if (!this.session) return;
+      }
+      const code = this.editor ? this.editor.getValue() : this.code;
+      if (!code.trim()) {
+        this.push('chunk error', '（没有代码可运行）');
+        return;
+      }
+      this.running = true;
+      const started = performance.now();
+      const before = this.chunks.length;
+      this.push('divider', '▶ 运行 ' + new Date().toLocaleTimeString());
+      try {
+        const res = await this.session.exec(code, 120000);
+        // 某些平台（Web/降级）输出只在返回值里：监听器没产出时补上
+        if (this.chunks.length === before + 1) {
+          const out = [];
+          if (res && res.stdout) out.push(res.stdout);
+          if (res && res.stderr) out.push(res.stderr);
+          if (out.length) this.push('chunk stdout', out.join(''));
+        }
+        if (res && res.result !== null && res.result !== undefined) {
+          this.push('chunk result', '→ ' + res.result);
+        }
+        this.sessionState = 'idle';
+      } catch (err) {
+        const msg = this.errText(err);
+        // 原生会以 Python 异常类型作为 code 返回，错误信息里已含类型
+        if (!this.chunks.slice(before).some((c) => c.kind === 'chunk error')) {
+          this.push('chunk error', msg);
+        }
+      } finally {
+        this.lastDurationMs = Math.round(performance.now() - started);
+        this.running = false;
+        this.scrollToEnd();
+      }
+    },
+    sendStdin() {
+      const text = this.stdinText;
+      if (!this.session) {
+        this.push('chunk error', '没有会话，无法发送 stdin');
+        return;
+      }
+      const data = text === '' ? '\n' : text + '\n';
+      this.session.writeStdin(data).catch((err) => {
+        this.push('chunk error', 'stdin 发送失败：' + this.errText(err));
+      });
+      this.push('chunk stdin', '⏎ ' + (text === '' ? '（空行）' : text));
+      this.stdinText = '';
+      if (this.editor) this.editor.focus();
+    },
+    clearOutput() {
+      this.chunks = [];
+    },
+    push(kind, text) {
+      // divider 单独成块；其它输出按“流”合并，避免同一行的分块被拆成多行
+      if (kind === 'divider') {
+        this.chunks.push({ kind: 'divider', text });
+      } else {
+        const k = kind.replace('chunk ', '');
+        const last = this.chunks[this.chunks.length - 1];
+        if (last && last.kind === k) {
+          last.text += text;
+        } else {
+          this.chunks.push({ kind: k, text });
+        }
+      }
+      this.scrollToEnd();
+    },
+    scrollToEnd() {
+      this.$nextTick(() => {
+        const pane = this.$refs.outPane;
+        if (pane) pane.scrollTop = pane.scrollHeight;
+      });
+    },
+    errText(err) {
+      if (!err) return 'unknown';
+      return String(err.message || err);
+    },
+  },
+};
+</script>
+
+<style scoped>
+.pg {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 0px);
+  min-height: 480px;
+  background: #0f1115;
+  color: #d7dae0;
+  font-size: 13px;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #161a21;
+  border-bottom: 1px solid #262b34;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+.bar h1 {
+  font-size: 14px;
+  margin: 0 4px 0 0;
+  font-weight: 600;
+  color: #e8ebf0;
+}
+.foot {
+  border-top: 1px solid #262b34;
+  border-bottom: 0;
+}
+.navlink {
+  font-size: 11px;
+  color: #7fa6ff;
+  text-decoration: none;
+}
+.navlink:hover {
+  text-decoration: underline;
+}
+.spacer {
+  flex: 1 1 auto;
+}
+.chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #232a34;
+  color: #9aa4b2;
+  text-transform: lowercase;
+}
+.chip.ok {
+  background: #14301f;
+  color: #69d48f;
+}
+.chip.busy {
+  background: #33280f;
+  color: #f0c164;
+}
+.chip.error {
+  background: #3a1717;
+  color: #f08a8a;
+}
+.chip.off {
+  background: #232a34;
+  color: #8b94a1;
+}
+.meta {
+  font-size: 11px;
+  color: #7f8896;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.sel,
+.btn,
+.input {
+  background: #1e242d;
+  color: #d7dae0;
+  border: 1px solid #303845;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.btn {
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) {
+  background: #28303c;
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn.primary {
+  background: #2b5cff;
+  border-color: #2b5cff;
+  color: #fff;
+}
+.btn.primary:hover:not(:disabled) {
+  background: #3d6bff;
+}
+.input {
+  flex: 1 1 auto;
+  min-width: 120px;
+}
+.split {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+.editor-pane {
+  flex: 1 1 55%;
+  min-width: 0;
+  border-right: 1px solid #262b34;
+  overflow: hidden;
+}
+.editor-host {
+  height: 100%;
+}
+.out-pane {
+  flex: 1 1 45%;
+  min-width: 0;
+  overflow: auto;
+  padding: 10px 12px;
+  background: #0b0d11;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.empty {
+  color: #667080;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+.chunk {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+}
+.chunk.stdout {
+  color: #d7dae0;
+}
+.chunk.stderr {
+  color: #f0a35e;
+}
+.chunk.error {
+  color: #ff7b7b;
+}
+.chunk.result {
+  color: #69d48f;
+}
+.chunk.stdin {
+  color: #6ea8fe;
+}
+.divider {
+  color: #5b6472;
+  margin: 10px 0 4px;
+  border-top: 1px dashed #2a303a;
+  padding-top: 6px;
+  font-size: 11px;
+}
+.running {
+  color: #f0c164;
+  margin-top: 6px;
+}
+.prompt-label {
+  font-family: ui-monospace, monospace;
+  color: #7f8896;
+  font-size: 11px;
+}
+code {
+  color: #9ecbff;
+}
+</style>
