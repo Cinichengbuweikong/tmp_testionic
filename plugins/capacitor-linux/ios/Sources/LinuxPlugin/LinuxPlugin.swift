@@ -1104,8 +1104,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             ShellSink.shared.clearEcho()
             let durationMs = Int(Date().timeIntervalSince(started) * 1000)
             let strip = self?.ansiStrip ?? true
-            let outText = strip ? capishStripAnsi(collector.stdout) : collector.stdout
-            let errText = strip ? capishStripAnsi(collector.stderr) : collector.stderr
+            var outText = strip ? capishStripAnsi(collector.stdout) : collector.stdout
+            var errText = strip ? capishStripAnsi(collector.stderr) : collector.stderr
+            if collector.truncated {
+                outText += "\n[capinux: output truncated at 8 MiB]"
+            }
             if !ok {
                 let interrupted = collector.interrupted
                 call.resolve([
@@ -1333,6 +1336,8 @@ final class ExecCollector {
     private(set) var started = false
     private(set) var finished = false
     /// 是否是被 Ctrl-C / Ctrl-\ 打断（code 130 的语义）
+    /// 输出超过上限被截断（8 MiB）
+    private(set) var truncated = false
     private(set) var interrupted = false
     /// 完成（找到结束标记或超时）时回调一次，参数 true=正常结束
     var onFinish: ((Bool) -> Void)?
@@ -1351,11 +1356,21 @@ final class ExecCollector {
         if isStderr {
             // shell 的 stdout/stderr 现在都走同一个 tty（行规程会合并两路），
             // 这里保留分路能力：stderr 不参与标记解析，直接收集。
-            stderr += chunk
+            if stderr.utf8.count < 8 * 1024 * 1024 {
+                stderr += chunk
+            } else {
+                truncated = true
+            }
             lock.unlock()
             return
         }
         buffer += chunk
+        // 上限 8 MiB：超了丢掉**前面**、保留尾部（结束标记一定在尾部），
+        // 否则 `cat` 一个大文件就能把 App 内存吃光。
+        if buffer.utf8.count > 8 * 1024 * 1024 {
+            buffer = String(buffer.suffix(4 * 1024 * 1024))
+            truncated = true
+        }
         // 结束标记 `\x1fE<id>:<code>\x1f` 可能被拆成多个 chunk：
         // 只有找到前缀**并且**找到结尾的 \x1f 才算完整。
         guard let endRange = buffer.range(of: endMarkPrefix) else {

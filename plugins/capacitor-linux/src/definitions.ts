@@ -551,13 +551,17 @@ export interface LinuxPlugin {
   sendKey(options: LinuxSendKeyOptions): Promise<LinuxSendKeyResult>;
 
   /**
-   * 在客户机里跑一条命令并拿到**分离的** stdout/stderr。
+   * 在客户机里执行一条命令并拿到**完整的** stdout/stderr。
    *
-   * 内部做法：命令 base64 编码后写成客户机里的临时脚本再执行，stdout 留在
-   * ttyAMA0、stderr 重定向到 ttyAMA1，两条流各自用唯一标记包围。
-   * 同一时刻只允许一个 exec（控制台只有一个前台进程）。
+   * 实现（两端不同）：
+   * - **Android**：9p 文件通道 —— 宿主写 `req-<id>`，客户机 `/run/exec-agent.sh`
+   *   在子 shell 里执行并把 `out`/`err`/`code` 写回。与 tty 完全解耦，所以
+   *   Ctrl-C / 超时不会卡死后续 exec；命令输出**不会**进 `consoleOutput`。
+   * - **iOS**：常驻交互 shell 里用标记协议执行，命令跑在子 shell 里
+   *   （`exit` 不会杀掉常驻 shell，`cd`/`export` 也不会泄漏到下一次）。
    *
-   * 注意：命令的输出同时也会出现在 `consoleOutput` 事件里（它确实打在了控制台上）。
+   * 同一时刻只允许一个 exec（Android 排队、iOS 直接 `BUSY`）。
+   * 中断：`sendKey('ctrl+c')` / `write('\u0003')` → `{code:130, interrupted:true}`。
    */
   exec(options: LinuxExecOptions): Promise<LinuxExecResult>;
 

@@ -1243,10 +1243,28 @@ public class LinuxVm {
         }
     }
 
+    /** exec 单条输出的读取上限（8 MiB）。客户机可能产出 GB 级输出（`cat` 大文件），
+     *  整块读进内存会直接把 App 打爆；超出部分截断并注明。 */
+    private static final int MAX_EXEC_OUTPUT_BYTES = 8 * 1024 * 1024;
+
     private static String readTextFile(File f) {
-        try {
-            byte[] buf = java.nio.file.Files.readAllBytes(f.toPath());
-            return new String(buf, StandardCharsets.UTF_8);
+        long length = f.length();
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            int cap = (int) Math.min(length, MAX_EXEC_OUTPUT_BYTES);
+            byte[] buf = new byte[cap];
+            int read = 0;
+            while (read < cap) {
+                int n = in.read(buf, read, cap - read);
+                if (n < 0) {
+                    break;
+                }
+                read += n;
+            }
+            String text = new String(buf, 0, read, StandardCharsets.UTF_8);
+            if (length > MAX_EXEC_OUTPUT_BYTES) {
+                text += "\n[capinux: output truncated, " + length + " bytes total]";
+            }
+            return text;
         } catch (Exception e) {
             return "";
         }
