@@ -1,4 +1,4 @@
-# HANDOFF（最新交接，2026-12-06 14:20 CST）
+# HANDOFF（最新交接，2026-12-06 14:45 CST）
 
 > **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
 > 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
@@ -174,6 +174,29 @@ readClipboard / keepScreenOn / hapticFeedback / openExternal`。Android 包名
 - 清理后插件体积：`capacitor-xterm` 约 0.1MB，`capacitor-linux` 约 8.7MB。根 App 若要继续构建，
   先 `npm install` / `npm run build:plugins` 恢复插件 `node_modules` + `dist`；
   Android 继续用前先 `cd plugins/capacitor-linux && python3 scripts/fetch-linux-runtime.py`。
+
+**页面可用性改造（2026-12-06 下午，正常构建 APK 已装真机）**：
+
+- **Linux 终端页**：完全使用 xterm 自带输入，删掉自绘命令输入框/历史（history 交给 shell）；
+  顶部压缩为两行（状态/电源/rootfs + exec/清屏/粘贴/复制菜单/字号/键盘）；
+  exec 面板默认折叠；底部改为两行可横向滚动的快捷键条：
+  `Ctrl-C/D/L/Z`、`Tab`、`Shift+Tab`、`Esc`、`Enter`、`Backspace`、`Delete`、
+  `←↑↓→`、`Home/End/PgUp/PgDn`、`粘贴`、`键盘`；
+  订阅 `vmState`，页面在 VM 已运行时打开会提示按 Enter 重绘提示符。
+- **Python 实验台**：修复 `initSession()` 里 `busy=true` 导致 `newSession()` 直接 return、
+  首次挂载永远没有会话的 bug（`newSession(force)`）；手机竖屏改为上下布局，
+  切到终端自动收起编辑器（可「显示编辑」展开）；终端视图完全用 xterm 输入，
+  去掉终端里的 stdin 输入框（文本视图仍保留 stdin 行输入）；新增粘贴/复制/字号/
+  toast、文本视图「复制文本」；`sessionError` 写入 rawLog，重放不丢异常。
+- **CI**：`ios.yml` 成功路径的 boot/Swift/RESULT 诊断从 `::error::` 改为 `::notice::`，
+  不再让绿 run 显示一堆假 failure；结果提取增加 `xterm`，下次 CI 会直接出现
+  `XTERM|{...}` annotation（同时保留 `linux`/`linuxIos`）。
+- 验证：正常构建（非 autotest）APK 已安装到 `32e93a6d`；Python 默认示例 218ms、
+  `input()` 经 xterm 输入返回正确；Linux 启动约 19s、ANSI/键盘快捷键条显示正常。
+  手机上输入法/键盘弹出时 xterm 能正常 resize。
+
+> 注意：为了构建这版 APK，插件的 `node_modules/`、`dist/` 和 `capacitor-linux/runtime/`
+> 曾临时恢复；提交前会再次清理，APK 另存到 `build/testionic-debug.apk`。
 
 复现命令：
 

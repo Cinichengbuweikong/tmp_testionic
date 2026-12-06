@@ -302,7 +302,7 @@ jobs:
                 tail -n 40 "$p"
                 # 关键行压成一条 annotation（用 tr 而不是内层 heredoc：heredoc 会破坏 YAML 缩进）
                 tag=$(echo "$f" | tr 'a-z.' 'A-Z_')
-                echo "::error::${tag}|$(tail -n 40 "$p" | tr '\n' '|' | tail -c 900)"
+                echo "::notice::${tag}|$(tail -n 40 "$p" | tr '\n' '|' | tail -c 900)"
               else
                 echo "(缺 $f)"
               fi
@@ -315,10 +315,10 @@ jobs:
           # iSH 自己的 err()/die()/assert 消息（这些行**没有** capish 前缀，之前全被漏掉了）
           ishmsg=$(grep -aiE 'assert|assertion|die\(|die:|fatal|unimplemented|not implemented|invalid |Abort|SIGABRT' sim-console.log \
                      | grep -av 'capish' | tail -n 20 | tr '\n' '|' | cut -c1-900)
-          [ -n "$ishmsg" ] && echo "::error::ISHMSG|${ishmsg}" || echo "::error::ISHMSG|(没找到 iSH 的报错行)"
+          [ -n "$ishmsg" ] && echo "::notice::ISHMSG|${ishmsg}" || echo "::notice::ISHMSG|(没找到 iSH 的报错行)"
           # 兜底：把最后 30 行"不是我们打的"日志也抛出来
           other=$(grep -av -E 'capish|⚡️|To Native|TO JS|^\s*$' sim-console.log | tail -n 30 | tr '\n' '|' | cut -c1-900)
-          [ -n "$other" ] && echo "::error::OTHERLOG|${other}" || echo "::error::OTHERLOG|(空)"
+          [ -n "$other" ] && echo "::notice::OTHERLOG|${other}" || echo "::notice::OTHERLOG|(空)"
 
           set +e   # 诊断段不能因为 grep 没匹配就把整步顶掉
           # GitHub 每步的 annotation 数量有限，所以把每类日志**压成一行**（最多 900 字符），
@@ -330,10 +330,10 @@ jobs:
               grep -a "$1" sim-console.log | tail -n "${2:-8}"
             fi | sed 's/^ *//' | tr '\n' '|' | cut -c1-900
           }
-          echo "::error::SWIFT|$(join_lines capish-swift 14 'boot.log|')"
-          echo "::error::EXEC|$(join_lines capish-exec 14)"
-          echo "::error::CBOOT|$(join_lines 'capish:' 14)"
-          echo "::error::BOOTLOG|$(join_lines 'boot.log|' 8)"
+          echo "::notice::SWIFT|$(join_lines capish-swift 14 'boot.log|')"
+          echo "::notice::EXEC|$(join_lines capish-exec 14)"
+          echo "::notice::CBOOT|$(join_lines 'capish:' 14)"
+          echo "::notice::BOOTLOG|$(join_lines 'boot.log|' 8)"
           if ! grep -q "PLUGIN_AUTOTEST_RESULT" sim-console.log; then
             echo "::error::autotest marker not found in simulator console"
           steps=$(grep -ao 'PLUGIN_STEP [a-z-]*' sim-console.log | tail -n 20 | tr '\n' '|' | cut -c1-400)
@@ -345,7 +345,7 @@ jobs:
             stack=$(grep -a -A 24 'CRASH signal' "$DATA_DIR2/Documents/linuxvm/boot.log" 2>/dev/null \
                       | sed 's/0x[0-9a-fA-F]*//g; s#/Users/runner/[^ ]*/##g' \
                       | tr '\n' '|' | cut -c1-900)
-            [ -n "$stack" ] && echo "::error::CRASHSTACK|${stack}" || echo "::error::CRASHSTACK|(无)"
+            [ -n "$stack" ] && echo "::notice::CRASHSTACK|${stack}" || echo "::notice::CRASHSTACK|(无)"
           fi
 
           echo "----- crash reports -----"
@@ -355,15 +355,15 @@ jobs:
             if [ -n "$newest" ]; then
               echo "newest crash: $newest"
               grep -m 4 -E '"(exception|termination|signal)"|dyld|Symbol not found' "$newest" | cut -c1-240 | while IFS= read -r line; do
-                echo "::error::CRASH|${line}"
+                echo "::notice::CRASH|${line}"
               done
             else
-              echo "::error::CRASH|没有 .ips 崩溃报告"
+              echo "::notice::CRASH|没有 .ips 崩溃报告"
             fi
             echo "----- sim app log (dyld / abort / capish) -----"
             xcrun simctl spawn booted log show --last 6m --predicate 'process == "App"' 2>/dev/null \
               | grep -a -m 8 -E 'dyld|abort|capish|Symbol not found|fatal|exception' | cut -c1-240 | while IFS= read -r line; do
-                echo "::error::APPLOG|${line}"
+                echo "::notice::APPLOG|${line}"
               done
             echo "----- sim-console.log (last 40 lines) -----"
             tail -n 40 sim-console.log || true
@@ -386,7 +386,7 @@ jobs:
           grep -o 'PLUGIN_AUTOTEST_RESULT .*' sim-console.log | head -n 1
           # 成功也要看 linuxIos/linux 段的内容（exec 到底返回了什么）
           result_json=$(grep -o 'PLUGIN_AUTOTEST_RESULT .*' sim-console.log | head -n 1 | tail -c 1200 || true)
-          [ -n "$result_json" ] && echo "::error::RESULT|${result_json}"
+          [ -n "$result_json" ] && echo "::notice::RESULT|${result_json}"
           # 把 linux 相关结果抛成 annotation：公开 API 就能读到，不用下载工件。
           python3 - <<'PY' || true
           import json, re, sys, urllib.parse
@@ -398,10 +398,10 @@ jobs:
               data = json.loads(m.group(1))
           except Exception:
               sys.exit(0)
-          for key in ('linux', 'linuxIos'):
+          for key in ('linux', 'linuxIos', 'xterm'):
               if key in data:
                   text = json.dumps(data[key], ensure_ascii=False)
-                  print('::error::' + key.upper() + '|' + text[-900:])
+                  print('::notice::' + key.upper() + '|' + text[-900:])
           PY
 
       - name: Upload simulator artifacts

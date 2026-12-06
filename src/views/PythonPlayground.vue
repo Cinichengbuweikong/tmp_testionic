@@ -1,34 +1,50 @@
 <template>
   <div class="pg">
     <header class="bar">
-      <h1>Python 实验台</h1>
-      <router-link class="navlink" to="/">← 首页</router-link>
-      <router-link class="navlink" to="/terminal">Linux 终端 →</router-link>
-      <span class="chip" :class="stateClass">{{ stateText }}</span>
-      <span class="meta">{{ engineText }}</span>
-      <span class="spacer" />
-      <select v-model="preset" class="sel" @change="loadPreset">
-        <option value="">示例…</option>
-        <option v-for="(p, i) in presets" :key="i" :value="String(i)">{{ p.name }}</option>
-      </select>
-      <button class="btn" :disabled="busy" @click="newSession">新会话</button>
-      <button class="btn" :disabled="!sessionId" @click="terminate">终止</button>
-      <span class="seg">
-        <button class="btn segbtn" :class="{ on: viewMode === 'text' }" @click="setViewMode('text')">文本</button>
-        <button class="btn segbtn" :class="{ on: viewMode === 'terminal' }" @click="setViewMode('terminal')">终端</button>
-      </span>
-      <button class="btn" @click="clearOutput">清空</button>
-      <template v-if="viewMode === 'terminal'">
-        <button class="btn" @click="copyPyVisible">复制可见</button>
-        <button class="btn" @click="copyPyAll">复制全部</button>
-      </template>
-      <button class="btn primary" :disabled="running || !ready" @click="run">
-        {{ running ? '运行中…' : '▶ 运行 (Ctrl+Enter)' }}
-      </button>
+      <div class="bar-main">
+        <h1>Python 实验台</h1>
+        <span class="chip" :class="stateClass">{{ stateText }}</span>
+        <span class="meta">{{ engineText }}</span>
+        <span class="spacer" />
+        <router-link class="navlink" to="/">← 首页</router-link>
+        <router-link class="navlink" to="/terminal">Linux 终端</router-link>
+        <button class="btn primary" :disabled="running || !ready" @click="run">
+          {{ running ? '运行中…' : '▶ 运行' }}
+        </button>
+      </div>
+      <div class="bar-tools">
+        <select v-model="preset" class="sel" @change="loadPreset">
+          <option value="">示例…</option>
+          <option v-for="(p, i) in presets" :key="i" :value="String(i)">{{ p.name }}</option>
+        </select>
+        <button class="btn" :disabled="busy" @click="newSession()">新会话</button>
+        <button class="btn" :disabled="!sessionId" @click="terminate">终止</button>
+        <span class="seg">
+          <button class="btn segbtn" :class="{ on: viewMode === 'text' }" @click="setViewMode('text')">文本</button>
+          <button class="btn segbtn" :class="{ on: viewMode === 'terminal' }" @click="setViewMode('terminal')">终端</button>
+        </span>
+        <button class="btn" @click="clearOutput">清空</button>
+        <template v-if="viewMode === 'terminal'">
+          <button class="btn" :disabled="!pyTerm" @click="pasteTerm">粘贴</button>
+          <details class="menu">
+            <summary class="btn">复制</summary>
+            <div class="pop">
+              <button class="btn" @click="copyPyVisible">复制可见</button>
+              <button class="btn" @click="copyPyAll">复制全部</button>
+            </div>
+          </details>
+          <button class="btn" title="减小字号" @click="fontDown">A−</button>
+          <button class="btn" title="增大字号" @click="fontUp">A+</button>
+          <button class="btn" @click="toggleFocusOut">{{ focusOut ? '显示编辑' : '全屏输出' }}</button>
+        </template>
+        <button v-else class="btn" @click="copyText">复制文本</button>
+        <span class="spacer" />
+        <span v-if="toast" class="toast">{{ toast }}</span>
+      </div>
     </header>
 
-    <main class="split">
-      <section class="editor-pane">
+    <main class="split" :class="{ 'focus-out': focusOut && viewMode === 'terminal' }">
+      <section v-show="!(focusOut && viewMode === 'terminal')" class="editor-pane">
         <div id="py-editor" ref="editorHost" class="editor-host" />
       </section>
 
@@ -36,9 +52,10 @@
         <div ref="pyTermHost" v-show="viewMode === 'terminal'" class="py-term-host" />
         <div v-show="viewMode === 'text'" class="text-out">
           <div v-if="!chunks.length" class="empty">
-            右上角「运行」执行代码；打印会实时出现在这里。<br />
-            支持 <code>input()</code>：下方输入一行后点「发送 stdin」。<br />
-            切到「终端」可以让输出里的 ANSI 控制字符被 xterm.js 真正解析。
+            点「运行」执行代码；打印会实时出现在这里。<br />
+            支持 <code>input()</code>：下方输入一行后发送。<br />
+            切到「终端」可以让输出里的 ANSI 控制字符被 xterm.js 真正解析，
+            并直接向 stdin 输入。
           </div>
           <template v-for="(c, i) in chunks">
             <div :key="'d' + i" v-if="c.kind === 'divider'" class="divider">{{ c.text }}</div>
@@ -49,7 +66,7 @@
       </section>
     </main>
 
-    <footer class="bar foot">
+    <footer v-if="viewMode === 'text'" class="bar foot">
       <span class="prompt-label">stdin</span>
       <input
         v-model="stdinText"
@@ -61,6 +78,13 @@
       <button class="btn" :disabled="!sessionId" @click="sendStdin">发送 stdin</button>
       <span class="spacer" />
       <span class="meta">{{ statusLine }}</span>
+    </footer>
+    <footer v-else class="bar foot term-foot">
+      <span class="meta">直接在终端里输入；Enter 提交，粘贴多行也可以。</span>
+      <span class="spacer" />
+      <button class="btn" :disabled="!pyTerm" @click="pasteTerm">粘贴</button>
+      <button class="btn" @click="clearOutput">清屏</button>
+      <button class="btn" :disabled="!pyTerm" @click="focusPyTerm">键盘</button>
     </footer>
   </div>
 </template>
@@ -133,6 +157,10 @@ export default {
       pyConn: null,
       pyTermCols: 0,
       pyTermRows: 0,
+      pyFontSize: 13,
+      focusOut: false,
+      toast: '',
+      toastTimer: null,
       /** 终端视图切回来时用来重放的原始输出。 */
       rawLog: '',
     };
@@ -186,6 +214,7 @@ export default {
   },
   beforeDestroy() {
     if (this.tickTimer) clearInterval(this.tickTimer);
+    if (this.toastTimer) clearTimeout(this.toastTimer);
     this.detachListeners();
     if (this.pyConn) {
       this.pyConn.detach().catch(() => {});
@@ -213,7 +242,7 @@ export default {
         if (info && info.version) this.pythonVersion = info.version;
         const native = await Python.getInfo().catch(() => null);
         if (native && native.pythonVersion) this.pythonVersion = native.pythonVersion;
-        await this.newSession();
+        await this.newSession(true);
         this.ready = true;
       } catch (err) {
         this.push('chunk error', '初始化失败：' + this.errText(err));
@@ -243,6 +272,8 @@ export default {
           const tb = e.traceback ? '\n' + e.traceback : '';
           const text = `${e.type}: ${e.message}${tb}`;
           this.push('chunk error', text);
+          // 进 rawLog，终端视图后续重放也能看到异常
+          this.rawLog += '\n' + text + '\n';
           if (this.pyTerm) this.pyTerm.write('\r\n\x1b[31m' + text.replace(/\n/g, '\r\n') + '\x1b[0m\r\n');
         })
       );
@@ -263,6 +294,7 @@ export default {
       this.pyTerm = Xterm.createTerminal({
         container: this.$refs.pyTermHost,
         theme: 'dark',
+        fontSize: this.pyFontSize,
         // Python 的 print 是 `\n`，需要 convertEol 才能回到行首
         convertEol: true,
         fit: true,
@@ -316,6 +348,8 @@ export default {
       this.viewMode = mode;
       this.$nextTick(() => {
         if (mode === 'terminal') {
+          // 手机屏幕小：切到终端时先收起编辑器，把空间让给 xterm；按钮可以再展开。
+          if (window.matchMedia('(max-width: 760px)').matches) this.focusOut = true;
           if (!this.pyTerm) this.initPyTerminal();
           if (this.pyTerm) {
             this.pyTerm.fit();
@@ -324,8 +358,65 @@ export default {
         }
       });
     },
-    async newSession() {
-      if (this.busy) return;
+    toggleFocusOut() {
+      this.focusOut = !this.focusOut;
+      this.$nextTick(() => {
+        if (this.pyTerm) this.pyTerm.fit();
+      });
+    },
+    focusPyTerm() {
+      if (this.pyTerm) this.pyTerm.focus();
+    },
+    fontDown() {
+      this.setPyFontSize(this.pyFontSize - 1);
+    },
+    fontUp() {
+      this.setPyFontSize(this.pyFontSize + 1);
+    },
+    setPyFontSize(size) {
+      const next = Math.max(10, Math.min(22, Math.round(size)));
+      if (next === this.pyFontSize || !this.pyTerm) return;
+      this.pyFontSize = next;
+      this.pyTerm.setFontSize(next);
+      this.$nextTick(() => {
+        if (this.pyTerm) this.pyTerm.fit();
+      });
+    },
+    async pasteTerm() {
+      if (!this.pyTerm) return;
+      try {
+        const text = await this.pyTerm.paste();
+        this.showToast(text ? `已粘贴 ${text.length} 字符` : '剪贴板为空');
+      } catch (err) {
+        this.showToast('粘贴失败：' + this.errText(err));
+      }
+      this.focusPyTerm();
+    },
+    async copyText() {
+      const text = this.chunks
+        .map((c) => (c.kind === 'divider' ? `--- ${c.text} ---\n` : c.text))
+        .join('');
+      if (!text) {
+        this.showToast('没有可复制的文本');
+        return;
+      }
+      try {
+        const r = await Xterm.copyToClipboard({ text });
+        this.showToast(r.copied ? `已复制 ${text.length} 字符` : '复制失败：剪贴板不可用');
+      } catch (err) {
+        this.showToast('复制失败：' + this.errText(err));
+      }
+    },
+    showToast(text) {
+      this.toast = text;
+      if (this.toastTimer) clearTimeout(this.toastTimer);
+      this.toastTimer = setTimeout(() => {
+        this.toast = '';
+        this.toastTimer = null;
+      }, 2000);
+    },
+    async newSession(force = false) {
+      if (this.busy && !force) return;
       this.busy = true;
       try {
         if (this.session) {
@@ -394,7 +485,9 @@ export default {
         }
         if (res && res.result !== null && res.result !== undefined) {
           this.push('chunk result', '→ ' + res.result);
-          if (this.pyTerm) this.pyTerm.write('\r\n\x1b[32m→ ' + String(res.result) + '\x1b[0m\r\n');
+          const line = '\r\n\x1b[32m→ ' + String(res.result) + '\x1b[0m\r\n';
+          this.rawLog += line;
+          if (this.pyTerm) this.pyTerm.write(line);
         }
         this.sessionState = 'idle';
       } catch (err) {
@@ -435,26 +528,22 @@ export default {
       if (!this.pyTerm) return;
       try {
         const r = await this.pyTerm.copyVisible();
-        this.pyTerm.write(
-          '\r\n\x1b[90m[' +
-            (!r.length ? '可见区域没有内容' : !r.copied ? '复制失败：剪贴板不可用' : `已复制可见区域 ${r.length} 字符`) +
-            ']\x1b[0m\r\n',
-        );
+        if (!r.length) this.showToast('可见区域没有内容');
+        else if (!r.copied) this.showToast('复制失败：剪贴板不可用');
+        else this.showToast(`已复制可见区域 ${r.length} 字符`);
       } catch (err) {
-        this.push('chunk error', '复制失败：' + this.errText(err));
+        this.showToast('复制失败：' + this.errText(err));
       }
     },
     async copyPyAll() {
       if (!this.pyTerm) return;
       try {
         const r = await this.pyTerm.copyAll();
-        this.pyTerm.write(
-          '\r\n\x1b[90m[' +
-            (!r.length ? '终端没有内容' : !r.copied ? '复制失败：剪贴板不可用' : `已复制全部 ${r.length} 字符`) +
-            ']\x1b[0m\r\n',
-        );
+        if (!r.length) this.showToast('终端没有内容');
+        else if (!r.copied) this.showToast('复制失败：剪贴板不可用');
+        else this.showToast(`已复制全部 ${r.length} 字符`);
       } catch (err) {
-        this.push('chunk error', '复制失败：' + this.errText(err));
+        this.showToast('复制失败：' + this.errText(err));
       }
     },
     push(kind, text) {
@@ -505,6 +594,56 @@ export default {
   border-bottom: 1px solid #262b34;
   flex: 0 0 auto;
   flex-wrap: wrap;
+}
+.bar-main,
+.bar-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+}
+.bar-tools {
+  gap: 6px;
+}
+.menu {
+  position: relative;
+}
+.menu > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.menu > summary::-webkit-details-marker {
+  display: none;
+}
+.menu[open] > summary {
+  background: #28303c;
+}
+.pop {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  min-width: 120px;
+  background: #1a2029;
+  border: 1px solid #303845;
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+.toast {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #1f2d22;
+  border: 1px solid #2c5c3a;
+  color: #9fe0b3;
+  font-size: 11px;
+  white-space: nowrap;
 }
 .bar h1 {
   font-size: 14px;
@@ -593,6 +732,9 @@ export default {
   flex: 1 1 auto;
   display: flex;
   min-height: 0;
+}
+.split.focus-out .out-pane {
+  flex: 1 1 100%;
 }
 .editor-pane {
   flex: 1 1 55%;
@@ -686,5 +828,54 @@ export default {
 }
 code {
   color: #9ecbff;
+}
+.term-foot {
+  gap: 6px;
+}
+@media (max-width: 760px) {
+  .pg {
+    height: 100dvh;
+  }
+  .bar {
+    padding: 6px 8px;
+    gap: 5px;
+  }
+  .bar-main,
+  .bar-tools {
+    gap: 5px;
+  }
+  .bar h1 {
+    font-size: 13px;
+  }
+  .bar-main .navlink,
+  .bar-main .meta {
+    display: none;
+  }
+  .btn,
+  .sel {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .split {
+    flex-direction: column;
+  }
+  .editor-pane {
+    flex: 0 0 38%;
+    border-right: 0;
+    border-bottom: 1px solid #262b34;
+  }
+  .out-pane {
+    flex: 1 1 62%;
+  }
+  .foot {
+    gap: 5px;
+  }
+  .foot .input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .term-foot .meta {
+    display: none;
+  }
 }
 </style>

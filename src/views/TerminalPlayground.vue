@@ -1,32 +1,50 @@
 <template>
   <div class="term-page">
     <header class="bar">
-      <h1>Linux 终端</h1>
-      <router-link class="navlink" to="/">← 首页</router-link>
-      <router-link class="navlink" to="/python">Python 实验台 →</router-link>
-      <router-link class="navlink" to="/xterm">xterm 实验台</router-link>
-      <span class="chip" :class="chipClass">{{ stateText }}</span>
-      <select v-model="rootfsMode" class="sel" :disabled="running || busy">
-        <option value="ram">rootfs: 内存（快）</option>
-        <option value="disk">rootfs: 磁盘（持久）</option>
-      </select>
-      <button class="btn primary" :disabled="busy || running" @click="boot">
-        {{ busy ? '启动中…' : '启动' }}
-      </button>
-      <button class="btn" :disabled="!running" @click="shutdown">停止</button>
-      <button class="btn" @click="clearScreen">清屏</button>
-      <button class="btn" :disabled="!hasSelection" @click="copySelection">复制选中</button>
-      <button class="btn" @click="copyVisible">复制可见</button>
-      <button class="btn" @click="copyAll">复制全部</button>
-      <span class="spacer" />
-      <span class="meta">{{ metaText }}</span>
+      <div class="bar-main">
+        <h1>Linux 终端</h1>
+        <span class="chip" :class="chipClass">{{ stateText }}</span>
+        <span class="meta">{{ metaText }}</span>
+        <span class="spacer" />
+        <router-link class="navlink" to="/">← 首页</router-link>
+        <router-link class="navlink" to="/python">Python 实验台</router-link>
+        <router-link class="navlink" to="/xterm">xterm</router-link>
+        <select v-model="rootfsMode" class="sel" :disabled="running || busy" title="rootfs 模式">
+          <option value="ram">内存（快）</option>
+          <option value="disk">磁盘（持久）</option>
+        </select>
+        <button class="btn primary" :disabled="busy" @click="togglePower">
+          {{ busy ? '启动中…' : running ? '停止' : '启动' }}
+        </button>
+      </div>
+      <div class="bar-tools">
+        <button class="btn" :class="{ on: showExec }" :disabled="!running" @click="showExec = !showExec">
+          exec
+        </button>
+        <button class="btn" @click="clearScreen">清屏</button>
+        <button class="btn" :disabled="!running" @click="paste">粘贴</button>
+        <details class="menu">
+          <summary class="btn">复制</summary>
+          <div class="pop">
+            <button class="btn" :disabled="!hasSelection" @click="copySelection">复制选中</button>
+            <button class="btn" @click="copyVisible">复制可见</button>
+            <button class="btn" @click="copyAll">复制全部</button>
+          </div>
+        </details>
+        <span class="tool-sep" />
+        <button class="btn" title="减小字号" @click="fontDown">A−</button>
+        <button class="btn" title="增大字号" @click="fontUp">A+</button>
+        <button class="btn" :disabled="!running" @click="focusTerminal">键盘</button>
+        <span class="spacer" />
+        <span v-if="keepAwake" class="chip ok">常亮</span>
+      </div>
     </header>
 
     <main ref="screen" class="screen" @click="focusTerminal">
       <div ref="termHost" class="term-host" />
     </main>
 
-    <section class="exec-bar">
+    <section v-if="showExec" class="exec-bar">
       <span class="label">exec</span>
       <input
         v-model="execCmd"
@@ -38,26 +56,36 @@
       <button class="btn" :disabled="!running || execBusy" @click="runExec">
         {{ execBusy ? '…' : '执行' }}
       </button>
+      <button class="btn" @click="execOut = ''">清空</button>
       <pre v-if="execOut" class="exec-out">{{ execOut }}</pre>
     </section>
 
-    <footer class="bar input-row">
-      <span class="prompt">$</span>
-      <input
-        ref="cmdInput"
-        v-model="command"
-        class="input cmd"
-        :disabled="!running"
-        :placeholder="running ? '输入命令，回车发送（↑↓ 历史 / Ctrl-C 中断 / Ctrl-L 清屏）' : '先启动 Linux'"
-        @keydown="onCmdKeydown"
-      />
-      <button class="btn" :disabled="!running" @click="sendCommand">发送</button>
+    <footer class="bar input-row key-bar">
+      <span class="meta">直接在终端里输入；方向键 / 控制键用下面按钮</span>
+      <span class="spacer" />
       <span class="keys">
         <button class="btn key" :disabled="!running" @click="sendKey('ctrl+c')">Ctrl-C</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('ctrl+d')">Ctrl-D</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('ctrl+l')">Ctrl-L</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('ctrl+z')">Ctrl-Z</button>
         <button class="btn key" :disabled="!running" @click="sendKey('tab')">Tab</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('shift+tab')">⇧Tab</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('escape')">Esc</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('enter')">Enter</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('backspace')">⌫</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('delete')">Del</button>
+      </span>
+      <span class="keys">
+        <button class="btn key" :disabled="!running" @click="sendKey('left')">←</button>
         <button class="btn key" :disabled="!running" @click="sendKey('up')">↑</button>
         <button class="btn key" :disabled="!running" @click="sendKey('down')">↓</button>
-        <button class="btn key" :disabled="!running" @click="sendKey('ctrl+d')">Ctrl-D</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('right')">→</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('home')">Home</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('end')">End</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('pageup')">PgUp</button>
+        <button class="btn key" :disabled="!running" @click="sendKey('pagedown')">PgDn</button>
+        <button class="btn key" :disabled="!running" @click="paste">粘贴</button>
+        <button class="btn key" :disabled="!running" @click="focusTerminal">键盘</button>
       </span>
     </footer>
   </div>
@@ -86,9 +114,6 @@ export default {
       bootMs: 0,
       uptimeText: '',
       sharePath: '',
-      command: '',
-      history: [],
-      historyIndex: -1,
       termConn: null,
       tickTimer: null,
       execCmd: '',
@@ -99,6 +124,10 @@ export default {
       termRows: 0,
       hasSelection: false,
       keepAwake: false,
+      showExec: false,
+      fontSize: 13,
+      noOutputHinted: false,
+      stateHandle: null,
       /** 原始流统计（调试/自动化用：确认拿到的确实是未过滤字节）。 */
       rawStats: { chunks: 0, escaped: 0, bytes: 0 },
     };
@@ -139,12 +168,21 @@ export default {
       /* ignore */
     }
     await this.refreshStatus();
+    await this.attachStateListener();
     this.tickTimer = setInterval(() => {
       this.refreshStatus().catch(() => {});
     }, 5000);
   },
   beforeDestroy() {
     if (this.tickTimer) clearInterval(this.tickTimer);
+    if (this.stateHandle) {
+      try {
+        this.stateHandle.remove();
+      } catch (e) {
+        /* ignore */
+      }
+      this.stateHandle = null;
+    }
     if (this.termConn) {
       this.termConn.detach().catch(() => {});
       this.termConn = null;
@@ -168,6 +206,7 @@ export default {
       this.term = Xterm.createTerminal({
         container: this.$refs.termHost,
         theme: 'dark',
+        fontSize: this.fontSize,
         fit: true,
       });
       this.term.onResize(({ cols, rows }) => {
@@ -242,6 +281,15 @@ export default {
       this.state = st.state;
       this.running = st.state === 'running';
       if (st.running && !this.termConn) await this.attachConsole();
+      if (st.running && this.rawStats.chunks === 0 && !this.noOutputHinted) {
+        // 页面是在 VM 已经跑起来之后才打开的：之前的输出不会重放。
+        setTimeout(() => {
+          if (this.running && this.rawStats.chunks === 0 && !this.noOutputHinted) {
+            this.noOutputHinted = true;
+            this.termHint('已连接到运行中的 VM；点终端后按 Enter 显示提示符');
+          }
+        }, 800);
+      }
       if (st.uptimeMs > 0) this.uptimeText = this.fmtDuration(st.uptimeMs);
       if (this.running && !this.sharePath) {
         try {
@@ -277,6 +325,55 @@ export default {
       });
       await this.termConn.ready;
     },
+    /**
+     * 订阅 vmState：后台/外部启动、崩溃时状态能立即反映，不用等 5s 轮询。
+     * 轮询仍保留，作为事件丢失时的兜底。
+     */
+    async attachStateListener() {
+      if (this.stateHandle) return;
+      try {
+        this.stateHandle = await Linux.addListener('vmState', (ev) => {
+          if (!ev || !ev.state) return;
+          this.state = ev.state;
+          this.running = ev.state === 'running';
+          if (this.running) {
+            this.refreshStatus().catch(() => {});
+          }
+        });
+      } catch (e) {
+        /* 事件不可用时完全依赖 refreshStatus */
+      }
+    },
+    async togglePower() {
+      if (this.busy) return;
+      if (this.running) return this.shutdown();
+      return this.boot();
+    },
+    async paste() {
+      if (!this.term) return;
+      try {
+        const text = await this.term.paste();
+        if (!text) this.termHint('剪贴板为空');
+      } catch (err) {
+        this.termHint('粘贴失败：' + this.errText(err));
+      }
+      this.focusTerminal();
+    },
+    fontDown() {
+      this.setFontSize(this.fontSize - 1);
+    },
+    fontUp() {
+      this.setFontSize(this.fontSize + 1);
+    },
+    setFontSize(size) {
+      const next = Math.max(10, Math.min(22, Math.round(size)));
+      if (next === this.fontSize || !this.term) return;
+      this.fontSize = next;
+      this.term.setFontSize(next);
+      this.$nextTick(() => {
+        if (this.term) this.term.fit();
+      });
+    },
     async boot() {
       if (this.busy || this.running) return;
       this.busy = true;
@@ -289,7 +386,6 @@ export default {
         this.bootMs = Math.round(performance.now() - t0);
         this.state = st.state;
         this.running = st.state === 'running';
-        this.termHint('就绪：启动耗时 ' + this.bootMs + ' ms');
         // 长任务时别锁屏（原生能力；Web 上可能返回 enabled:false）
         const keep = await Xterm.keepScreenOn({ enabled: true }).catch(() => null);
         this.keepAwake = !!(keep && keep.enabled);
@@ -319,68 +415,13 @@ export default {
       }
       await this.refreshStatus().catch(() => {});
     },
-    sendCommand() {
-      if (!this.running) return;
-      const cmd = this.command;
-      this.command = '';
-      if (cmd.trim()) {
-        this.history.push(cmd);
-        if (this.history.length > 100) this.history.shift();
-      }
-      this.historyIndex = -1;
-      const data = cmd + '\n';
-      Linux.write({ data })
-        .then((r) => {
-          if (r && typeof r.written === 'number' && r.written < data.length) {
-            this.termHint('只写入了 ' + r.written + '/' + data.length + ' 字节');
-          }
-        })
-        .catch((err) => this.termHint('写入失败：' + this.errText(err)));
-      this.focusAfterSend();
-    },
     sendKey(key) {
       if (!this.running) return;
       Linux.sendKey({ key }).catch((err) => {
         this.termHint('按键失败：' + this.errText(err));
         return null;
       });
-      this.focusAfterSend();
-    },
-    onCmdKeydown(ev) {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        this.sendCommand();
-        return;
-      }
-      if (ev.key === 'ArrowUp') {
-        ev.preventDefault();
-        if (!this.history.length) return;
-        this.historyIndex =
-          this.historyIndex < 0 ? this.history.length - 1 : Math.max(0, this.historyIndex - 1);
-        this.command = this.history[this.historyIndex] || '';
-        return;
-      }
-      if (ev.key === 'ArrowDown') {
-        ev.preventDefault();
-        if (this.historyIndex < 0) return;
-        this.historyIndex += 1;
-        if (this.historyIndex >= this.history.length) {
-          this.historyIndex = -1;
-          this.command = '';
-        } else {
-          this.command = this.history[this.historyIndex] || '';
-        }
-        return;
-      }
-      if (ev.ctrlKey && (ev.key === 'c' || ev.key === 'C')) {
-        ev.preventDefault();
-        this.sendKey('ctrl+c');
-        return;
-      }
-      if (ev.ctrlKey && (ev.key === 'l' || ev.key === 'L')) {
-        ev.preventDefault();
-        this.clearScreen();
-      }
+      this.focusTerminal();
     },
     async runExec() {
       if (this.execBusy) return;
@@ -407,6 +448,7 @@ export default {
     },
     clearScreen() {
       if (this.term) this.term.clear();
+      this.execOut = '';
       this.hasSelection = false;
     },
     async copySelection() {
@@ -439,10 +481,6 @@ export default {
       } catch (err) {
         this.termHint('复制失败：' + this.errText(err));
       }
-    },
-    /** 发送命令/按键后，焦点回到终端。 */
-    focusAfterSend() {
-      this.focusTerminal();
     },
     fmtDuration(ms) {
       const s = Math.floor(ms / 1000);
@@ -479,6 +517,57 @@ export default {
   border-bottom: 1px solid #232a33;
   flex: 0 0 auto;
   flex-wrap: wrap;
+}
+.bar-main,
+.bar-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+}
+.bar-tools {
+  gap: 6px;
+}
+.tool-sep {
+  width: 1px;
+  height: 18px;
+  background: #2b333e;
+  margin: 0 2px;
+}
+.menu {
+  position: relative;
+}
+.menu > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.menu > summary::-webkit-details-marker {
+  display: none;
+}
+.menu[open] > summary {
+  background: #27303b;
+}
+.pop {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  min-width: 120px;
+  background: #1a2029;
+  border: 1px solid #303845;
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+.pop .btn {
+  text-align: left;
+  white-space: nowrap;
 }
 .bar h1 {
   font-size: 14px;
@@ -554,6 +643,11 @@ export default {
 .btn.primary:hover:not(:disabled) {
   background: #3d6bff;
 }
+.btn.on {
+  background: #24345f;
+  border-color: #2b5cff;
+  color: #dce6ff;
+}
 .btn.key {
   padding: 3px 7px;
   font-family: ui-monospace, monospace;
@@ -608,17 +702,77 @@ export default {
   border-top: 1px solid #232a33;
   border-bottom: 0;
   flex: 0 0 auto;
+  flex-direction: row;
+  flex-wrap: wrap;
 }
-.prompt {
-  color: #69d48f;
-  font-family: ui-monospace, monospace;
+.key-bar {
+  gap: 4px;
+  padding: 5px 8px;
 }
-.input.cmd {
-  font-family: ui-monospace, monospace;
+.key-bar .keys {
+  flex: 1 1 100%;
+  gap: 3px;
 }
 .keys {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
+}
+@media (max-width: 720px) {
+  .term-page {
+    height: 100dvh;
+  }
+  .bar {
+    padding: 6px 8px;
+    gap: 5px;
+  }
+  .bar-main,
+  .bar-tools {
+    gap: 5px;
+  }
+  .bar h1 {
+    font-size: 13px;
+  }
+  .bar-main .navlink {
+    display: none;
+  }
+  .bar-main .meta {
+    display: none;
+  }
+  .btn,
+  .sel {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .btn.key {
+    padding: 3px 6px;
+  }
+  .exec-bar {
+    padding: 6px 8px;
+  }
+  .exec-out {
+    max-height: 18vh;
+  }
+  .input-row {
+    padding: 6px 8px;
+    gap: 5px;
+  }
+  .key-bar {
+    padding: 4px 6px;
+  }
+  .key-bar .meta {
+    display: none;
+  }
+  .key-bar .keys {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .key-bar .keys::-webkit-scrollbar {
+    display: none;
+  }
+  .keys {
+    flex: 1 1 100%;
+  }
 }
 </style>
