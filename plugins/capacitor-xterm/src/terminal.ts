@@ -49,6 +49,14 @@ export interface BufferTextOptions {
   maxLines?: number;
 }
 
+/** `copyBuffer()` / `copyVisible()` / `copyAll()` 的返回。 */
+export interface CopyBufferResult {
+  /** 是否确认写入剪贴板；空内容或剪贴板失败为 false。 */
+  copied: boolean;
+  /** 尝试复制的文本字符数（空内容为 0）。 */
+  length: number;
+}
+
 /** 终端里的数据块：文本或 UTF-8 字节（xterm 两者都接受）。 */
 export type TerminalChunk = string | Uint8Array;
 
@@ -510,7 +518,7 @@ export class XtermTerminal {
    * await term.copyBuffer({ maxLines: 100 });                // 最后 100 行
    * ```
    */
-  async copyBuffer(options: BufferTextOptions = {}): Promise<{ copied: boolean; length: number }> {
+  async copyBuffer(options: BufferTextOptions = {}): Promise<CopyBufferResult> {
     const text = this.getBufferText(options);
     if (!text) {
       return { copied: false, length: 0 };
@@ -520,18 +528,12 @@ export class XtermTerminal {
   }
 
   /** 复制当前可见区域（`copyBuffer({ includeScrollback: false })` 的简写）。 */
-  copyVisible(options: Omit<BufferTextOptions, 'includeScrollback'> = {}): Promise<{
-    copied: boolean;
-    length: number;
-  }> {
+  copyVisible(options: Omit<BufferTextOptions, 'includeScrollback'> = {}): Promise<CopyBufferResult> {
     return this.copyBuffer({ ...options, includeScrollback: false });
   }
 
   /** 复制全部缓冲区（含 scrollback；`copyBuffer()` 的简写）。 */
-  copyAll(options: Omit<BufferTextOptions, 'includeScrollback'> = {}): Promise<{
-    copied: boolean;
-    length: number;
-  }> {
+  copyAll(options: Omit<BufferTextOptions, 'includeScrollback'> = {}): Promise<CopyBufferResult> {
     return this.copyBuffer({ ...options, includeScrollback: true });
   }
 

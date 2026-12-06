@@ -23,7 +23,7 @@ import CapISHBridge
  * 关键限制（详见 README/第 7 节）：
  * - boot 是进程级一次性的，已 boot 后不能换/重解 rootfs，必须重启 App；
  * - 没有独立进程隔离：iSH `die()`/assert/内核级崩溃会带走 App；
- * - 没有 `vmState/vmExited/engineLog` 事件，状态要轮询 `getStatus()`。
+ * - 没有 `vmExited/engineLog` 事件；`vmState` 会发，也可以轮询 `getStatus()`。
  */
 @objc(LinuxPlugin)
 public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -249,7 +249,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         return payload
     }
 
-    /// VM/shell 状态。iOS 没有 `vmState` 事件，UI 应轮询这里；
+    /// VM/shell 状态。iOS 有 `vmState` 事件；`getStatus()` 仍适合首屏/兜底轮询。
     /// `running` 以真实 shell pid 为准，`state` 在 shell 意外退出后会回落 `stopped`。
     @objc func getStatus(_ call: CAPPluginCall) {
         call.resolve(statusPayload())

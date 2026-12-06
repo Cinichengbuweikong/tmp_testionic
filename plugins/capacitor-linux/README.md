@@ -32,7 +32,7 @@
 现在：
 
 - 原生**只原样搬运字节**：`consoleOutput` 事件和 `exec()` 的 stdout/stderr 都保留控制序列；
-- 没有任何 `ansiStrip` / `consoleOutputRaw` / `setAnsiStrip` 之类的开关——
+- 没有任何 `ansiStrip:true` / `consoleOutputRaw` / `setAnsiStrip` 之类的**开关**——
   **默认就是原始输出**；
 - 要纯文本时，从独立子路径引入工具函数自己过滤（不依赖 Capacitor、不触发原生）：
 
@@ -87,7 +87,7 @@ Linux 能力。按顺序做，每一步都有验收标准。
 |---|---|
 | 只写 JS / 跑 Android | Node 22+、npm、Android Studio/SDK、JDK 21、arm64 真机或模拟器 |
 | 跑 iOS | **macOS** + Xcode 26（或兼容版本）、iOS 15+ 模拟器/真机 |
-| 构建 Android 运行时 | Python 3.10+、网络（下载 Alpine/QEMU，产物约 85MB） |
+| 构建 Android 运行时 | Python 3.10+、网络（下载 Alpine/QEMU；下载约 85MB，落盘约 150MB） |
 | iOS 引擎 | **仓库已带预编译引擎/rootfs**，clone 后直接 `npx cap sync ios`；只有升级/改引擎才需要 macOS 重建（见 [ISH-IOS.md](ISH-IOS.md)、[ios/PREBUILT.md](ios/PREBUILT.md)） |
 
 > 入库情况不同：**iOS 引擎与 rootfs 已入库**（`ios/CapISH.xcframework`、
@@ -108,7 +108,7 @@ npm install ./plugins/capacitor-linux
 npx cap sync
 ```
 
-验收：`npx cap sync` 的输出里出现 `capacitor-linux`。（本仓库根目录引用了 20 个本地插件，
+验收：`npx cap sync` 的输出里出现 `capacitor-linux`。（本仓库根目录引用了 21 个本地插件，
 你的 App 数量可能不同；`npx cap sync ios` 会打印识别到的插件数。）
 
 #### 步骤 2：生成 Android 运行时
@@ -300,6 +300,7 @@ const caps = await Linux.getCapabilities();
 | 参数 | Android | iOS | 说明 |
 |---|---|---|---|
 | `bootTimeoutMs` | ✅ | ✅ | 默认 180000/120000；超时 reject |
+| `kernelCmdline` | ✅ | ❌ 忽略 | 追加内核命令行（调试用） |
 | `rootfsArchivePath` | — | ✅ | iOS 首次解包来源；已 boot 后换路径会被拒 |
 | `memoryMb`/`cpus`/`rootfsMode`/`diskSizeMb`/`forwardPorts` | ✅ | ❌ 忽略 | iSH 固定配置 |
 
@@ -827,6 +828,30 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
 </section>
 
 <script>
+import { Linux } from 'capacitor-linux';
+import { ansiStrip, AnsiStreamFilter } from 'capacitor-linux/utils';
+
+export default {
+  data() {
+    return {
+      linState: '未启动',
+      linOutput: '',
+      // 纯文本视图专用：必须跨 chunk 保持状态，不能每次 new
+      linFilter: new AnsiStreamFilter(),
+      linStdinText: '',
+      linCommand: 'uname -a',
+      linHandles: [],
+      linListenersPromise: null,
+      linRootfsMode: 'ram',
+      linForwardHost: 28080,
+      linForwardGuest: 18080,
+      linInfo: null,
+      linKeyGroups: [
+        { label: '常用', keys: ['ctrl+c', 'tab', 'enter', 'escape', 'up', 'down'] },
+      ],
+    };
+  },
+  methods: {
 async linEnsureListeners() {
   if (this.linHandles.length) return;
   // 用 in-flight Promise 防重入：快速双击启动时只注册一套监听器。
@@ -836,7 +861,8 @@ async linEnsureListeners() {
     try {
       handles.push(
         await Linux.addListener('consoleOutput', (ev) => {
-          this.linAppend(ev.data);
+          // 这个 <pre> 是纯文本视图：用有状态过滤器跨 chunk 剥掉 CSI/OSC/CR。
+          this.linAppend(this.linFilter.feed(ev.data));
         }),
       );
       handles.push(
@@ -909,6 +935,7 @@ async linStart() {
       return;
     }
     this.linState = '启动中…';
+    this.linFilter.reset();
     this.linAppend(
       '\n[启动 VM] 首次启动会先把 kernel/rootfs 解压到 App 私有目录（约 15MB），' +
       '然后 QEMU 用 TCG 引导 Alpine，真机约 10–20 秒…\n',
@@ -931,6 +958,7 @@ async linStop() {
   try {
     const status = await Linux.stop({ force: false });
     this.linState = status.state;
+    this.linFilter.reset();
     this.linAppend('\n[已停止]\n');
   } catch (error) {
     this.linAppend(`\n[停止失败] ${String((error && error.message) || error)}\n`);
@@ -941,6 +969,7 @@ async linRestart() {
   try {
     await this.linEnsureListeners();
     this.linState = '重启中…';
+    this.linFilter.reset();
     const status = await Linux.restart({
       memoryMb: 1024,
       cpus: 2,
@@ -1083,8 +1112,8 @@ async linExec() {
     await this.linEnsureListeners();
     const result = await Linux.exec({ command, timeoutMs: 180000 });
     let summary = `\n[exec code=${result.code} ${result.durationMs}ms${result.timedOut ? ' TIMEOUT' : ''}]`;
-    if (result.stdout) summary += `\n${result.stdout}`;
-    if (result.stderr) summary += `\n[exec stderr]\n${result.stderr}`;
+    if (result.stdout) summary += `\n${ansiStrip(result.stdout)}`;
+    if (result.stderr) summary += `\n[exec stderr]\n${ansiStrip(result.stderr)}`;
     this.linAppend(`${summary}\n`);
   } catch (error) {
     this.linAppend(`\n[exec 失败] ${String((error && error.message) || error)}\n`);
@@ -1093,7 +1122,10 @@ async linExec() {
 
 linClearOutput() {
   this.linOutput = '';
+  this.linFilter.reset();
 },
+  },
+};
 </script>
 ```
 
@@ -1252,8 +1284,8 @@ await Linux.exec({ command: 'echo hi' }); // ❌ reject: VM_NOT_RUNNING
 
 - **隔离 `none`**：客户机用户态程序崩溃通常只死该任务；但 iSH `die()`/assert/
   内核级 panic 会 abort 宿主进程，App 一起挂；guest 吃满内存可能被 iOS jetsam 杀；
-- **boot 一次性**：已 boot 后不能换/重解 rootfs；`reset({deleteRootfs:true})` 被拒，需杀 App 重开（流程见 3.7）；
-- **无 `vmState/vmExited/engineLog`**：只能轮询 `getStatus()`；
+- **boot 一次性**：已 boot 后不能换/重解 rootfs；`reset({deleteRootfs:true})` 被拒，需杀 App 重开（流程见 3.8）；
+- **无 `vmExited` / `engineLog`**：iOS 有 `vmState`（也可轮询 `getStatus()`），但没有独立 VM 进程退出/引擎日志事件；
 - **stderr 合并**：`exec().stderr` 恒为空；
 - **exec 并发 BUSY**；
 - **没有 lib-dynload**：`ssl/sqlite3/_struct` 等 C 扩展不可用；`ios/requirements.txt`

@@ -39,27 +39,75 @@ export interface XtermCapabilities {
   openExternal: boolean;
 }
 
+/** `copyToClipboard()` 的参数。 */
+export interface CopyToClipboardOptions {
+  /** 要写入剪贴板的文本；允许空字符串。 */
+  text: string;
+}
+
+/** `copyToClipboard()` 的返回。 */
+export interface CopyToClipboardResult {
+  /** 是否确认写入成功；Web 权限不足/无用户手势时为 false。 */
+  copied: boolean;
+}
+
+/** `readClipboard()` 的返回。 */
+export interface ReadClipboardResult {
+  /** 系统剪贴板文本；空剪贴板为 ''。 */
+  text: string;
+}
+
+/** `keepScreenOn()` 的参数。 */
+export interface KeepScreenOnOptions {
+  /** true 请求常亮；false 释放。 */
+  enabled: boolean;
+}
+
+/** `keepScreenOn()` 的返回。 */
+export interface KeepScreenOnResult {
+  /** 实际是否生效；平台不支持/请求失败时为 false。 */
+  enabled: boolean;
+}
+
+/** `hapticFeedback()` 的参数。 */
+export interface HapticFeedbackOptions {
+  /** 触感强度，默认 'light'。 */
+  style?: XtermHapticStyle;
+}
+
+/** `openExternal()` 的参数。 */
+export interface OpenExternalOptions {
+  /** 只允许 http(s) / mailto 链接。 */
+  url: string;
+}
+
+/** `openExternal()` 的返回。 */
+export interface OpenExternalResult {
+  /** 是否已交给系统打开；Web 弹窗被拦截时为 false。 */
+  opened: boolean;
+}
+
 /** 原生侧暴露的方法（`Xterm` 门面会转发这些）。 */
 export interface XtermPlugin {
   /** 探测当前平台支持哪些原生能力。 */
   getCapabilities(): Promise<XtermCapabilities>;
 
   /** 把文本写进系统剪贴板。 */
-  copyToClipboard(options: { text: string }): Promise<{ copied: boolean }>;
+  copyToClipboard(options: CopyToClipboardOptions): Promise<CopyToClipboardResult>;
 
   /** 读系统剪贴板（终端里粘贴用）。 */
-  readClipboard(): Promise<{ text: string }>;
+  readClipboard(): Promise<ReadClipboardResult>;
 
   /**
    * 保持屏幕常亮（终端长时间跑任务时用）。
    *
    * @returns `enabled:false` 表示平台不支持或请求失败（不影响终端本身）。
    */
-  keepScreenOn(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
+  keepScreenOn(options: KeepScreenOnOptions): Promise<KeepScreenOnResult>;
 
   /** 触发一次触感反馈（软键盘按键/终端回车）。 */
-  hapticFeedback(options?: { style?: XtermHapticStyle }): Promise<void>;
+  hapticFeedback(options?: HapticFeedbackOptions): Promise<void>;
 
   /** 用系统浏览器打开链接（终端里的 URL）。 */
-  openExternal(options: { url: string }): Promise<{ opened: boolean }>;
+  openExternal(options: OpenExternalOptions): Promise<OpenExternalResult>;
 }

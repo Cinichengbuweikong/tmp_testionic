@@ -163,6 +163,12 @@ export interface LinuxStartOptions {
   diskSizeMb?: number;
 
   /**
+   * **仅 iOS**：首次解包所用 rootfs.tar 的路径（默认插件 Resources 里的 rootfs.tar）。
+   * 已 boot 后更换路径会被拒绝；一般只在自定义 rootfs 时用。
+   */
+  rootfsArchivePath?: string;
+
+  /**
    * 端口转发（**仅 Android**）：让宿主机（WebView 所在进程）能访问客户机里的服务。
    * 格式 `"8080:80,2222:22"`，含义是 `宿主端口:客户机端口`，只绑 127.0.0.1。
    *

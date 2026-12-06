@@ -70,8 +70,16 @@ export type {
   TerminalConnectOptions,
   TerminalConnection,
   BufferTextOptions,
+  CopyBufferResult,
 } from './terminal';
-export { XtermTerminal, disposeAllTerminals, getTerminal, crlfToLf, lfToCrlf } from './terminal';
+export {
+  createTerminal,
+  XtermTerminal,
+  disposeAllTerminals,
+  getTerminal,
+  crlfToLf,
+  lfToCrlf,
+} from './terminal';
 export { XTERM_THEMES, resolveTheme } from './themes';
 export type { XtermThemeName } from './themes';
 export {

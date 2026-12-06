@@ -18,13 +18,15 @@ Android 用独立 QEMU 进程，iOS 用进程内 iSH-ARM64，并提供命令执�
 ## 核心 API
 
 ```ts
+import { Linux } from 'capacitor-linux';
 import { ansiStrip } from 'capacitor-linux/utils';
 
 const caps = await Linux.getCapabilities();
 if (!caps.supported) return console.log(caps.reasons);
 
 // consoleOutput 是**原始**控制序列：直接给 xterm；纯文本自己过滤
-Linux.addListener('consoleOutput', (e) => term.write(e.data));
+// term 是 capacitor-xterm 的终端实例
+await Linux.addListener('consoleOutput', (e) => term.write(e.data));
 await Linux.start();                         // iOS 首次解包 rootfs
 await Linux.write({ data: 'ls\n' });         // 写 PTY stdin
 await Linux.sendKey({ key: 'ctrl+c' });      // 特殊键
@@ -38,7 +40,7 @@ await Linux.stop();
 ## iOS 特别注意
 
 - iOS 的 boot 是进程级一次性初始化：**已 boot 后不能换/重解 rootfs**，需要重启 App；
-- 没有 `vmState/vmExited/engineLog` 事件，状态用 `getStatus()` 轮询；
+- 没有 `vmExited` / `engineLog` 事件；`vmState` 可用，也可以轮询 `getStatus()`；
 - `exec` 同时只允许一个，第二个返回 `BUSY`；
 - 没有 lib-dynload，`ssl/sqlite3/_struct` 等 C 扩展不可用；
 - 左边缘侧滑/backButton 与 Linux 无关，别混淆。
@@ -59,4 +61,5 @@ iSH 引擎的下载/修改/裁剪/补丁/升级见 [ISH-IOS.md](ISH-IOS.md)。
 
 ---
 
-> **验证状态（2026-12-05）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 CI 编译验证（除 `capacitor-linux` 外无 iOS 运行时 CI）。
+> **验证状态（2026-12-06）**：Android 真机（API 29）+ 模拟器（API 36）通过；iOS 由 GitHub CI
+> 在模拟器上真实启动 iSH、执行 Linux 探针（15 项 xterm probe 也包含在内）；iOS 真机仍未回归。

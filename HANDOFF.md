@@ -1,4 +1,4 @@
-# HANDOFF（最新交接，2026-12-06 13:35 CST）
+# HANDOFF（最新交接，2026-12-06 14:20 CST）
 
 > **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
 > 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
@@ -152,6 +152,28 @@ readClipboard / keepScreenOn / hapticFeedback / openExternal`。Android 包名
 5. Web `legacyCopy` 异常路径可能残留临时 `<textarea>` → `finally` 移除；
 6. 改名后重新验证：Android 真机 xterm 自检 `ok:true`、探针 15/15、Linux E2E（raw + vi）通过、
    Web 自检通过、`npm run build` 全 21 插件通过、`npm run verify:ios` / `audit:plugins` 通过。
+
+**归档前文档整理 + 清理（2026-12-06）**：
+
+- `capacitor-xterm/README.md` 重写为完整 API reference：门面/终端类/每个方法的参数与返回字段、
+  `CreateTerminalOptions`/`BufferTextOptions`/`TerminalConnectOptions`/`Connection`/
+  `XtermCapabilities`/`XtermCompatibility`/`ITheme`/错误码/升级步骤/验证状态全部列明；
+- 新增并导出 `CopyToClipboardOptions/Result`、`ReadClipboardResult`、`KeepScreenOnOptions/Result`、
+  `HapticFeedbackOptions`、`OpenExternalOptions/Result`、`CopyBufferResult`、`createTerminal`；
+- `capacitor-linux/README.md`：
+  - 补上 iOS 实际支持但 typings 漏掉的 `start({ rootfsArchivePath })`（`definitions.ts` 已加字段）；
+  - 修正 iOS 事件说明（**有 `vmState`**，只有 `vmExited/engineLog` 没有）及 `reset` 交叉引用 3.8；
+  - 本地插件数 20→21，Android runtime 下载/落盘体积，用法示例补 `data()`/`linFilter`/`linKeyGroups`；
+  - `INTRO.md` 同步事件/验证状态，并给 `consoleOutput` 示例补 `await`；
+  - iOS `LinuxPlugin.swift` 里两处“iOS 没有 vmState”的旧注释一并修正。
+- 归档清理：删除两个插件的 `node_modules/`、`dist/`、`android/build/`，以及
+  `capacitor-linux/runtime/`（约 145MB，Android 运行时，需重新 fetch）；**保留**
+  `ios/CapISH.xcframework`（2.2MB）、`ios/ish-headers`、`ios/Sources/CapISHBridge/include/
+  ISHShellExecutor.h`、`ios/Sources/LinuxPlugin/Resources/rootfs.tar`（6MB），因此 iOS 仍可
+  `npx cap sync ios` 直接使用、无需编译 iSH。
+- 清理后插件体积：`capacitor-xterm` 约 0.1MB，`capacitor-linux` 约 8.7MB。根 App 若要继续构建，
+  先 `npm install` / `npm run build:plugins` 恢复插件 `node_modules` + `dist`；
+  Android 继续用前先 `cd plugins/capacitor-linux && python3 scripts/fetch-linux-runtime.py`。
 
 复现命令：
 
