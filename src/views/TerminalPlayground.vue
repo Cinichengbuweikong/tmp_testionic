@@ -15,6 +15,9 @@
       </button>
       <button class="btn" :disabled="!running" @click="shutdown">停止</button>
       <button class="btn" @click="clearScreen">清屏</button>
+      <button class="btn" :disabled="!hasSelection" @click="copySelection">复制选中</button>
+      <button class="btn" @click="copyVisible">复制可见</button>
+      <button class="btn" @click="copyAll">复制全部</button>
       <span class="spacer" />
       <span class="meta">{{ metaText }}</span>
     </header>
@@ -94,6 +97,7 @@ export default {
       term: null,
       termCols: 0,
       termRows: 0,
+      hasSelection: false,
       keepAwake: false,
       /** 原始流统计（调试/自动化用：确认拿到的确实是未过滤字节）。 */
       rawStats: { chunks: 0, escaped: 0, bytes: 0 },
@@ -169,6 +173,9 @@ export default {
       this.term.onResize(({ cols, rows }) => {
         this.termCols = cols;
         this.termRows = rows;
+      });
+      this.term.onSelectionChange(() => {
+        this.hasSelection = this.term.hasSelection();
       });
       const size = this.term.getSize();
       this.termCols = size.cols;
@@ -400,6 +407,33 @@ export default {
     },
     clearScreen() {
       if (this.term) this.term.clear();
+    },
+    async copySelection() {
+      if (!this.term) return;
+      try {
+        const text = await this.term.copySelection();
+        this.termHint(text ? `已复制选中 ${text.length} 字符` : '没有选中内容');
+      } catch (err) {
+        this.termHint('复制失败：' + this.errText(err));
+      }
+    },
+    async copyVisible() {
+      if (!this.term) return;
+      try {
+        const r = await this.term.copyVisible();
+        this.termHint(r.copied ? `已复制可见区域 ${r.length} 字符` : '可见区域没有内容');
+      } catch (err) {
+        this.termHint('复制失败：' + this.errText(err));
+      }
+    },
+    async copyAll() {
+      if (!this.term) return;
+      try {
+        const r = await this.term.copyAll();
+        this.termHint(r.copied ? `已复制全部 ${r.length} 字符` : '终端没有内容');
+      } catch (err) {
+        this.termHint('复制失败：' + this.errText(err));
+      }
     },
     focusInput() {
       this.$nextTick(() => {

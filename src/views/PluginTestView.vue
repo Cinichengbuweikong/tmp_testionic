@@ -509,6 +509,9 @@ async function runXtermProbe() {
       term.term.write('\x1b[31mXT-RED\x1b[0m 中文\r\n', resolve),
     );
     const line = term.term.buffer.active.getLine(0)?.translateToString(true) || '';
+    term.selectLine(0);
+    const selected = term.getSelection();
+    term.clearSelection();
 
     let outputWrite = null;
     let outputRemoved = false;
@@ -532,6 +535,7 @@ async function runXtermProbe() {
     term.term.input('\r');
     await sleep(20);
     await conn.detach();
+    const bufferText = term.getBufferText();
 
     const caps = await Xterm.getCapabilities();
     const clip = await Xterm.copyToClipboard({ text: 'xterm-ci' });
@@ -544,6 +548,13 @@ async function runXtermProbe() {
     const keep = await Xterm.keepScreenOn({ enabled: true });
     await Xterm.keepScreenOn({ enabled: false });
     await Xterm.hapticFeedback({ style: 'light' });
+    const bufferCopy = await term.copyBuffer();
+    let copiedText = '';
+    try {
+      copiedText = (await Xterm.readClipboard()).text;
+    } catch (e) {
+      copiedText = '';
+    }
     let blocked = false;
     try {
       await Xterm.openExternal({ url: 'javascript:alert(1)' });
@@ -559,6 +570,8 @@ async function runXtermProbe() {
       size: size.cols > 10 && size.rows > 3,
       ansiCjk: line.includes('XT-RED') && line.includes('中文'),
       input: typed === 'A',
+      bufferText: bufferText.includes('XT-RED') && bufferText.includes('GREEN-OK'),
+      selectLine: selected.includes('XT-RED'),
       connect: typeof outputWrite === 'function',
       connectInput: written === 'B\n',
       connectDetach: outputRemoved === true,
@@ -566,12 +579,17 @@ async function runXtermProbe() {
       // Web 的剪贴板/常亮需要用户手势或权限，不能作为浏览器环境的失败项；
       // Android/iOS 必须真实可用（CI 主要是原生）。
       clipboardWrite: Capacitor.getPlatform() === 'web' ? true : clip.copied === true,
+      copyBuffer:
+        Capacitor.getPlatform() === 'web' ? true : bufferCopy.copied === true && copiedText.includes('XT-RED'),
       keepScreenOn: Capacitor.getPlatform() === 'web' ? true : keep.enabled === true,
       invalidUrlBlocked: blocked === true,
     };
     const skips = [];
     if (Capacitor.getPlatform() === 'web' && clip.copied !== true) {
       skips.push('clipboard write 需要用户手势（浏览器限制）');
+    }
+    if (Capacitor.getPlatform() === 'web' && bufferCopy.copied !== true) {
+      skips.push('copyBuffer 需要用户手势（浏览器限制）');
     }
     if (Capacitor.getPlatform() === 'web' && keep.enabled !== true) {
       skips.push('keepScreenOn 在浏览器里不可用（Wake Lock 受限）');
@@ -582,6 +600,7 @@ async function runXtermProbe() {
       platform: Capacitor.getPlatform(),
       size,
       line,
+      bufferText: bufferText.slice(-120),
       typed,
       written,
       readText,

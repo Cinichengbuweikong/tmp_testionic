@@ -34,7 +34,9 @@
         <input v-model="keepAwake" type="checkbox" @change="toggleKeepAwake" />
         屏幕常亮
       </label>
-      <button class="btn" @click="copySelection">复制选中</button>
+      <button class="btn" :disabled="!hasSelection" @click="copySelection">复制选中</button>
+      <button class="btn" @click="copyVisible">复制可见</button>
+      <button class="btn" @click="copyAll">复制全部</button>
       <button class="btn" @click="paste">粘贴</button>
       <button class="btn" @click="haptic">触感</button>
       <button class="btn" @click="openLink">打开链接</button>
@@ -81,6 +83,7 @@ export default {
       rows: 0,
       localEcho: true,
       keepAwake: false,
+      hasSelection: false,
       compat: { ok: false, missing: ['未初始化'] },
       report: { ok: false, checks: [], skips: [], durationMs: 0 },
       showReport: false,
@@ -106,6 +109,9 @@ export default {
     });
     this.term.onTitleChange((title) => {
       if (title) this.title = title;
+    });
+    this.term.onSelectionChange(() => {
+      this.hasSelection = this.term.hasSelection();
     });
     const size = this.term.getSize();
     this.cols = size.cols;
@@ -177,6 +183,25 @@ export default {
     async copySelection() {
       const text = this.term ? await this.term.copySelection() : '';
       if (!text) this.flash('先选中一段文本');
+      else this.flash(`已复制选中 ${text.length} 字符`);
+    },
+    async copyVisible() {
+      if (!this.term) return;
+      try {
+        const r = await this.term.copyVisible();
+        this.flash(r.copied ? `已复制可见区域 ${r.length} 字符` : '可见区域没有内容');
+      } catch (err) {
+        this.flash('复制失败：' + this.errText(err));
+      }
+    },
+    async copyAll() {
+      if (!this.term) return;
+      try {
+        const r = await this.term.copyAll();
+        this.flash(r.copied ? `已复制全部 ${r.length} 字符` : '终端没有内容');
+      } catch (err) {
+        this.flash('复制失败：' + this.errText(err));
+      }
     },
     async paste() {
       if (!this.term) return;
@@ -314,6 +339,23 @@ export default {
         );
         await conn2.detach();
 
+        // 缓冲区文本 / 行选中：移动端一键复制的基础
+        const bufferText = testTerm.getBufferText();
+        check(
+          'bufferText',
+          bufferText.includes('RED') && bufferText.includes('EOL-A') && bufferText.includes('EOL-B'),
+          bufferText.replace(/\s+/g, ' ').slice(-100),
+        );
+        const visibleText = testTerm.getBufferText({ includeScrollback: false });
+        check('visibleText', visibleText.includes('EOL-A'), visibleText.length + ' chars');
+        testTerm.selectLines(eolIndex, eolIndex);
+        check(
+          'selectLines',
+          testTerm.hasSelection() && testTerm.getSelection().includes('EOL-A'),
+          JSON.stringify(testTerm.getSelection()),
+        );
+        testTerm.clearSelection();
+
         // 原生小工具
         const caps = await Xterm.getCapabilities();
         check('capabilities', caps && typeof caps.platform === 'string', JSON.stringify(caps));
@@ -334,6 +376,26 @@ export default {
           } else {
             check('clipboard read', false, this.errText(err));
           }
+        }
+
+        // copyBuffer：不依赖选中，直接从缓冲区复制（移动端主路径）
+        const bufferCopy = await testTerm.copyBuffer({ maxLines: 30 });
+        if (isWeb && !bufferCopy.copied) {
+          skips.push({ name: 'copyBuffer', detail: '浏览器需要用户手势（真实按钮可用）' });
+        } else {
+          let copiedText = '';
+          try {
+            copiedText = (await Xterm.readClipboard()).text;
+          } catch (err) {
+            copiedText = '';
+          }
+          check(
+            'copyBuffer',
+            bufferCopy.copied === true &&
+              bufferCopy.length > 0 &&
+              copiedText.includes('EOL-B'),
+            JSON.stringify({ copied: bufferCopy.copied, length: bufferCopy.length }),
+          );
         }
         const keep = await Xterm.keepScreenOn({ enabled: true });
         await Xterm.keepScreenOn({ enabled: false });

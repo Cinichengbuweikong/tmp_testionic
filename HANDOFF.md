@@ -75,6 +75,12 @@ const conn = term.connect({
 await conn.ready;   // 输出订阅建立
 await conn.detach(); // 解绑
 
+// 移动端复制：不依赖触摸选中；文本来自 xterm 缓冲区（已去掉 ANSI、拼回自动折行）
+term.copyVisible();   // 当前可见区域
+term.copyAll();       // 全部（含 scrollback）
+term.getBufferText({ includeScrollback: true, maxLines: 200 });
+term.selectLine(5); term.selectLines(10, 20); term.hasSelection();
+
 Xterm.getCapabilities(); Xterm.copyToClipboard({text}); Xterm.readClipboard();
 Xterm.keepScreenOn({enabled}); Xterm.hapticFeedback({style}); Xterm.openExternal({url});
 ```
@@ -116,8 +122,9 @@ readClipboard / keepScreenOn / hapticFeedback / openExternal`。Android 包名
 
 | 项 | 结果 |
 |---|---|
-| Web（headless Chrome + Vite preview + CDP） | xterm 自检 `ok:true`（connect 输出/输入/detach/convertEol 全过）；`VITE_AUTOTEST_ONLY=xterm` 探针 `ok:true`（剪贴板/常亮因无手势 skip） |
-| Android 真机（32e93a6d / Redmi K30S / Android 10 / arm64） | xterm 自检 `ok:true`（原生剪贴板读写真机生效）；`VITE_AUTOTEST_ONLY=xterm` 探针 **11/11**，`PLUGIN_AUTOTEST_RESULT ok:true` |
+| Web（headless Chrome + Vite preview + CDP） | xterm 自检 `ok:true`（22 项，含 bufferText/selectLines；剪贴板/copyBuffer 因无手势 skip）；`VITE_AUTOTEST_ONLY=xterm` 探针 `ok:true` |
+| Android 真机（32e93a6d / Redmi K30S / Android 10 / arm64） | xterm 自检 `ok:true`（22 项，原生剪贴板读写/copyBuffer 真机生效）；`VITE_AUTOTEST_ONLY=xterm` 探针 **14/14**，`PLUGIN_AUTOTEST_RESULT ok:true` |
+| Android 真机复制按钮 | 终端页「复制可见」965 字符、「复制全部」1458 字符，均 `hasEsc:false` 且包含 `COPY-OK`（文本来自 xterm 缓冲区） |
 | Android 真机 Linux × xterm | raw 流 ESC 计数增长、终端里 RAWRED/plain 正常；`exec` 返回原始 `\u001b[31mEXECRAW\u001b[0m`；busybox `vi` 编辑并保存 `HELLO-VI-OK` |
 | Android 真机 final 探针（ansiStrip） | `4.ansi_exec`: rawHasEsc=true / strippedHasEsc=false / hasRED=true；`4.ansi_console`: rawHasEsc=true / strippedHasEsc=false / UNDERLINE=true |
 | Android 真机 Python 页 | 运行默认示例后切终端视图，`hello, Capacitor Python` + `tick 0/1/2` 正常显示（通用 connect 接 session） |
@@ -168,14 +175,17 @@ node scripts/chrome-eval.mjs --port 9223 --expr "window.__XTERM_SELFTEST"
    但 256/真彩色（inline style）看起来正常，容易误判。
 7. **Windows 沙箱曾拒绝写 `plugins/**`**：用 `diagnose-windows-sandbox-acl` 技能修复后正常；
    若再遇到 EPERM，先跑那个脚本，不要反复重试。
+8. **移动端 xterm 的触摸选中很难用**：不要依赖长按/拖动选中；用 `copyVisible()` / `copyAll()`
+   从缓冲区复制（已去掉 ANSI、自动拼回折行），桌面端再保留 `copySelection()`。
 
 ### 6. 下一步
 
 1. **iOS CI**：commit + push，看 `.github/workflows/ios.yml` 是否为
    `CapacitorXtermjs` 编译通过；如失败优先看 `Package.swift` / `@objc(XtermPlugin)` / 6 个
-   `CAPPluginMethod`。
+   `CAPPluginMethod`。当前 run `47607482130`：编译步骤已 success，模拟器运行时步骤进行中。
 2. **iOS 运行时**：模拟器上打开 `#/xterm?autotest=1` 读 `window.__XTERM_SELFTEST`，
-   重点验 `UIPasteboard` / `isIdleTimerDisabled` / `UIApplication.open`。
+   重点验 `UIPasteboard` / `isIdleTimerDisabled` / `UIApplication.open`；linux-only 探针末尾
+   会自动跑 xterm probe（含 `copyBuffer`）。
 3. **xterm 6**：按插件 README 第 5 节升级；`check-xterm` 会先拦下来。
 4. **模拟器**：本机 x86_64 AVD 无加速，暂不作为验收环境；需要时用 arm64 主机/云端。
 5. **Python 页面移动端布局**：45% 宽的输出面板在手机竖屏偏窄（xterm 只有约 27 列），

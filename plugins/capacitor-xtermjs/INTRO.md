@@ -21,7 +21,9 @@ Linux/Python 专用 API）。
 Xterm.createTerminal({ container, theme, fontSize, fit, autoFit })
 term.write(data) / writeln(data) / clear() / reset() / fit() / resize(cols, rows)
 term.onData(cb) / onResize(cb) / onKey(cb) / onTitleChange(cb) / onSelectionChange(cb)
-term.copySelection() / paste() / setTheme() / setFontSize() / setOption()
+term.copySelection() / copyVisible() / copyAll() / getBufferText()
+term.selectLine(n) / selectLines(a, b) / hasSelection()
+term.paste() / setTheme() / setFontSize() / setOption()
 term.connect({ output, input, transformInput, convertEol, ... }) // 通用接线
 term.dispose()
 ```
@@ -70,7 +72,9 @@ Xterm.openExternal({ url })
 
 ## 必须知道的坑
 
-1. **软键盘会盖住终端**：页面用 `100dvh`/visualViewport 或 `interactive-widget=resizes-content`；
+1. **移动端不好选中文本**：用 `copyVisible()` / `copyAll()` 一键复制（文本来自 xterm 缓冲区，
+   自动去掉 ANSI、拼回自动折行）；桌面端仍可鼠标选中 + `copySelection()`；
+2. **软键盘会盖住终端**：页面用 `100dvh`/visualViewport 或 `interactive-widget=resizes-content`；
 2. **系统键盘没有方向键/功能键**：需要页面提供按键条（本仓库的 Linux 页调 `Linux.sendKey`）；
 3. **Web 剪贴板需要用户手势**，自动自检会跳过；
 4. **xterm 6 尚未验证**：`check-xterm` 会拒绝 6.x，升级时按 README 走一遍；

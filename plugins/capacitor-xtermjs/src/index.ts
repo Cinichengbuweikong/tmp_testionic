@@ -69,6 +69,7 @@ export type {
   TerminalChunk,
   TerminalConnectOptions,
   TerminalConnection,
+  BufferTextOptions,
 } from './terminal';
 export { XtermTerminal, disposeAllTerminals, getTerminal, crlfToLf, lfToCrlf } from './terminal';
 export { XTERM_THEMES, resolveTheme } from './themes';

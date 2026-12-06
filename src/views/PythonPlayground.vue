@@ -18,6 +18,10 @@
         <button class="btn segbtn" :class="{ on: viewMode === 'terminal' }" @click="setViewMode('terminal')">终端</button>
       </span>
       <button class="btn" @click="clearOutput">清空</button>
+      <template v-if="viewMode === 'terminal'">
+        <button class="btn" @click="copyPyVisible">复制可见</button>
+        <button class="btn" @click="copyPyAll">复制全部</button>
+      </template>
       <button class="btn primary" :disabled="running || !ready" @click="run">
         {{ running ? '运行中…' : '▶ 运行 (Ctrl+Enter)' }}
       </button>
@@ -426,6 +430,28 @@ export default {
       this.chunks = [];
       this.rawLog = '';
       if (this.pyTerm) this.pyTerm.clear();
+    },
+    async copyPyVisible() {
+      if (!this.pyTerm) return;
+      try {
+        const r = await this.pyTerm.copyVisible();
+        this.pyTerm.write(
+          '\r\n\x1b[90m[' + (r.copied ? `已复制可见区域 ${r.length} 字符` : '可见区域没有内容') + ']\x1b[0m\r\n',
+        );
+      } catch (err) {
+        this.push('chunk error', '复制失败：' + this.errText(err));
+      }
+    },
+    async copyPyAll() {
+      if (!this.pyTerm) return;
+      try {
+        const r = await this.pyTerm.copyAll();
+        this.pyTerm.write(
+          '\r\n\x1b[90m[' + (r.copied ? `已复制全部 ${r.length} 字符` : '终端没有内容') + ']\x1b[0m\r\n',
+        );
+      } catch (err) {
+        this.push('chunk error', '复制失败：' + this.errText(err));
+      }
     },
     push(kind, text) {
       // divider 单独成块；其它输出按“流”合并，避免同一行的分块被拆成多行

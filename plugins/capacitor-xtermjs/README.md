@@ -72,6 +72,14 @@ term.blur();
 term.getSelection();
 term.selectAll();
 term.clearSelection();
+term.selectLine(5);          // 按缓冲区行号选中（含 scrollback）
+term.selectLines(10, 20);
+term.hasSelection();
+term.getBufferText();        // 缓冲区纯文本（默认含 scrollback）
+term.getBufferText({ includeScrollback: false, maxLines: 50 });
+term.copySelection();        // 复制选中
+term.copyVisible();          // 复制当前可见区域（不依赖选中）
+term.copyAll();              // 复制全部（含 scrollback）
 term.scrollToBottom();
 term.setTheme('linux');
 term.setFontSize(15);
@@ -91,7 +99,29 @@ offData(); offResize(); offKey(); offTitle(); offSel();
 需要更底层的能力时直接用 `term.term`（原始 `Terminal` 实例，可以 `loadAddon()`），
 或者 `Xterm.Terminal`（类本身）。
 
-### 2.2 原生小工具（走 Capacitor 桥）
+### 2.2 复制与选择（移动端友好）
+
+xterm 的选中依赖鼠标拖动；在手机 WebView 上长按/拖动很容易触发系统文本选择，实际很难选中
+终端内容。所以插件提供**不依赖选中**的复制 API：
+
+```ts
+// 复制当前屏幕可见区域（先滚动到目标位置）
+const r1 = await term.copyVisible();   // { copied, length }
+
+// 复制全部（含 scrollback，默认 5000 行）
+const r2 = await term.copyAll();
+
+// 只要文本，不写剪贴板
+const text = term.getBufferText({ includeScrollback: true, maxLines: 200 });
+```
+
+- 文本来自 xterm 缓冲区，**已经不含 ANSI 控制字符**（颜色/清屏序列在渲染时被解析掉）；
+- 终端宽度导致的自动折行会按逻辑行拼回，不会在命令/路径中间插入 `\n`；
+- 需要按行选中时用 `term.selectLine(n)` / `term.selectLines(a, b)`，
+  `term.hasSelection()` 可驱动按钮的 disabled 状态；
+- 桌面端原有的鼠标选中 + `copySelection()` 仍然可用。
+
+### 2.3 原生小工具（走 Capacitor 桥）
 
 | 方法 | 参数 | 返回 | 说明 |
 | --- | --- | --- | --- |
@@ -262,8 +292,8 @@ xterm 的大版本会动 API（例如 5 → 6 改过尺寸/渲染实现）。封
 
 | 环境 | 结果 |
 | --- | --- |
-| Web（headless Chrome，Vite preview） | `ok:true`，16 项检查通过；剪贴板 write/read 2 项因无用户手势 skip |
-| Android 真机（Redmi K30S / Android 10 / arm64） | `ok:true`，18 项全通过（原生剪贴板读写、常亮、触感均真实调用） |
+| Web（headless Chrome，Vite preview） | `ok:true`，19 项检查通过；剪贴板 write/read、copyBuffer 3 项因无用户手势 skip |
+| Android 真机（Redmi K30S / Android 10 / arm64） | `ok:true`，22 项全通过（原生剪贴板读写、copyBuffer、常亮、触感均真实调用） |
 | Android x86_64 模拟器 | **未验证**（本机模拟器无硬件加速，QEMU 也跑不了客户机；不影响前端代码结论） |
 | iOS | 静态检查 `npm run verify:ios` 通过；Swift 编译/运行需 GitHub CI（`ios.yml`） |
 
@@ -289,9 +319,9 @@ VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=xterm npm run build
 # App 启动后自动跑，结果在 logcat / 控制台的 PLUGIN_XTERM 与 PLUGIN_AUTOTEST_RESULT
 ```
 
-探针覆盖 11 项：兼容性、创建/fit、ANSI+中文、onData、connect 输出/输入/解绑、
-nativeBridge、剪贴板写、常亮、非法 URL 拒绝。Web 的剪贴板/常亮在无用户手势时会记为 skip，
-不计失败；Android/iOS 要求真实通过。
+探针覆盖 14 项：兼容性、创建/fit、ANSI+中文、onData、缓冲区文本、按行选中、connect 输出/输入/解绑、
+nativeBridge、剪贴板写、copyBuffer、常亮、非法 URL 拒绝。Web 的剪贴板/copyBuffer/常亮在无用户手势时
+会记为 skip，不计失败；Android/iOS 要求真实通过。
 
 ## 7. 目录结构
 

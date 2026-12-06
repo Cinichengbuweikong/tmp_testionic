@@ -34,6 +34,21 @@ export interface TerminalSize {
   rows: number;
 }
 
+/** `getBufferText()` / `copyBuffer()` 的选项。 */
+export interface BufferTextOptions {
+  /**
+   * 是否包含 scrollback（滚动历史），默认 true。
+   * false = 只取当前可见区域（复制前可以先 `scrollToBottom()` / 滚动到目标位置）。
+   */
+  includeScrollback?: boolean;
+  /** 每行去掉行尾空白，默认 true。 */
+  trimRight?: boolean;
+  /** 去掉结尾的空行，默认 true。 */
+  trimEnd?: boolean;
+  /** 只取最后 N 行（在 includeScrollback 过滤之后），用于"复制最近 N 行"。 */
+  maxLines?: number;
+}
+
 /** 终端里的数据块：文本或 UTF-8 字节（xterm 两者都接受）。 */
 export type TerminalChunk = string | Uint8Array;
 
@@ -347,6 +362,85 @@ export class XtermTerminal {
     this.term.options.scrollback = Math.max(0, Math.floor(lines));
   }
 
+  /** 缓冲区总行数（含 scrollback 与屏幕行）。 */
+  getBufferLineCount(): number {
+    return this.term.buffer.active.length;
+  }
+
+  /**
+   * 读取终端缓冲区里的纯文本（xterm 已经解析过 ANSI，所以不会有控制字符）。
+   *
+   * 这是"复制输出"最可靠的方式：不依赖鼠标/触摸选中，移动端也能一键复制。
+   * 连续换行的逻辑行会自动拼回一行（`line.isWrapped`），不会把一条命令从中间断开。
+   *
+   * ```ts
+   * term.getBufferText();                                  // 全部（含 scrollback）
+   * term.getBufferText({ includeScrollback: false });      // 当前可见区域
+   * term.getBufferText({ maxLines: 50 });                  // 最后 50 行
+   * ```
+   */
+  getBufferText(options: BufferTextOptions = {}): string {
+    if (this.disposed) {
+      return '';
+    }
+    const buffer = this.term.buffer.active;
+    const total = buffer.length;
+    if (!total) {
+      return '';
+    }
+    let start = options.includeScrollback === false ? buffer.viewportY : 0;
+    let end = total - 1;
+    if (typeof options.maxLines === 'number' && options.maxLines > 0) {
+      start = Math.max(start, end - Math.floor(options.maxLines) + 1);
+    }
+    if (start < 0) start = 0;
+    if (end < start) {
+      return '';
+    }
+
+    const lines: string[] = [];
+    for (let i = start; i <= end; i += 1) {
+      const line = buffer.getLine(i);
+      if (!line) continue;
+      const text = line.translateToString(options.trimRight !== false);
+      if (line.isWrapped && lines.length) {
+        // 逻辑行被终端宽度折成多行：拼回去，避免复制出的命令/路径中间多出 \n。
+        lines[lines.length - 1] += text;
+      } else {
+        lines.push(text);
+      }
+    }
+    if (options.trimEnd !== false) {
+      while (lines.length && !lines[lines.length - 1].trim()) {
+        lines.pop();
+      }
+    }
+    return lines.join('\n');
+  }
+
+  /** 当前是否有选中的文本。 */
+  hasSelection(): boolean {
+    return !this.disposed && this.term.hasSelection();
+  }
+
+  /**
+   * 按行选中（0-based 缓冲区行号，含 scrollback）。
+   *
+   * 移动端可以做一个"点行号复制"的 UI，或者先 `selectLines()` 再 `copySelection()`。
+   */
+  selectLines(start: number, end: number = start): void {
+    if (this.disposed) return;
+    const max = this.term.buffer.active.length - 1;
+    const from = Math.max(0, Math.min(max, Math.floor(start)));
+    const to = Math.max(from, Math.min(max, Math.floor(end)));
+    this.term.selectLines(from, to);
+  }
+
+  /** 选中单行（`selectLines(line)` 的简写）。 */
+  selectLine(line: number): void {
+    this.selectLines(line, line);
+  }
+
   /** 用户输入（键盘/粘贴）。返回的 dispose 用来取消订阅。 */
   onData(listener: (data: string) => void): () => void {
     const disposable = this.term.onData(listener);
@@ -389,6 +483,42 @@ export class XtermTerminal {
     }
     await XtermNative.copyToClipboard({ text });
     return text;
+  }
+
+  /**
+   * 复制终端缓冲区（默认全部，含 scrollback）。
+   *
+   * 不依赖选中操作，移动端也能一键复制；文本来自 xterm 缓冲区，**不含 ANSI 控制字符**。
+   *
+   * ```ts
+   * await term.copyBuffer();                                 // 全部
+   * await term.copyBuffer({ includeScrollback: false });     // 当前可见
+   * await term.copyBuffer({ maxLines: 100 });                // 最后 100 行
+   * ```
+   */
+  async copyBuffer(options: BufferTextOptions = {}): Promise<{ copied: boolean; length: number }> {
+    const text = this.getBufferText(options);
+    if (!text) {
+      return { copied: false, length: 0 };
+    }
+    const result = await XtermNative.copyToClipboard({ text });
+    return { copied: !!result.copied, length: text.length };
+  }
+
+  /** 复制当前可见区域（`copyBuffer({ includeScrollback: false })` 的简写）。 */
+  copyVisible(options: Omit<BufferTextOptions, 'includeScrollback'> = {}): Promise<{
+    copied: boolean;
+    length: number;
+  }> {
+    return this.copyBuffer({ ...options, includeScrollback: false });
+  }
+
+  /** 复制全部缓冲区（含 scrollback；`copyBuffer()` 的简写）。 */
+  copyAll(options: Omit<BufferTextOptions, 'includeScrollback'> = {}): Promise<{
+    copied: boolean;
+    length: number;
+  }> {
+    return this.copyBuffer({ ...options, includeScrollback: true });
   }
 
   /**
