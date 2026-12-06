@@ -388,8 +388,14 @@ export class XtermTerminal {
     if (!total) {
       return '';
     }
-    let start = options.includeScrollback === false ? buffer.viewportY : 0;
-    let end = total - 1;
+    const visibleRows = this.term.rows;
+    const onlyVisible = options.includeScrollback === false;
+    let start = onlyVisible ? buffer.viewportY : 0;
+    // 只复制可见区域时，结束行是**视口底部**，不是缓冲区最后一行
+    // （滚回历史时缓冲区末尾是屏幕下方的行，不能多复制）。
+    let end = onlyVisible
+      ? Math.min(total - 1, buffer.viewportY + visibleRows - 1)
+      : total - 1;
     if (typeof options.maxLines === 'number' && options.maxLines > 0) {
       start = Math.max(start, end - Math.floor(options.maxLines) + 1);
     }
