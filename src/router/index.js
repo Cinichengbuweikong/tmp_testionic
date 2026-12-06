@@ -29,6 +29,11 @@ const router = new VueRouter({
       component: () => import('../views/TerminalPlayground.vue')
     },
     {
+      path: '/xterm',
+      name: 'xterm-playground',
+      component: () => import('../views/XtermPlayground.vue')
+    },
+    {
       path: '/about',
       name: 'about',
       // route level code-splitting

@@ -13,6 +13,10 @@
       </select>
       <button class="btn" :disabled="busy" @click="newSession">新会话</button>
       <button class="btn" :disabled="!sessionId" @click="terminate">终止</button>
+      <span class="seg">
+        <button class="btn segbtn" :class="{ on: viewMode === 'text' }" @click="setViewMode('text')">文本</button>
+        <button class="btn segbtn" :class="{ on: viewMode === 'terminal' }" @click="setViewMode('terminal')">终端</button>
+      </span>
       <button class="btn" @click="clearOutput">清空</button>
       <button class="btn primary" :disabled="running || !ready" @click="run">
         {{ running ? '运行中…' : '▶ 运行 (Ctrl+Enter)' }}
@@ -25,15 +29,19 @@
       </section>
 
       <section ref="outPane" class="out-pane">
-        <div v-if="!chunks.length" class="empty">
-          右上角「运行」执行代码；打印会实时出现在这里。<br />
-          支持 <code>input()</code>：下方输入一行后点「发送 stdin」。
+        <div ref="pyTermHost" v-show="viewMode === 'terminal'" class="py-term-host" />
+        <div v-show="viewMode === 'text'" class="text-out">
+          <div v-if="!chunks.length" class="empty">
+            右上角「运行」执行代码；打印会实时出现在这里。<br />
+            支持 <code>input()</code>：下方输入一行后点「发送 stdin」。<br />
+            切到「终端」可以让输出里的 ANSI 控制字符被 xterm.js 真正解析。
+          </div>
+          <template v-for="(c, i) in chunks">
+            <div :key="'d' + i" v-if="c.kind === 'divider'" class="divider">{{ c.text }}</div>
+            <pre :key="'c' + i" v-else class="chunk" :class="c.kind">{{ c.text }}</pre>
+          </template>
+          <div v-if="running" class="running">… 正在执行</div>
         </div>
-        <template v-for="(c, i) in chunks">
-          <div :key="'d' + i" v-if="c.kind === 'divider'" class="divider">{{ c.text }}</div>
-          <pre :key="'c' + i" v-else class="chunk" :class="c.kind">{{ c.text }}</pre>
-        </template>
-        <div v-if="running" class="running">… 正在执行</div>
       </section>
     </main>
 
@@ -57,6 +65,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Python } from 'capacitor-python';
 import { initEditor } from 'capacitor-python/editor';
+import { Xterm, crlfToLf } from 'capacitor-xtermjs';
 
 const DEFAULT_CODE = `# 欢迎！Ctrl/Cmd+Enter 运行
 name = 'Capacitor Python'
@@ -114,6 +123,14 @@ export default {
       listeners: [],
       editor: null,
       tickTimer: null,
+      /** 输出视图：文本（原样显示）/ 终端（xterm.js 解析 ANSI）。 */
+      viewMode: 'text',
+      pyTerm: null,
+      pyConn: null,
+      pyTermCols: 0,
+      pyTermRows: 0,
+      /** 终端视图切回来时用来重放的原始输出。 */
+      rawLog: '',
     };
   },
   computed: {
@@ -166,6 +183,14 @@ export default {
   beforeDestroy() {
     if (this.tickTimer) clearInterval(this.tickTimer);
     this.detachListeners();
+    if (this.pyConn) {
+      this.pyConn.detach().catch(() => {});
+      this.pyConn = null;
+    }
+    if (this.pyTerm) {
+      this.pyTerm.dispose();
+      this.pyTerm = null;
+    }
     if (this.editor) {
       this.editor.destroy();
       this.editor = null;
@@ -199,6 +224,11 @@ export default {
         Python.addListener('sessionOutput', (e) => {
           if (e.sessionId !== sid()) return;
           this.push(e.stream === 'stderr' ? 'chunk stderr' : 'chunk stdout', e.data);
+          this.rawLog += e.data;
+          if (this.rawLog.length > 400 * 1024) {
+            this.rawLog = this.rawLog.slice(this.rawLog.length - 400 * 1024);
+          }
+          // 终端视图的输出去 connectPyTerminal() 里接（通用 connect API），这里只维护文本。
         }),
         Python.addListener('sessionState', (e) => {
           if (e.sessionId !== sid()) return;
@@ -207,7 +237,9 @@ export default {
         Python.addListener('sessionError', (e) => {
           if (e.sessionId !== sid()) return;
           const tb = e.traceback ? '\n' + e.traceback : '';
-          this.push('chunk error', `${e.type}: ${e.message}${tb}`);
+          const text = `${e.type}: ${e.message}${tb}`;
+          this.push('chunk error', text);
+          if (this.pyTerm) this.pyTerm.write('\r\n\x1b[31m' + text.replace(/\n/g, '\r\n') + '\x1b[0m\r\n');
         })
       );
     },
@@ -220,6 +252,73 @@ export default {
         }
       }
       this.listeners = [];
+    },
+    /** 创建 xterm（用户第一次切到「终端」时）。 */
+    initPyTerminal() {
+      if (this.pyTerm || !this.$refs.pyTermHost) return;
+      this.pyTerm = Xterm.createTerminal({
+        container: this.$refs.pyTermHost,
+        theme: 'dark',
+        // Python 的 print 是 `\n`，需要 convertEol 才能回到行首
+        convertEol: true,
+        fit: true,
+      });
+      this.pyTerm.onResize(({ cols, rows }) => {
+        this.pyTermCols = cols;
+        this.pyTermRows = rows;
+      });
+      if (this.rawLog) this.pyTerm.write(this.rawLog);
+      this.pyTerm.write('\r\n\x1b[90m[终端视图] 输入会写进 session.writeStdin()；输出中的 ANSI 会被解析。\x1b[0m\r\n');
+      const size = this.pyTerm.getSize();
+      this.pyTermCols = size.cols;
+      this.pyTermRows = size.rows;
+      this.connectPyTerminal();
+    },
+    /**
+     * 用 capacitor-xtermjs 的通用 `connect()` 把终端接到 Python 会话：
+     * 输出订阅 `session.onOutput`，输入写 `session.writeStdin`。
+     */
+    async connectPyTerminal() {
+      if (!this.pyTerm) return;
+      if (this.pyConn) {
+        await this.pyConn.detach().catch(() => {});
+        this.pyConn = null;
+      }
+      const session = this.session;
+      if (!session) return;
+      const sid = session.sessionId;
+      this.pyConn = this.pyTerm.connect({
+        output: (write) => {
+          const sub = session.onOutput((ev) => {
+            if (!ev || typeof ev.data !== 'string') return;
+            if (sid && ev.sessionId && ev.sessionId !== sid) return;
+            write(ev.data);
+          });
+          return () => sub.remove();
+        },
+        input: (data) => {
+          // Python 不会回显 stdin，这里本地回显一行，交互式 input() 才有反馈
+          if (this.pyTerm) {
+            this.pyTerm.write(data.replace(/\r\n/g, '\r\n').replace(/\r/g, '\r\n'));
+          }
+          return session.writeStdin(crlfToLf(data));
+        },
+        convertEol: true,
+        onInputError: (err) => this.push('chunk error', 'stdin 发送失败：' + this.errText(err)),
+      });
+      await this.pyConn.ready;
+    },
+    setViewMode(mode) {
+      this.viewMode = mode;
+      this.$nextTick(() => {
+        if (mode === 'terminal') {
+          if (!this.pyTerm) this.initPyTerminal();
+          if (this.pyTerm) {
+            this.pyTerm.fit();
+            this.pyTerm.focus();
+          }
+        }
+      });
     },
     async newSession() {
       if (this.busy) return;
@@ -236,7 +335,10 @@ export default {
         this.sessionId = this.session.sessionId;
         this.sessionState = this.session.state || 'idle';
         this.pythonVersion = this.session.pythonVersion || this.pythonVersion;
+        this.rawLog = '';
+        if (this.pyTerm) this.pyTerm.reset();
         this.attachListeners();
+        if (this.pyTerm) await this.connectPyTerminal();
         this.push('divider', `新会话 ${this.sessionId}（${this.session.pythonVersion || 'CPython'}）`);
       } catch (err) {
         this.push('chunk error', '创建会话失败：' + this.errText(err));
@@ -288,6 +390,7 @@ export default {
         }
         if (res && res.result !== null && res.result !== undefined) {
           this.push('chunk result', '→ ' + res.result);
+          if (this.pyTerm) this.pyTerm.write('\r\n\x1b[32m→ ' + String(res.result) + '\x1b[0m\r\n');
         }
         this.sessionState = 'idle';
       } catch (err) {
@@ -313,11 +416,16 @@ export default {
         this.push('chunk error', 'stdin 发送失败：' + this.errText(err));
       });
       this.push('chunk stdin', '⏎ ' + (text === '' ? '（空行）' : text));
+      if (this.pyTerm) {
+        this.pyTerm.write('\r\n\x1b[90m⏎ ' + (text === '' ? '（空行）' : text) + '\x1b[0m\r\n');
+      }
       this.stdinText = '';
       if (this.editor) this.editor.focus();
     },
     clearOutput() {
       this.chunks = [];
+      this.rawLog = '';
+      if (this.pyTerm) this.pyTerm.clear();
     },
     push(kind, text) {
       // divider 单独成块；其它输出按“流”合并，避免同一行的分块被拆成多行
@@ -468,12 +576,41 @@ export default {
 .out-pane {
   flex: 1 1 45%;
   min-width: 0;
-  overflow: auto;
-  padding: 10px 12px;
+  position: relative;
+  overflow: hidden;
   background: #0b0d11;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12.5px;
   line-height: 1.5;
+}
+.text-out {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: 10px 12px;
+}
+.py-term-host {
+  position: absolute;
+  inset: 0;
+}
+.seg {
+  display: inline-flex;
+  gap: 0;
+}
+.segbtn {
+  border-radius: 0;
+}
+.segbtn:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.segbtn:last-child {
+  border-radius: 0 6px 6px 0;
+  border-left: 0;
+}
+.segbtn.on {
+  background: #2b5cff;
+  border-color: #2b5cff;
+  color: #fff;
 }
 .empty {
   color: #667080;

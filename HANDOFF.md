@@ -1,4 +1,191 @@
-# HANDOFF（最新交接，2026-12-02 20:30 CST）
+# HANDOFF（最新交接，2026-12-06 12:00 CST）
+
+> **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
+> 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
+> 当前事实：**原生只发原始字节；纯文本由调用方用 `capacitor-linux/utils` 的 `ansiStrip`
+> 自行过滤；xterm 插件用通用 `connect()` 接线**。若与各插件 README 冲突，以本节 + README 为准。
+
+## 2026-12-06：原生只发原始输出 + 新插件 capacitor-xtermjs
+
+### 一句话
+
+`capacitor-linux` 原生侧不再删控制字符、JS 侧也不再默认过滤：`consoleOutput` 和 `exec()`
+都返回**原始**控制序列。需要纯文本时显式调用 `ansiStrip`（独立子路径工具函数）。
+新增 `capacitor-xtermjs` 插件：xterm.js 薄封装 + 通用 `connect({ output, input })` 接线 +
+原生剪贴板/常亮/触感/外部链接。
+
+### 1. capacitor-linux：删除所有过滤开关
+
+**改动**
+
+| 位置 | 改动 |
+|---|---|
+| `android/.../LinuxPlugin.java` | `onOutput()` 原样上报；`exec()` 不再过滤；删 `ansiStrip` 字段、`ansiFilter` |
+| `android/.../AnsiStreamFilter.java` | **删除** |
+| `ios/.../LinuxPlugin.swift` | `emitConsole()` 原样上报；`exec()` 不过滤；删 `ansiStrip`/`ansiFilter` |
+| `ios/.../AnsiStreamFilter.swift` | **删除** |
+| `src/utils.ts`（新，子路径 `capacitor-linux/utils`） | `ansiStrip(input)` 一次性过滤 + `AnsiStreamFilter`（流式跨 chunk）+ 规则 |
+| `src/index.ts` | 只做 `registerPlugin`；**没有门面/事件分发/过滤状态** |
+| `src/definitions.ts` | 删除 `consoleOutputRaw` 事件、`start({ ansiStrip })`、`exec({ ansiStrip })`；`consoleOutput` 明确为原始 |
+
+**语义（不向后兼容，也不需要）**
+
+- `consoleOutput.data`：原始控制序列（`ESC[31m`、`ESC[2J`、`\r`…），直接 `term.write()`；
+- `exec().stdout/stderr`：同样原始；
+- 要纯文本：
+
+  ```ts
+  import { ansiStrip, AnsiStreamFilter } from 'capacitor-linux/utils';
+
+  const r = await Linux.exec({ command: 'printf "\033[31mred\033[0m\n"' });
+  ansiStrip(r.stdout); // 'red\n'
+
+  const filter = new AnsiStreamFilter();
+  Linux.addListener('consoleOutput', (ev) => appendPlain(filter.feed(ev.data)));
+  ```
+
+- 没有 `consoleOutputRaw` / `setAnsiStrip` / `isAnsiStripEnabled`；是否过滤完全由调用方代码决定。
+
+**为什么**：过滤不可逆，xterm 需要原始序列；而"是否显示纯文本"是 UI 决策，插件不该提供
+native 开关，更不该替调用方默默过滤。
+
+### 2. 新插件：capacitor-xtermjs（通用 API）
+
+位置 `plugins/capacitor-xtermjs/`，npm 名 `capacitor-xtermjs`，jsName `Xterm`。
+
+**分工**：xterm.js 在 WebView 里渲染（`write()` 同步、不过桥）；原生只补 WebView 做不好的
+4 件事（剪贴板读/写、常亮屏、触感、系统浏览器打开链接）。
+
+**TS API（没有 Linux/Python 专用方法）**
+
+```ts
+import { Xterm, crlfToLf } from 'capacitor-xtermjs';
+
+const term = Xterm.createTerminal({ container: '#term', theme: 'dark' });
+term.write('hello\r\n'); term.fit(); term.onData(cb); term.dispose();
+
+// 通用接线：任何数据源都只是 output/input 两个回调
+const conn = term.connect({
+  output: async (write) => {
+    const h = await Linux.addListener('consoleOutput', (ev) => write(ev.data));
+    return () => h.remove();
+  },
+  input: (data) => Linux.write({ data: crlfToLf(data) }),
+});
+await conn.ready;   // 输出订阅建立
+await conn.detach(); // 解绑
+
+Xterm.getCapabilities(); Xterm.copyToClipboard({text}); Xterm.readClipboard();
+Xterm.keepScreenOn({enabled}); Xterm.hapticFeedback({style}); Xterm.openExternal({url});
+```
+
+也提供 `Xterm.checkCompatibility()`、`Xterm.Terminal`、`term.setOption()`（任意 xterm 选项）、
+`crlfToLf` / `lfToCrlf`，以及 `term.term` 原始实例。Python/WebSocket 的接法都是页面里的几行
+`connect()`，见 README 第 3 节。
+
+**xterm 版本升级护栏（用户明确要求）**
+
+- `@xterm/xterm` / `@xterm/addon-fit` 是 **peerDependencies**（`>=5.5.0 <6.0.0` / `>=0.10.0 <0.11.0`），
+  应用自己决定版本；插件 devDependencies 固定 5.5.0 / 0.10.0（本地构建）；
+- `scripts/check-xterm.mjs`（`npm run build` 自动跑）：校验安装版本、typings 里的公开 API、
+  peer 与 `src/compat.ts` 范围一致；不一致直接失败并打印升级清单；
+- 运行期 `checkXtermCompatibility()` / `checkTerminalInstance()`：缺 API 时抛可读错误；
+  FitAddon 失败只禁用自动 fit，不影响终端；
+- 所有 xterm 用法集中在 `src/terminal.ts`，升级步骤写在插件 README 第 5 节。
+
+**Android/iOS 原生方法（6 个，三端方法数一致）**：`getCapabilities / copyToClipboard /
+readClipboard / keepScreenOn / hapticFeedback / openExternal`。Android 包名
+`capacitorxtermjs`，iOS target `XtermPlugin` / package `CapacitorXtermjs`。
+
+### 3. 示例页
+
+- 新增 `src/views/XtermPlayground.vue`（`#/xterm`）：主题/ANSI/中文/256 色/复制粘贴/常亮/
+  自检报告；`?autotest=1` 时自动跑全套检查并写 `window.__XTERM_SELFTEST`。
+- `PluginTestView` 增加 xterm 单插件探针：`VITE_AUTOTEST_ONLY=xterm`（不启动 Linux，三端都能跑），
+  也挂进 linux 探针的 checks（CI 的 iOS linux-only 任务会一起覆盖 xterm 原生方法）。
+- `#/terminal`：**只保留原始输出 + xterm**（不调用 ansiStrip）；`term.connect()` 输出 → 终端、
+  输入 → `Linux.write`；启动成功后 `keepScreenOn(true)`；带 `window.__linuxPlayground` 调试钩子。
+- `#/python`：输出面板 **文本 / 终端** 切换；终端视图用 `term.connect()` 接
+  `session.onOutput` / `writeStdin`（`convertEol` + input 回调里本地回显）。
+- `PluginTestView` 的 Linux 实验台是**纯文本**视图：`consoleOutput` 用有状态的
+  `AnsiStreamFilter`（跨 chunk）过滤，`exec()` 的 stdout/stderr 用 `ansiStrip()` 过滤；
+  终端页仍然拿原始输出。两处共用同一个 `capacitor-linux/utils`。
+- `App.vue` / 路由 / 首页导航加入 `xterm`。
+
+### 4. 验证结果（2026-12-06，重新设计后）
+
+| 项 | 结果 |
+|---|---|
+| Web（headless Chrome + Vite preview + CDP） | xterm 自检 `ok:true`（connect 输出/输入/detach/convertEol 全过）；`VITE_AUTOTEST_ONLY=xterm` 探针 `ok:true`（剪贴板/常亮因无手势 skip） |
+| Android 真机（32e93a6d / Redmi K30S / Android 10 / arm64） | xterm 自检 `ok:true`（原生剪贴板读写真机生效）；`VITE_AUTOTEST_ONLY=xterm` 探针 **11/11**，`PLUGIN_AUTOTEST_RESULT ok:true` |
+| Android 真机 Linux × xterm | raw 流 ESC 计数增长、终端里 RAWRED/plain 正常；`exec` 返回原始 `\u001b[31mEXECRAW\u001b[0m`；busybox `vi` 编辑并保存 `HELLO-VI-OK` |
+| Android 真机 final 探针（ansiStrip） | `4.ansi_exec`: rawHasEsc=true / strippedHasEsc=false / hasRED=true；`4.ansi_console`: rawHasEsc=true / strippedHasEsc=false / UNDERLINE=true |
+| Android 真机 Python 页 | 运行默认示例后切终端视图，`hello, Capacitor Python` + `tick 0/1/2` 正常显示（通用 connect 接 session） |
+| Android 真机 PluginTestView Linux 输出 | `<pre>` 中 `hasEsc:false`（无控制字符）、`UITEST ok` 正常；命令行回显里的 `\033[31m` 是字面文本，不是 ESC |
+| Android 模拟器 | 本机 Pixel_6（x86_64）无硬件加速、30 分钟未进 adb；且 QEMU 客户机本来就跑不了 arm64。按用户要求以**真机**为准；xterm 前端代码与平台无关，已在 Web + 真机覆盖 |
+| iOS | `npm run verify:ios` 通过；`npx cap sync ios` 已把 `CapacitorXtermjs` 写进 `CapApp-SPM/Package.swift`；Swift 编译/运行需 **GitHub CI** |
+| `npm run audit:plugins` | 21 个插件，结构检查通过（本地 `build:plugins` 需先跑，否则新插件缺 dist） |
+
+复现命令：
+
+```powershell
+# 插件 + 应用
+cd plugins/capacitor-xtermjs; npm install; npm run build
+cd ../capacitor-linux; npm install; npm run build
+npx cap sync android && npx vite build && npx cap copy android
+$env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr'
+cd android; .\gradlew.bat assembleDebug --console=plain
+
+# 真机自检
+adb -s 32e93a6d install -r android/app/build/outputs/apk/debug/app-debug.apk
+$appPid=(adb -s 32e93a6d shell pidof com.myapp.testionic).Trim()
+adb -s 32e93a6d forward tcp:9301 localabstract:webview_devtools_remote_$appPid
+node scripts/webview-eval.mjs --port 9301 --timeout 120000 --expr "(async()=>{...location.hash='#/xterm?autotest=1'...})()"
+node scripts/webview-eval.mjs --port 9301 --timeout 300000 --file scripts/linux-xterm-check.js
+```
+
+Web：
+
+```powershell
+npx vite preview --port 4173
+chrome --headless=new --remote-debugging-port=9223 --user-data-dir=.chrome-profile "http://localhost:4173/#/xterm?autotest=1"
+node scripts/chrome-eval.mjs --port 9223 --expr "window.__XTERM_SELFTEST"
+```
+
+### 5. 踩过的坑（本轮新增）
+
+1. **vi 的 ESC 不能和后面的 `:` 一起发**：会被当成 Alt+: 组合键；测试/自动化里要
+   `sendKey('escape')` 后等 400–600ms 再发 `:wq`。
+2. **写终端命令必须以真正的 `\n` 结尾**：`printf '...\\n'` 里的 `\n` 是 printf 的转义，
+   shell 还需要一个真换行才会执行（自动化里很容易漏）。
+3. **xterm 的 ANSI 颜色类是 `.xterm-fg-N`**：颜色来自主题（本项目 dark 的 red = `#f08a8a`），
+   不是 xterm.css 的默认色；验证颜色要看 computed style / 截图，不要只看 HTML class。
+4. **软键盘**：真机 WebView 会 resize 布局，`autoFit` 能把终端缩到可见区；但启动后**不要自动
+   focus**，否则一开 VM 就弹键盘（已在 boot 里去掉，改为用户点击聚焦）。
+5. **xterm 事件 API 是实例属性**：`onData: IEvent` 不在 prototype 上，运行时检查必须在
+   `new Terminal()` 之后做；typings 里是 `onData:` 不是 `onData(`（检查脚本已按此改）。
+6. **`@xterm/xterm/css/xterm.css` 必须在入口 import**：否则基本 ANSI 色（class 方式）不生效，
+   但 256/真彩色（inline style）看起来正常，容易误判。
+7. **Windows 沙箱曾拒绝写 `plugins/**`**：用 `diagnose-windows-sandbox-acl` 技能修复后正常；
+   若再遇到 EPERM，先跑那个脚本，不要反复重试。
+
+### 6. 下一步
+
+1. **iOS CI**：commit + push，看 `.github/workflows/ios.yml` 是否为
+   `CapacitorXtermjs` 编译通过；如失败优先看 `Package.swift` / `@objc(XtermPlugin)` / 6 个
+   `CAPPluginMethod`。
+2. **iOS 运行时**：模拟器上打开 `#/xterm?autotest=1` 读 `window.__XTERM_SELFTEST`，
+   重点验 `UIPasteboard` / `isIdleTimerDisabled` / `UIApplication.open`。
+3. **xterm 6**：按插件 README 第 5 节升级；`check-xterm` 会先拦下来。
+4. **模拟器**：本机 x86_64 AVD 无加速，暂不作为验收环境；需要时用 arm64 主机/云端。
+5. **Python 页面移动端布局**：45% 宽的输出面板在手机竖屏偏窄（xterm 只有约 27 列），
+   后续可考虑窄屏时上下堆叠。
+
+---
+
+# HANDOFF（上一版，2026-12-02 20:30 CST）
+
+> 以下为 2026-12-02 的交接内容，保留作历史；其中"ANSI 过滤在原生"已过时（见上节）。
 
 > **先读这一节。** 下面的旧章节是 2026-11-28 ~ 12-02 的过程记录，很多中间结论
 > （例如“引擎不入库”“必须 fakefs”“iOS 不可用”）已经被后续工作推翻；若与本节或

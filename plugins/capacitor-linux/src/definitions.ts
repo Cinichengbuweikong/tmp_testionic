@@ -163,13 +163,6 @@ export interface LinuxStartOptions {
   diskSizeMb?: number;
 
   /**
-   * 是否把 ANSI 控制字符（颜色/清屏等 \u001b[…m、\r、退格）从 consoleOutput
-   * 和 exec() 的 stdout/stderr 里剥掉，默认 **true**。
-   * 设成 false 可以拿到原始字节（例如自己实现终端渲染）。
-   */
-  ansiStrip?: boolean;
-
-  /**
    * 端口转发（**仅 Android**）：让宿主机（WebView 所在进程）能访问客户机里的服务。
    * 格式 `"8080:80,2222:22"`，含义是 `宿主端口:客户机端口`，只绑 127.0.0.1。
    *
@@ -436,7 +429,12 @@ export interface LinuxExecResult {
 
 /** `consoleOutput` 事件的 payload。 */
 export interface LinuxConsoleEvent {
-  /** 这一块输出（UTF-8 解码后的文本）。 */
+  /**
+   * 这一块输出（UTF-8 解码后的**原始**终端文本）。
+   *
+   * 带 `ESC[31m`、`ESC[2J`、`\r`、退格等控制序列，可以直接 `term.write(ev.data)`；
+   * 要纯文本请用 `capacitor-linux/utils` 的 `ansiStrip()` / `AnsiStreamFilter`。
+   */
   data: string;
   /** `stdout` = 控制台（ttyAMA0）；`stderr` = 侧信道（ttyAMA1）。 */
   stream: 'stdout' | 'stderr';
@@ -576,7 +574,14 @@ export interface LinuxPlugin {
    */
   reset(options?: LinuxResetOptions): Promise<LinuxResetResult>;
 
-  /** 客户机控制台输出（流式）。 */
+  /**
+   * 客户机控制台输出（流式，**原始**控制序列，不过滤）。
+   *
+   * ```ts
+   * const h = await Linux.addListener('consoleOutput', (ev) => term.write(ev.data));
+   * // 纯文本展示：用 capacitor-linux/utils 的 ansiStrip / AnsiStreamFilter
+   * ```
+   */
   addListener(
     eventName: 'consoleOutput',
     listenerFunc: (event: LinuxConsoleEvent) => void,

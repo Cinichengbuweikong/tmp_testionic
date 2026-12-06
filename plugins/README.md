@@ -27,7 +27,8 @@
 | [capacitor-live-update](./capacitor-live-update/) | ✅ 已验证（真机，含端到端 OTA） | ✅ 本机模拟器 | ❌（只能 check） | **热更新（OTA）**：从后端拉 zip → **SHA-256 + ECDSA P-256 验签** → 解压到私有目录 → 切换 Capacitor 的 WebView 根路径；**原子安装 + 启动自愈（未确认自动回滚）+ 原生升级丢弃 OTA**；iOS 自带 ZipArchive（Compression 框架，无第三方依赖） |
 | [capacitor-permissions](./capacitor-permissions/) | ✅ 已验证（真机 + 模拟器） | ✅ 本机模拟器 | ✅（Permissions API） | **权限检查/申请**：统一 id（camera/microphone/location/notifications/photos/storage/contacts/calendar/reminders/bluetooth/motion/activityRecognition/bodySensors/tracking/speech），Android 走 Capacitor `@Permission` 别名，iOS 逐框架映射并串行请求 |
 | [capacitor-python](./capacitor-python/) | ✅ 已验证（真机） | ✅ 本机模拟器 | ✅（Pyodide） | **原生 CPython 3.11**：Android=Chaquopy、iOS=Python-Apple-support、Web=Pyodide；会话句柄 + 流式 stdio + 阻塞 stdin + 编辑器 |
-| [capacitor-linux](./capacitor-linux/) | ✅ 已验证（真机，Android 7.0+/arm64） | ✅ 模拟器（iSH-ARM64；真机待回归） | ❌（明确不支持） | **离线 Linux 环境**：Android=QEMU TCG（独立进程、ram/disk）、iOS=iSH-ARM64（realfs、PTY shell）；exec/write/sendKey、9p/realfs 共享目录、ANSI 过滤；Android ≈+85MB |
+| [capacitor-linux](./capacitor-linux/) | ✅ 已验证（真机，Android 7.0+/arm64） | ✅ 模拟器（iSH-ARM64；真机待回归） | ❌（明确不支持） | **离线 Linux 环境**：Android=QEMU TCG（独立进程、ram/disk）、iOS=iSH-ARM64（realfs、PTY shell）；exec/write/sendKey、9p/realfs 共享目录；原生只发原始字节，纯文本用 `capacitor-linux/utils` 的 `ansiStrip`；Android ≈+85MB |
+| [capacitor-xtermjs](./capacitor-xtermjs/) | ✅ 已验证（真机） | ✅ 静态检查（CI 编译待跑） | ✅（headless Chrome 自检） | **xterm.js 封装**：终端在 WebView 渲染（同步 `write`，不走桥）+ FitAddon 自动适配 + 主题/事件/剪贴板；通用 `connect({ output, input })` 可接任意数据源（Linux/Python/WebSocket…，插件本身不含专用适配器）；构建期检查 xterm 版本/API |
 
 ## 新增插件的标准流程
 

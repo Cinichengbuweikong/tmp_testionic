@@ -1,0 +1,56 @@
+{
+  "name": "capacitor-xtermjs",
+  "version": "0.1.0",
+  "description": "在 Capacitor App 里使用 xterm.js：把 xterm 终端 + FitAddon 封装成一套简单 API，并提供终端场景需要的原生能力（剪贴板、常亮屏、触感反馈、外部链接）。可直接接 capacitor-linux 的原始控制台输出。",
+  "main": "dist/esm/index.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/esm/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "default": "./dist/esm/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "android/src/main/",
+    "android/build.gradle",
+    "ios/Sources",
+    "Package.swift",
+    "dist/"
+  ],
+  "keywords": [
+    "capacitor",
+    "terminal",
+    "xterm",
+    "xtermjs",
+    "shell",
+    "console",
+    "plugin"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/check-xterm.mjs && tsc",
+    "check:xterm": "node scripts/check-xterm.mjs",
+    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\""
+  },
+  "devDependencies": {
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=8.0.0",
+    "@xterm/addon-fit": ">=0.10.0 <0.11.0",
+    "@xterm/xterm": ">=5.5.0 <6.0.0"
+  },
+  "capacitor": {
+    "android": {
+      "src": "android"
+    },
+    "ios": {
+      "src": "ios"
+    }
+  }
+}

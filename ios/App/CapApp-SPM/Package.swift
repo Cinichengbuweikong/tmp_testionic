@@ -32,7 +32,8 @@ let package = Package(
         .package(name: "CapacitorSecureStorage", path: "../../../plugins/capacitor-secure-storage"),
         .package(name: "CapacitorSetForceDark", path: "../../../plugins/capacitor-set-force-dark"),
         .package(name: "CapacitorSystemInfo", path: "../../../plugins/capacitor-system-info"),
-        .package(name: "CapacitorWebviewToEdge", path: "../../../plugins/capacitor-webview-to-edge")
+        .package(name: "CapacitorWebviewToEdge", path: "../../../plugins/capacitor-webview-to-edge"),
+        .package(name: "CapacitorXtermjs", path: "../../../plugins/capacitor-xtermjs")
     ],
     targets: [
         .target(
@@ -60,7 +61,8 @@ let package = Package(
                 .product(name: "CapacitorSecureStorage", package: "CapacitorSecureStorage"),
                 .product(name: "CapacitorSetForceDark", package: "CapacitorSetForceDark"),
                 .product(name: "CapacitorSystemInfo", package: "CapacitorSystemInfo"),
-                .product(name: "CapacitorWebviewToEdge", package: "CapacitorWebviewToEdge")
+                .product(name: "CapacitorWebviewToEdge", package: "CapacitorWebviewToEdge"),
+                .product(name: "CapacitorXtermjs", package: "CapacitorXtermjs")
             ]
         )
     ]

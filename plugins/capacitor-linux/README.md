@@ -22,6 +22,42 @@
   （`ios/CapISH.xcframework`，GPLv3，见 `ios/PREBUILT.md`）。
 - **完全离线**：kernel / rootfs / 引擎都随 App 分发，首次启动不需要网络。
 
+### 2026-12 变更：原生只发原始字节，过滤交给 `capacitor-linux/utils`
+
+以前 Android/iOS 原生侧会直接把 `ESC[31m`、`ESC[2J` 之类的控制字符剥掉再发给 JS。问题是：
+
+- 过滤后**信息就没了**，`vi` / `top` 这类全屏程序无法使用，布局也会错乱；
+- "是否过滤"本该由调用方决定（纯文本面板要过滤，终端要原始），插件不该替用户做决定。
+
+现在：
+
+- 原生**只原样搬运字节**：`consoleOutput` 事件和 `exec()` 的 stdout/stderr 都保留控制序列；
+- 没有任何 `ansiStrip` / `consoleOutputRaw` / `setAnsiStrip` 之类的开关——
+  **默认就是原始输出**；
+- 要纯文本时，从独立子路径引入工具函数自己过滤（不依赖 Capacitor、不触发原生）：
+
+  ```ts
+  import { Linux } from 'capacitor-linux';
+  import { ansiStrip, AnsiStreamFilter } from 'capacitor-linux/utils';
+
+  // 一次性：适合 exec() 的完整输出
+  const r = await Linux.exec({ command: 'printf "\033[31mred\033[0m\n"' });
+  console.log(r.stdout);            // "\u001b[31mred\u001b[0m\n"
+  console.log(ansiStrip(r.stdout)); // "red\n"
+
+  // 流式：适合 consoleOutput（跨 chunk 的 ESC 序列不会漏半截）
+  const filter = new AnsiStreamFilter();
+  await Linux.addListener('consoleOutput', (ev) => {
+    appendPlainText(filter.feed(ev.data));
+  });
+  ```
+
+- 终端渲染直接用原始输出；配套插件 [`capacitor-xtermjs`](../capacitor-xtermjs/README.md)
+  的 `term.connect({ output })` 可以直接接 `consoleOutput`，`vi`/颜色/清屏都能正确渲染。
+
+> 本仓库示例：`TerminalPlayground.vue` 用**原始输出 + xterm**（不调用 ansiStrip）；
+> `PluginTestView.vue` 的 Linux 探针用 `ansiStrip` 把输出转成纯文本做断言。
+
 ### 本文导航
 
 | 想知道什么 | 看哪里 |
@@ -265,7 +301,6 @@ const caps = await Linux.getCapabilities();
 |---|---|---|---|
 | `bootTimeoutMs` | ✅ | ✅ | 默认 180000/120000；超时 reject |
 | `rootfsArchivePath` | — | ✅ | iOS 首次解包来源；已 boot 后换路径会被拒 |
-| `ansiStrip` | ✅ | ✅ | 默认 true；false 时 `consoleOutput` 原样输出 |
 | `memoryMb`/`cpus`/`rootfsMode`/`diskSizeMb`/`forwardPorts` | ✅ | ❌ 忽略 | iSH 固定配置 |
 
 iOS 首次启动会自动解包 rootfs；第二次启动复用 `ish-root`。已 boot 后**不要再换 rootfs**。
@@ -697,7 +732,7 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
 
 | 事件 | Android | iOS | 说明 |
 |---|---|---|---|
-| `consoleOutput` | ✅ stdout/stderr | ✅ 仅 stdout（stderr 合并） | 流式终端输出；iOS 跨 chunk 的 ANSI 序列由有状态过滤器处理 |
+| `consoleOutput` | ✅ stdout/stderr | ✅ 仅 stdout（stderr 合并） | 流式终端输出，**原始控制序列**（不过滤）；纯文本请用 `capacitor-linux/utils` 的 `ansiStrip` / `AnsiStreamFilter` |
 | `vmState` | ✅ | ✅ | 状态变化（两端都发；iOS 由锁保护的 `state` 属性在 setter 里发） |
 | `vmExited` | ✅ | ❌ | VM/进程退出 |
 | `engineLog` | ✅ | ❌ | QEMU/iSH 引擎日志 |
@@ -1110,7 +1145,7 @@ QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=hostshare`，客户机 
 | 问题 | 修复方式 |
 |---|---|
 | 每个 socket chunk 独立 UTF-8 解码（中文/emoji 变 `�`） | 增量 `CharsetDecoder` |
-| ANSI 过滤按 chunk（半截转义漏出） | 有状态 `AnsiStreamFilter`（跨 chunk，且 `feed/reset` 加锁） |
+| ANSI 过滤按 chunk（半截转义漏出） | 有状态 `AnsiStreamFilter`（**JS 侧**，跨 chunk；原生不再过滤） |
 | **Ctrl-C 之后下一次 exec 永久超时** | exec 改 9p 文件通道（`req-<id>`/`out`/`err`/`code` + `/run/exec-agent.sh`），与 tty 彻底解耦 |
 | exec 重发导致命令可能执行多次 | 文件通道无 BEGIN 标记，不需要重发 |
 | exec 命令行超过 guest 4KB 行缓冲 | 命令写成文件（`sh` 读文件，无行长限制） |
@@ -1211,7 +1246,7 @@ await Linux.exec({ command: 'echo hi' }); // ❌ reject: VM_NOT_RUNNING
 - shell：`capish_shell_start()` 创建 PTY + `/bin/sh -i`；`write/sendKey` 可用；
 - exec：标记协议，命令结果从 shell 输出里切；
 - share：realfs 挂载，双向；
-- ANSI：`AnsiStreamFilter` 跨 chunk 暂存 CSI/OSC/0x1f/ESC。
+- ANSI：`src/utils.ts` 的 `AnsiStreamFilter` 跨 chunk 暂存 CSI/OSC/0x1f/ESC（JS 单线程，无需锁）。
 
 ### 5.2 限制（务必看）
 
@@ -1377,13 +1412,14 @@ boot 是进程级一次性的；上次 boot 失败或已 boot 后换 rootfs，�
 plugins/capacitor-linux/
 ├─ src/                     # TypeScript 公共 API（definitions.ts 是唯一契约）
 │  ├─ definitions.ts        # 所有类型 + 方法签名 + 事件签名（改 API 从这里开始）
-│  ├─ index.ts              # registerPlugin('CapacitorLinux')
+│  ├─ index.ts              # 只做 registerPlugin；事件/方法都直接走 Capacitor 桥
+│  ├─ utils.ts              # 独立子路径（capacitor-linux/utils）：ansiStrip + AnsiStreamFilter
 │  ├─ web.ts                # 浏览器兜底：getCapabilities/getStatus 返回结构，其余抛错
 │  └─ keys.ts               # 键名清单（给 UI 用；真实映射在原生 keyBytes()）
 ├─ android/                 # Android 原生（Java，无 NDK 代码）
-│  └─ src/main/java/capacitorlinux/{LinuxPlugin,LinuxVm,AnsiStreamFilter}.java
+│  └─ src/main/java/capacitorlinux/{LinuxPlugin,LinuxVm}.java
 ├─ ios/                     # iOS 原生（Swift）+ 预编译 iSH 引擎
-│  ├─ Sources/LinuxPlugin/{LinuxPlugin,PortForwarder,AnsiStreamFilter}.swift
+│  ├─ Sources/LinuxPlugin/{LinuxPlugin,PortForwarder}.swift
 │  ├─ Sources/CapISHBridge/ # Swift ↔ C 的桥（无引擎时是桩）
 │  ├─ CapISH.xcframework    # 预编译 iSH-ARM64（已入库，GPLv3）
 │  └─ ish-headers/          # 编译桥接层用的头文件
@@ -1404,9 +1440,8 @@ plugins/capacitor-linux/
 
 | 文件 | 职责 | 规模 |
 |---|---|---|
-| `LinuxPlugin.java` | Capacitor 门面：参数校验、线程调度、事件转发（`consoleOutput`/`vmState`/`vmExited`/`engineLog`）、`ansiStrip` 过滤、`sendKey` 键表 | ~560 行 |
+| `LinuxPlugin.java` | Capacitor 门面：参数校验、线程调度、事件转发（`consoleOutput` 原样、`vmState`/`vmExited`/`engineLog`）、`sendKey` 键表 | ~540 行 |
 | `LinuxVm.java` | 核心：QEMU 进程与参数、串口 pump、状态机、exec 文件通道、9p、端口转发、磁盘/ram 模式、运行时解包 | ~1950 行 |
-| `AnsiStreamFilter.java` | 跨 chunk 的 ANSI 状态机（CSI/OSC/ESC），`feed()` 流式、`stripOnce()` 一次性 | ~105 行 |
 
 #### 线程模型（**改动前必读**）
 
@@ -1433,8 +1468,9 @@ plugins/capacitor-linux/
    （`monitorForwardAdd/Remove`）。所有 `portForwards` 访问都在 `portForwardLock` 内。
 5. **磁盘模式**：`disk.img` 只允许变大；rootfs 脚本版本戳 `etc/capinux/rootfs-version`
    用来给老磁盘做"只更新插件脚本"的热修（见 `init-bootstrap.sh`）。
-6. **ANSI 过滤的锁**：`AnsiStreamFilter.feed()` 在 pump 线程、`reset()` 在 bridge 线程，
-   两者都 `synchronized`，不要去掉。
+6. **ANSI 过滤不在插件里**：原生只上报原始字节；`src/utils.ts` 提供可选的 `ansiStrip` /
+   `AnsiStreamFilter`，由调用方决定是否使用。不要在原生或事件层加回过滤——否则 xterm.js
+   拿不到颜色/光标/全屏程序输出。
 
 #### 想改 X → 改哪里
 
@@ -1447,15 +1483,14 @@ plugins/capacitor-linux/
 | 改端口转发 | `LinuxVm` 的 `netDevSpec/monitorForward*` + `setPortForward*` |
 | 改磁盘/持久化 | `LinuxVm.ensureDisk()`、`scripts/vm/init-bootstrap.sh`、`init.sh` 的 persist 段 |
 | 改 apk 源 | `scripts/vm/apply-mirror.sh` + `LinuxVm.setApkMirror()` |
-| 改 ANSI 规则 | `AnsiStreamFilter.java`（两端规则要一致，iOS 是 `AnsiStreamFilter.swift`） |
+| 改 ANSI 规则 | `src/utils.ts`（`ansiStrip` / `AnsiStreamFilter`；只影响主动使用它的调用方） |
 
 ### 10.3 iOS 代码
 
 | 文件 | 职责 |
 |---|---|
-| `LinuxPlugin.swift` | 门面 + 生命周期 + `write/sendKey` + `exec` 标记协议 + `ShellSink`/`ExecCollector` + 端口转发调度 + apk 源 |
+| `LinuxPlugin.swift` | 门面 + 生命周期 + `write/sendKey` + `exec` 标记协议 + `ShellSink`/`ExecCollector` + 端口转发调度 + apk 源；`consoleOutput` 原样上报（不过滤） |
 | `PortForwarder.swift` | 单个 TCP 代理（`NWListener` + 双向 pump，带背压） |
-| `AnsiStreamFilter.swift` | 与 Android 等价的 ANSI 状态机（`NSLock` 保护） |
 | `Sources/CapISHBridge` | Swift ↔ C 的边界（`capish_*` 函数）；无引擎时是桩，保证能编译 |
 
 关键不变量：

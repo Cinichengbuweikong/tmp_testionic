@@ -6,9 +6,13 @@ export default {
     HelloWorld,
   },
   computed: {
-    // 体验页（Python / 终端）要全屏，不显示这个演示用的头部
+    // 体验页（Python / 终端 / xterm）要全屏，不显示这个演示用的头部
     fullscreenPage() {
-      return this.$route.name === 'python-playground' || this.$route.name === 'terminal-playground';
+      return (
+        this.$route.name === 'python-playground' ||
+        this.$route.name === 'terminal-playground' ||
+        this.$route.name === 'xterm-playground'
+      );
     },
   },
   watch: {
@@ -38,6 +42,7 @@ export default {
           <router-link to="/">Home</router-link>
           <router-link to="/python">Python</router-link>
           <router-link to="/terminal">Terminal</router-link>
+          <router-link to="/xterm">Xterm</router-link>
           <router-link to="/plugin-test">Plugin Test</router-link>
           <router-link to="/about">About</router-link>
         </nav>

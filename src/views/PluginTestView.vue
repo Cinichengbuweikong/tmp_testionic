@@ -464,6 +464,8 @@ import { LiveUpdate } from 'capacitor-live-update';
 import { Python, PythonNative, checkPythonSupport } from 'capacitor-python';
 import { destroyEditor, getEditorValue, initEditor } from 'capacitor-python/editor';
 import { Linux } from 'capacitor-linux';
+import { ansiStrip, AnsiStreamFilter } from 'capacitor-linux/utils';
+import { Xterm } from 'capacitor-xtermjs';
 import { LIVE_UPDATE_FIXTURE } from '../plugin-test-fixtures';
 
 /**
@@ -477,6 +479,123 @@ function withTimeout(promiseFn, ms) {
   ]);
 }
 
+
+/**
+ * capacitor-xtermjs 探针：终端渲染 + 通用 connect 接线 + 原生小工具。
+ *
+ * 不依赖客户机（用假 output/input 回调），所以可以在 Android/iOS/Web 上单独跑：
+ * `VITE_AUTOTEST_ONLY=xterm`。Linux 探针也会调用它，让 CI 一并覆盖。
+ */
+async function runXtermProbe() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const compat = Xterm.checkCompatibility();
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-10000px;top:0;width:640px;height:320px;';
+    document.body.appendChild(host);
+    const term = Xterm.createTerminal({ container: host, theme: 'dark', fit: true });
+    await sleep(120);
+    const size = term.getSize();
+
+    let typed = '';
+    const off = term.onData((d) => {
+      typed += d;
+    });
+    term.term.input('A');
+    await sleep(20);
+    off();
+
+    await new Promise((resolve) =>
+      term.term.write('\x1b[31mXT-RED\x1b[0m 中文\r\n', resolve),
+    );
+    const line = term.term.buffer.active.getLine(0)?.translateToString(true) || '';
+
+    let outputWrite = null;
+    let outputRemoved = false;
+    let written = '';
+    const conn = term.connect({
+      output: (write) => {
+        outputWrite = write;
+        return () => {
+          outputRemoved = true;
+        };
+      },
+      input: (data) => {
+        written += data;
+      },
+      transformInput: (data) => data.replace(/\r/g, '\n'),
+    });
+    await conn.ready;
+    outputWrite('\x1b[32mGREEN-OK\x1b[0m\r\n');
+    await sleep(30);
+    term.term.input('B');
+    term.term.input('\r');
+    await sleep(20);
+    await conn.detach();
+
+    const caps = await Xterm.getCapabilities();
+    const clip = await Xterm.copyToClipboard({ text: 'xterm-ci' });
+    let readText = '';
+    try {
+      readText = (await Xterm.readClipboard()).text;
+    } catch (e) {
+      readText = 'ERR ' + String((e && e.message) || e).slice(0, 60);
+    }
+    const keep = await Xterm.keepScreenOn({ enabled: true });
+    await Xterm.keepScreenOn({ enabled: false });
+    await Xterm.hapticFeedback({ style: 'light' });
+    let blocked = false;
+    try {
+      await Xterm.openExternal({ url: 'javascript:alert(1)' });
+    } catch (e) {
+      blocked = /INVALID_URL/.test(String((e && e.message) || e)) || e.code === 'INVALID_URL';
+    }
+
+    term.dispose();
+    host.remove();
+
+    const checks = {
+      compat: compat.ok === true,
+      size: size.cols > 10 && size.rows > 3,
+      ansiCjk: line.includes('XT-RED') && line.includes('中文'),
+      input: typed === 'A',
+      connect: typeof outputWrite === 'function',
+      connectInput: written === 'B\n',
+      connectDetach: outputRemoved === true,
+      nativeBridge: caps.nativeBridge === (Capacitor.getPlatform() !== 'web'),
+      // Web 的剪贴板/常亮需要用户手势或权限，不能作为浏览器环境的失败项；
+      // Android/iOS 必须真实可用（CI 主要是原生）。
+      clipboardWrite: Capacitor.getPlatform() === 'web' ? true : clip.copied === true,
+      keepScreenOn: Capacitor.getPlatform() === 'web' ? true : keep.enabled === true,
+      invalidUrlBlocked: blocked === true,
+    };
+    const skips = [];
+    if (Capacitor.getPlatform() === 'web' && clip.copied !== true) {
+      skips.push('clipboard write 需要用户手势（浏览器限制）');
+    }
+    if (Capacitor.getPlatform() === 'web' && keep.enabled !== true) {
+      skips.push('keepScreenOn 在浏览器里不可用（Wake Lock 受限）');
+    }
+    const result = {
+      ok: Object.keys(checks).every((k) => checks[k] === true),
+      checks,
+      platform: Capacitor.getPlatform(),
+      size,
+      line,
+      typed,
+      written,
+      readText,
+      caps,
+      skips,
+    };
+    console.log('PLUGIN_XTERM ' + JSON.stringify(result).slice(0, 900));
+    return result;
+  } catch (err) {
+    const result = { ok: false, error: String((err && err.message) || err).slice(0, 200) };
+    console.log('PLUGIN_XTERM ' + JSON.stringify(result).slice(0, 900));
+    return result;
+  }
+}
 
 /**
  * 只跑 Linux 插件的最小探针（CI 用，VITE_AUTOTEST_ONLY=linux）。
@@ -792,6 +911,13 @@ async function runLinuxOnlyProbe() {
   }
   step('ci-forward-done');
 
+  // ---- capacitor-xtermjs：终端渲染 + 通用 connect 接线 + 原生小工具 ----
+  // Linux 探针里顺带跑，让现有 CI（VITE_AUTOTEST_ONLY=linux）也覆盖 iOS 的 xterm 原生方法；
+  // 不依赖客户机，用假 source 即可。
+  step('xterm-begin');
+  out.xterm = await runXtermProbe();
+  step('xterm-done');
+
   try {
     vmStateHandle && vmStateHandle.remove && (await vmStateHandle.remove());
   } catch (e) {
@@ -818,6 +944,7 @@ async function runLinuxOnlyProbe() {
       share: !!(out.share && out.share.available === true),
       writeWritten: !!(out.writeResult && typeof out.writeResult.written === 'number'
         && out.writeResult.written > 0),
+      xterm: !!(out.xterm && out.xterm.ok === true),
     };
     out.checks = checks;
     out.ok = Object.keys(checks).every((k) => checks[k] === true);
@@ -828,7 +955,7 @@ async function runLinuxOnlyProbe() {
   }
 
   step('all-done');
-  out.console = chunks.join('').slice(-3000);
+  out.console = ansiStrip(chunks.join('')).slice(-3000);
   return out;
 }
 
@@ -923,11 +1050,14 @@ async function runFinalProbe() {
       command: `printf '\\033[3'; sleep 0.05; printf '1mRED\\033[0m done\\n'`,
       timeoutMs: 30000,
     });
+    const clean = ansiStrip(r.stdout);
     log('4.ansi_exec', {
-      stdout: r.stdout,
-      hasEsc: r.stdout.indexOf('\u001b') >= 0,
-      hasBracket31: r.stdout.indexOf('[31m') >= 0,
-      hasRED: r.stdout.indexOf('RED') >= 0,
+      rawStdout: JSON.stringify(r.stdout),
+      rawHasEsc: r.stdout.indexOf('\u001b') >= 0,
+      stripped: JSON.stringify(clean),
+      strippedHasEsc: clean.indexOf('\u001b') >= 0,
+      hasBracket31: clean.indexOf('[31m') >= 0,
+      hasRED: clean.indexOf('RED') >= 0,
     });
   } catch (e) {
     log('4.ansi_exec_ERROR', String((e && e.message) || e));
@@ -937,10 +1067,12 @@ async function runFinalProbe() {
     await Linux.write({ data: `printf '\\033[4'; sleep 0.05; printf '1mUNDERLINE\\033[0m ok\\n'\n` });
     await new Promise((r) => setTimeout(r, 1500));
     const joined = chunks.join('');
+    const clean = ansiStrip(joined);
     log('4.ansi_console', {
-      hasEsc: joined.indexOf('\u001b') >= 0,
-      hasBracket41: joined.indexOf('[41m') >= 0,
-      hasUnderline: joined.indexOf('UNDERLINE') >= 0,
+      rawHasEsc: joined.indexOf('\u001b') >= 0,
+      strippedHasEsc: clean.indexOf('\u001b') >= 0,
+      hasBracket41: clean.indexOf('[41m') >= 0,
+      hasUnderline: clean.indexOf('UNDERLINE') >= 0,
     });
   } catch (e) {
     log('4.ansi_console_ERROR', String((e && e.message) || e));
@@ -1634,11 +1766,13 @@ async function runVerifyProbe() {
     await Linux.write({ data: "s=$(printf '\\033'); printf '%s[3' \"$s\"; sleep 0.3; printf '1mREDX%s[0m\\n' \"$s\"\n" });
     await sleep(1500);
     const b = consoleBuf;
+    const clean = ansiStrip(b);
     log('2.split_csi', {
-      hasEsc: b.indexOf('\u001b') >= 0,
-      has31m: b.indexOf('[31m') >= 0,
-      hasREDX: b.indexOf('REDX') >= 0,
-      tail: b.slice(-70).replace(/\u001b/g, '<ESC>'),
+      rawHasEsc: b.indexOf('\u001b') >= 0,
+      strippedHasEsc: clean.indexOf('\u001b') >= 0,
+      has31m: clean.indexOf('[31m') >= 0,
+      hasREDX: clean.indexOf('REDX') >= 0,
+      tail: clean.slice(-70),
     });
   } catch (e) {
     log('2.split_csi_ERROR', String((e && e.message) || e));
@@ -1650,10 +1784,12 @@ async function runVerifyProbe() {
     await Linux.write({ data: "s=$(printf '\\033'); printf '%s]0;TI' \"$s\"; sleep 0.3; printf 'TLE%s\\\\' \"$s\"; echo OSCDONE\n" });
     await sleep(1500);
     const c = consoleBuf;
+    const clean = ansiStrip(c);
     log('3.split_osc', {
-      hasEsc: c.indexOf('\u001b') >= 0,
-      hasBell: c.indexOf('\u0007') >= 0,
-      hasOscDone: c.indexOf('OSCDONE') >= 0,
+      rawHasEsc: c.indexOf('\u001b') >= 0,
+      strippedHasEsc: clean.indexOf('\u001b') >= 0,
+      hasBell: clean.indexOf('\u0007') >= 0,
+      hasOscDone: clean.indexOf('OSCDONE') >= 0,
     });
   } catch (e) {
     log('3.split_osc_ERROR', String((e && e.message) || e));
@@ -2051,10 +2187,12 @@ async function runDiskProbe() {
     consoleBuf = '';
     await Linux.write({ data: "s=$(printf '\\033'); printf '%s[3' \"$s\"; sleep 0.3; printf '1mREDX%s[0m\\n' \"$s\"\n" });
     await sleep(1500);
+    const clean = ansiStrip(consoleBuf);
     log('5.ansi_split_csi', {
-      hasEsc: consoleBuf.indexOf('\u001b') >= 0,
-      has31m: consoleBuf.indexOf('[31m') >= 0,
-      hasREDX: consoleBuf.indexOf('REDX') >= 0,
+      rawHasEsc: consoleBuf.indexOf('\u001b') >= 0,
+      strippedHasEsc: clean.indexOf('\u001b') >= 0,
+      has31m: clean.indexOf('[31m') >= 0,
+      hasREDX: clean.indexOf('REDX') >= 0,
     });
   } catch (e) {
     log('5.ansi_ERROR', String((e && e.message) || e).slice(0, 120));
@@ -2282,6 +2420,8 @@ export default {
       // Linux 实验台（QEMU + Alpine）
       linState: '未启动',
       linOutput: '',
+    /** Linux 实验台的纯文本视图：有状态过滤（consoleOutput 是原始 chunk）。 */
+    linFilter: new AnsiStreamFilter(),
       linStdinText: '',
       linCommand: 'uname -a; cat /etc/alpine-release; apk --version',
       linInfo: null,
@@ -2554,6 +2694,15 @@ export default {
       return;
     }
 
+    // xterm 单插件探针：VITE_AUTOTEST_ONLY=xterm（无需 Linux 客户机，三端都能跑）
+    if (probeMode === 'xterm') {
+      const xterm = await runXtermProbe();
+      const result = { ok: xterm.ok === true, platform: Capacitor.getPlatform(), only: 'xterm', xterm };
+      window.__pluginTestResult = result;
+      console.log('PLUGIN_AUTOTEST_RESULT ' + JSON.stringify(result));
+      return;
+    }
+
     // 综合验收探针：VITE_AUTOTEST_ONLY=final
     if (probeMode === 'final') {
       try {
@@ -2609,7 +2758,8 @@ export default {
         try {
           handles.push(
             await Linux.addListener('consoleOutput', (ev) => {
-              this.linAppend(ev.data);
+              // 这个 <pre> 是纯文本视图：用有状态过滤器跨 chunk 剥掉 CSI/OSC/CR。
+              this.linAppend(this.linFilter.feed(ev.data));
             }),
           );
           handles.push(
@@ -2682,6 +2832,7 @@ export default {
           return;
         }
         this.linState = '启动中…';
+        this.linFilter.reset();
         this.linAppend(
           '\n[启动 VM] 首次启动会先把 kernel/rootfs 解压到 App 私有目录（约 15MB），' +
           '然后 QEMU 用 TCG 引导 Alpine，真机约 10–20 秒…\n',
@@ -2704,6 +2855,7 @@ export default {
       try {
         const status = await Linux.stop({ force: false });
         this.linState = status.state;
+        this.linFilter.reset();
         this.linAppend('\n[已停止]\n');
       } catch (error) {
         this.linAppend(`\n[停止失败] ${String((error && error.message) || error)}\n`);
@@ -2714,6 +2866,7 @@ export default {
       try {
         await this.linEnsureListeners();
         this.linState = '重启中…';
+        this.linFilter.reset();
         const status = await Linux.restart({
           memoryMb: 1024,
           cpus: 2,
@@ -2856,8 +3009,8 @@ export default {
         await this.linEnsureListeners();
         const result = await Linux.exec({ command, timeoutMs: 180000 });
         let summary = `\n[exec code=${result.code} ${result.durationMs}ms${result.timedOut ? ' TIMEOUT' : ''}]`;
-        if (result.stdout) summary += `\n${result.stdout}`;
-        if (result.stderr) summary += `\n[exec stderr]\n${result.stderr}`;
+        if (result.stdout) summary += `\n${ansiStrip(result.stdout)}`;
+        if (result.stderr) summary += `\n[exec stderr]\n${ansiStrip(result.stderr)}`;
         this.linAppend(`${summary}\n`);
       } catch (error) {
         this.linAppend(`\n[exec 失败] ${String((error && error.message) || error)}\n`);
@@ -2866,6 +3019,7 @@ export default {
 
     linClearOutput() {
       this.linOutput = '';
+      this.linFilter.reset();
     },
 
     // ---------- Python 实验台：编辑器 + 流式 stdout/stderr + 阻塞 stdin ----------

@@ -76,10 +76,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     }
     private var startedAt: Date?
     private var execCounter = 0
-    /// 是否剥掉 ANSI 控制字符（默认 true；start({ ansiStrip:false }) 可看原始字节）。
-    private var ansiStrip = true
-    /// 跨 chunk 的 ANSI/OSC/0x1f 序列由它暂存，避免半截转义漏到终端。
-    private let ansiFilter = AnsiStreamFilter()
 
     /// 端口转发规则：hostPort -> guestPort。
     ///
@@ -304,8 +300,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        ansiStrip = call.getBool("ansiStrip", true)
-        ansiFilter.reset()
         let bootTimeoutMs = max(5000, call.getInt("bootTimeoutMs", 120000))
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let linuxDir = docs.appendingPathComponent("linuxvm")
@@ -523,7 +517,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         ShellSink.shared.abort()
-        ansiFilter.reset()
         _ = capish_shell_kill_wrapper(9)
         state = "stopped"
         startedAt = nil
@@ -563,7 +556,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         ShellSink.shared.abort()
-        ansiFilter.reset()
         _ = capish_shell_kill_wrapper(9)
         forwardQueue.async { [weak self] in
             guard let self = self else { return }
@@ -615,7 +607,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         ShellSink.shared.abort()
-        ansiFilter.reset()
         // 先让队列把 listener 关掉，再 start()；两者都在同一个串行队列上，顺序有保证。
         forwardQueue.async { [weak self] in
             self?.stopAllForwarders()
@@ -1111,11 +1102,13 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
     // -------------------------------------------------------------------- exec
 
     /// 把客户机输出转发成 `consoleOutput` 事件（终端 UI 用）。
+    ///
+    /// **原样转发**：ANSI/CSI/OSC 等控制序列由 JS 门面（`src/ansi.ts`）决定过滤成纯文本
+    /// 还是交给 xterm.js 渲染。原生不再丢弃任何字节，所以 `vi` 之类的全屏程序也能正常工作。
     fileprivate func emitConsole(data: String, isStderr: Bool) {
-        let text = ansiFilter.feed(data, strip: ansiStrip)
-        guard !text.isEmpty else { return }
+        guard !data.isEmpty else { return }
         notifyListeners("consoleOutput", data: [
-            "data": text,
+            "data": data,
             "stream": isStderr ? "stderr" : "stdout"
         ])
     }
@@ -1189,14 +1182,14 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         timer.resume()
 
-        collector.onFinish = { [weak self] ok in
+        collector.onFinish = { ok in
             timer.cancel()
             ShellSink.shared.end()
             ShellSink.shared.clearEcho()
             let durationMs = Int(Date().timeIntervalSince(started) * 1000)
-            let strip = self?.ansiStrip ?? true
-            var outText = strip ? capishStripAnsi(collector.stdout) : collector.stdout
-            var errText = strip ? capishStripAnsi(collector.stderr) : collector.stderr
+            // 原样返回：是否剥掉控制字符由 JS 门面按 exec 选项/全局开关决定。
+            var outText = collector.stdout
+            var errText = collector.stderr
             if collector.truncated {
                 outText += "\n[capinux: output truncated at 8 MiB]"
             }
@@ -1225,16 +1218,6 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
 }
 
-
-/// 剥掉终端控制字符（与 Android 的 `stripAnsi` 同一套规则）：
-/// CSI（ESC [ … 颜色/清屏）、OSC（ESC ] … BEL）、`\r`、退格、BEL 以及其它控制字符
-/// （包括 exec 协议的 0x1f 标记）；只保留 `\n` 和 `\t`。
-/// `start({ ansiStrip:false })` 可以关掉，拿原始字节。
-func capishStripAnsi(_ input: String) -> String {
-    // 整段文本（exec 的 stdout/stderr）用一次性过滤器即可；
-    // 流式 console 走 LinuxPlugin 里的长期实例。
-    AnsiStreamFilter().feed(input, strip: true)
-}
 
 /// 打诊断日志到 **stderr**：`simctl launch --console-pty` 只把 stderr 收进
 /// sim-console.log（Swift 的 print() 走 stdout，抓不到），CI 才能看到。

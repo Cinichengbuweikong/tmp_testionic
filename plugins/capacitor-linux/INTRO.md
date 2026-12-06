@@ -18,14 +18,18 @@ Android 用独立 QEMU 进程，iOS 用进程内 iSH-ARM64，并提供命令执�
 ## 核心 API
 
 ```ts
+import { ansiStrip } from 'capacitor-linux/utils';
+
 const caps = await Linux.getCapabilities();
 if (!caps.supported) return console.log(caps.reasons);
 
+// consoleOutput 是**原始**控制序列：直接给 xterm；纯文本自己过滤
 Linux.addListener('consoleOutput', (e) => term.write(e.data));
 await Linux.start();                         // iOS 首次解包 rootfs
 await Linux.write({ data: 'ls\n' });         // 写 PTY stdin
 await Linux.sendKey({ key: 'ctrl+c' });      // 特殊键
 const r = await Linux.exec({ command: 'uname -a' });
+ansiStrip(r.stdout);                         // 需要纯文本时显式过滤
 const share = await Linux.getShareDir();     // hostPath <-> /mnt/host
 await Linux.setPortForward({ hostPort: 28080, guestPort: 80 }); // 宿主 127.0.0.1:28080 -> guest :80
 await Linux.stop();

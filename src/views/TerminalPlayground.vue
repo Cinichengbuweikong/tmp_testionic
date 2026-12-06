@@ -4,6 +4,7 @@
       <h1>Linux 终端</h1>
       <router-link class="navlink" to="/">← 首页</router-link>
       <router-link class="navlink" to="/python">Python 实验台 →</router-link>
+      <router-link class="navlink" to="/xterm">xterm 实验台</router-link>
       <span class="chip" :class="chipClass">{{ stateText }}</span>
       <select v-model="rootfsMode" class="sel" :disabled="running || busy">
         <option value="ram">rootfs: 内存（快）</option>
@@ -18,12 +19,8 @@
       <span class="meta">{{ metaText }}</span>
     </header>
 
-    <main ref="screen" class="screen" @click="focusInput">
-      <pre class="console">{{ output }}</pre>
-      <div v-if="!output" class="hint">
-        点「启动」拉起一台离线 Alpine Linux（QEMU / 独立进程）。<br />
-        启动完成后这里会出现 shell 提示符，下面的输入框就是键盘。
-      </div>
+    <main ref="screen" class="screen" @click="focusTerminal">
+      <div ref="termHost" class="term-host" />
     </main>
 
     <section class="exec-bar">
@@ -66,9 +63,15 @@
 <script>
 import { Capacitor } from '@capacitor/core';
 import { Linux } from 'capacitor-linux';
+import { Xterm, crlfToLf } from 'capacitor-xtermjs';
 
-const MAX_BUFFER = 400 * 1024;
-
+/**
+ * Linux 终端页：**原始输出 + xterm**，不在这条链路上做任何过滤。
+ *
+ * - `consoleOutput` → `term.connect({ output })` → xterm.write（颜色 / 清屏 / vi 都可用）；
+ * - 键盘输入 → `term.connect({ input })` → Linux.write（CRLF 归一成 LF）；
+ * - 需要纯文本时，用 `capacitor-linux/utils` 的 ansiStrip（PluginTestView 的探针就是这么做的）。
+ */
 export default {
   name: 'TerminalPlayground',
   data() {
@@ -78,18 +81,22 @@ export default {
       running: false,
       busy: false,
       bootMs: 0,
-      startedAt: 0,
       uptimeText: '',
       sharePath: '',
-      output: '',
       command: '',
       history: [],
       historyIndex: -1,
-      consoleHandle: null,
+      termConn: null,
       tickTimer: null,
       execCmd: '',
       execBusy: false,
       execOut: '',
+      term: null,
+      termCols: 0,
+      termRows: 0,
+      keepAwake: false,
+      /** 原始流统计（调试/自动化用：确认拿到的确实是未过滤字节）。 */
+      rawStats: { chunks: 0, escaped: 0, bytes: 0 },
     };
   },
   computed: {
@@ -107,19 +114,21 @@ export default {
       const bits = [];
       if (this.uptimeText) bits.push('uptime ' + this.uptimeText);
       if (this.sharePath) bits.push('share ' + this.sharePath);
+      if (this.termCols) bits.push(`${this.termCols}×${this.termRows}`);
       if (!bits.length) bits.push(Capacitor.getPlatform());
       return bits.join(' · ');
     },
   },
   async mounted() {
+    this.$nextTick(() => this.initTerminal());
     if (!Capacitor.isNativePlatform()) {
-      this.append('\n[提示] 当前不是原生平台，Linux 插件在 Web 上不可用。\n');
+      this.termHint('提示：当前不是原生平台，Linux 插件在 Web 上不可用。');
       return;
     }
     try {
       const caps = await Linux.getCapabilities();
       if (!caps.supported) {
-        this.append('\n[不支持] ' + (caps.reasons || []).join('; ') + '\n');
+        this.termHint('不支持：' + (caps.reasons || []).join('; '));
         return;
       }
     } catch (e) {
@@ -132,17 +141,100 @@ export default {
   },
   beforeDestroy() {
     if (this.tickTimer) clearInterval(this.tickTimer);
-    if (this.consoleHandle) {
-      this.consoleHandle.remove().catch(() => {});
-      this.consoleHandle = null;
+    if (this.termConn) {
+      this.termConn.detach().catch(() => {});
+      this.termConn = null;
+    }
+    if (this.keepAwake) {
+      Xterm.keepScreenOn({ enabled: false }).catch(() => {});
+      this.keepAwake = false;
+    }
+    if (this.term) {
+      this.term.dispose();
+      this.term = null;
+    }
+    if (window.__linuxPlayground) {
+      delete window.__linuxPlayground;
     }
   },
   methods: {
+    /** 创建 xterm 终端（只创建一次）。 */
+    initTerminal() {
+      if (this.term || !this.$refs.termHost) return;
+      this.term = Xterm.createTerminal({
+        container: this.$refs.termHost,
+        theme: 'dark',
+        fit: true,
+      });
+      this.term.onResize(({ cols, rows }) => {
+        this.termCols = cols;
+        this.termRows = rows;
+      });
+      const size = this.term.getSize();
+      this.termCols = size.cols;
+      this.termRows = size.rows;
+      this.term.writeln('\x1b[1;36mLinux 终端\x1b[0m · xterm.js 直接渲染客户机的原始 ANSI 输出');
+      this.term.writeln('\x1b[90m点「启动」拉起 Alpine；启动后可以直接在这里打字（输出不做过滤）。\x1b[0m');
+      this.exposeDebugApi();
+    },
+    /**
+     * 调试 / 自动化钩子（只在演示页用）：
+     * CDP 里可以直接驱动启动、读终端缓冲、检查原始输出统计。
+     */
+    exposeDebugApi() {
+      const self = this;
+      window.__linuxPlayground = {
+        get running() {
+          return self.running;
+        },
+        get rawStats() {
+          return { ...self.rawStats };
+        },
+        getTermLines() {
+          if (!self.term) return [];
+          const buffer = self.term.term.buffer.active;
+          const lines = [];
+          for (let i = 0; i < buffer.length; i += 1) {
+            const line = buffer.getLine(i);
+            lines.push(line ? line.translateToString(true) : '');
+          }
+          return lines;
+        },
+        async boot() {
+          await self.boot();
+          return { state: self.state, running: self.running, bootMs: self.bootMs };
+        },
+        async stop() {
+          await self.shutdown();
+          return { state: self.state, running: self.running };
+        },
+        write(data) {
+          return Linux.write({ data });
+        },
+        sendKey(key) {
+          return Linux.sendKey({ key });
+        },
+        exec(command, timeoutMs = 30000) {
+          return Linux.exec({ command, timeoutMs });
+        },
+        getStatus() {
+          return Linux.getStatus();
+        },
+      };
+    },
+    /** 往终端写一条灰色提示。 */
+    termHint(text) {
+      if (!this.term) return;
+      this.term.writeln('\x1b[90m[' + text + ']\x1b[0m');
+    },
+    focusTerminal() {
+      if (this.term) this.term.focus();
+    },
     async refreshStatus() {
       const st = await Linux.getStatus();
       this.state = st.state;
       this.running = st.state === 'running';
-      if (st.running && !this.consoleHandle) await this.attachConsole();
+      if (st.running && !this.termConn) await this.attachConsole();
       if (st.uptimeMs > 0) this.uptimeText = this.fmtDuration(st.uptimeMs);
       if (this.running && !this.sharePath) {
         try {
@@ -154,11 +246,29 @@ export default {
       }
       return st;
     },
+    /** 用 xterm 的通用 connect() 接线：输出 → 终端，终端输入 → Linux.write。 */
     async attachConsole() {
-      if (this.consoleHandle) return;
-      this.consoleHandle = await Linux.addListener('consoleOutput', (ev) => {
-        if (ev && ev.data) this.append(ev.data);
+      if (this.termConn) return;
+      if (!this.term) this.initTerminal();
+      if (!this.term) return;
+      this.termConn = this.term.connect({
+        output: async (write) => {
+          const handle = await Linux.addListener('consoleOutput', (ev) => {
+            if (!ev || !ev.data) return;
+            this.rawStats.chunks += 1;
+            this.rawStats.bytes += ev.data.length;
+            if (ev.data.indexOf('\u001b') >= 0) this.rawStats.escaped += 1;
+            write(ev.data);
+          });
+          return () => handle.remove();
+        },
+        input: (data) => {
+          if (!this.running) return;
+          return Linux.write({ data: crlfToLf(data) });
+        },
+        onInputError: (err) => this.termHint('写入失败：' + this.errText(err)),
       });
+      await this.termConn.ready;
     },
     async boot() {
       if (this.busy || this.running) return;
@@ -167,17 +277,23 @@ export default {
       const t0 = performance.now();
       try {
         await this.attachConsole();
-        this.append('\n[启动] rootfsMode=' + this.rootfsMode + '，等待客户机就绪…\n');
+        this.termHint('启动中：rootfsMode=' + this.rootfsMode + '，等待客户机就绪…');
         const st = await Linux.start({ rootfsMode: this.rootfsMode, bootTimeoutMs: 180000 });
         this.bootMs = Math.round(performance.now() - t0);
         this.state = st.state;
         this.running = st.state === 'running';
-        this.append('\n[就绪] 启动耗时 ' + this.bootMs + ' ms\n');
+        this.termHint('就绪：启动耗时 ' + this.bootMs + ' ms');
+        // 长任务时别锁屏（原生能力；Web 上可能返回 enabled:false）
+        const keep = await Xterm.keepScreenOn({ enabled: true }).catch(() => null);
+        this.keepAwake = !!(keep && keep.enabled);
         await this.refreshStatus();
-        this.focusInput();
+        // 不自动 focus：启动后弹软键盘会挡住半个终端，用户点一下终端再输入即可。
+        this.$nextTick(() => {
+          if (this.term) this.term.fit();
+        });
       } catch (err) {
         this.state = 'error';
-        this.append('\n[启动失败] ' + this.errText(err) + '\n');
+        this.termHint('启动失败：' + this.errText(err));
       } finally {
         this.busy = false;
       }
@@ -186,9 +302,13 @@ export default {
       if (!this.running) return;
       try {
         await Linux.stop();
-        this.append('\n[已停止]\n');
+        this.termHint('已停止');
       } catch (err) {
-        this.append('\n[停止失败] ' + this.errText(err) + '\n');
+        this.termHint('停止失败：' + this.errText(err));
+      }
+      if (this.keepAwake) {
+        Xterm.keepScreenOn({ enabled: false }).catch(() => {});
+        this.keepAwake = false;
       }
       await this.refreshStatus().catch(() => {});
     },
@@ -205,19 +325,19 @@ export default {
       Linux.write({ data })
         .then((r) => {
           if (r && typeof r.written === 'number' && r.written < data.length) {
-            this.append('\n[提示] 只写入了 ' + r.written + '/' + data.length + ' 字节\n');
+            this.termHint('只写入了 ' + r.written + '/' + data.length + ' 字节');
           }
         })
-        .catch((err) => this.append('\n[写入失败] ' + this.errText(err) + '\n'));
-      this.focusInput();
+        .catch((err) => this.termHint('写入失败：' + this.errText(err)));
+      this.focusAfterSend();
     },
     sendKey(key) {
       if (!this.running) return;
       Linux.sendKey({ key }).catch((err) => {
-        this.append('\n[按键失败] ' + this.errText(err) + '\n');
+        this.termHint('按键失败：' + this.errText(err));
         return null;
       });
-      this.focusInput();
+      this.focusAfterSend();
     },
     onCmdKeydown(ev) {
       if (ev.key === 'Enter') {
@@ -246,7 +366,6 @@ export default {
         return;
       }
       if (ev.ctrlKey && (ev.key === 'c' || ev.key === 'C')) {
-        // 输入框里的 Ctrl-C 当作终端中断，而不是复制
         ev.preventDefault();
         this.sendKey('ctrl+c');
         return;
@@ -266,6 +385,7 @@ export default {
       try {
         const r = await Linux.exec({ command: cmd, timeoutMs: 120000 });
         const ms = Math.round(performance.now() - t0);
+        // 本页演示"不过滤"：stdout/stderr 原样显示。
         this.execOut =
           `code=${r.code}  ${ms}ms` +
           (r.timedOut ? '  (timeout)' : '') +
@@ -279,25 +399,16 @@ export default {
       }
     },
     clearScreen() {
-      this.output = '';
-    },
-    append(text) {
-      this.output += text;
-      if (this.output.length > MAX_BUFFER) {
-        this.output = this.output.slice(this.output.length - MAX_BUFFER);
-      }
-      this.scrollToEnd();
-    },
-    scrollToEnd() {
-      this.$nextTick(() => {
-        const el = this.$refs.screen;
-        if (el) el.scrollTop = el.scrollHeight;
-      });
+      if (this.term) this.term.clear();
     },
     focusInput() {
       this.$nextTick(() => {
         if (this.$refs.cmdInput && this.running) this.$refs.cmdInput.focus();
       });
+    },
+    /** 发送命令/按键后，焦点回到终端。 */
+    focusAfterSend() {
+      this.focusTerminal();
     },
     fmtDuration(ms) {
       const s = Math.floor(ms / 1000);
@@ -420,22 +531,15 @@ export default {
 }
 .screen {
   flex: 1 1 auto;
-  overflow: auto;
-  padding: 10px 12px;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
   cursor: text;
+  background: #0b0d11;
 }
-.console {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: #cfd6df;
-}
-.hint {
-  color: #667080;
-  line-height: 1.8;
+.term-host {
+  position: absolute;
+  inset: 0;
 }
 .exec-bar {
   display: flex;

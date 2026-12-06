@@ -30,6 +30,7 @@ dependencies {
     implementation project(':capacitor-set-force-dark')
     implementation project(':capacitor-system-info')
     implementation project(':capacitor-webview-to-edge')
+    implementation project(':capacitor-xtermjs')
 
 }
 

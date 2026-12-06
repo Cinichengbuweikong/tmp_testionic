@@ -31,15 +31,17 @@ import java.util.Locale;
  *
  * <h3>事件</h3>
  * <ul>
- *   <li>{@code consoleOutput}：{@code {data, stream}}，已经过 {@code ansiStrip} 过滤；</li>
+ *   <li>{@code consoleOutput}：{@code {data, stream}}，<b>原始字节</b>——控制字符
+ *       （ANSI 颜色/清屏、CSI、OSC）由 JS 门面按需过滤，原生不再丢弃任何内容；</li>
  *   <li>{@code vmState}：{@code {state, detail}}，状态机每次变化都发；</li>
  *   <li>{@code vmExited}：{@code {code, uptimeMs, requested, reason}}，QEMU 进程退出；</li>
  *   <li>{@code engineLog}：QEMU 自己的 stderr（调试用，非稳定接口）。</li>
  * </ul>
  *
- * <h3>ansiStrip</h3>
- * 默认 true：consoleOutput 走有状态的 {@link AnsiStreamFilter}（跨 chunk），exec 的完整输出走
- * {@link AnsiStreamFilter#stripOnce}。设 false 时原样返回（给需要自己渲染终端的 UI）。
+ * <h3>ANSI 控制字符</h3>
+ * 2026-12 起，过滤从原生移到 JS（`src/ansi.ts` 的 `AnsiStreamFilter`）。
+ * 原生只负责原样上报：这样同一份输出既能被 JS 过滤成纯文本，也能原始送进 xterm.js。
+ * `start({ ansiStrip })` 仍被 JS 门面接受，但原生侧忽略它。
  *
  * <h3>静态 sharedVm</h3>
  * VM 是进程级单例：Activity 重建（旋转/换主题）时重新 attach，而不是把客户机杀掉重来。
@@ -56,15 +58,6 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
      */
     private static LinuxVm sharedVm;
 
-    /** 是否剥掉 ANSI 控制字符（默认 true；start({ ansiStrip:false }) 可关掉看到原始字节）。 */
-    private volatile boolean ansiStrip = true;
-
-    /**
-     * 有状态 ANSI 过滤器：CSI/OSC 序列可能被 socket 切在两个 chunk 之间，
-     * 按 chunk 过滤会漏出半截（如 `[31m`）。所以 consoleOutput 走这个实例，
-     * exec 的完整输出走一次性的 {@link AnsiStreamFilter#stripOnce}。
-     */
-    private final AnsiStreamFilter ansiFilter = new AnsiStreamFilter();
     private static final Object LOCK = new Object();
 
     private LinuxVm vm;
@@ -103,21 +96,13 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
     }
 
 
-    /**
-     * 剥掉终端控制字符：CSI（ESC [ … 颜色/清屏）、OSC（ESC ] … BEL）、\r、退格、BEL。
-     * 保留 \n 和 \t。start({ ansiStrip:false }) 可关掉过滤、拿原始字节。
-     */
-    static String stripAnsi(String input) {
-        // 兼容旧调用：一次性过滤（exec 的完整输出用它；流式的走 ansiFilter.feed）
-        return AnsiStreamFilter.stripOnce(input);
-    }
-
     // ------------------------------------------------------------------ events
 
     @Override
     public void onOutput(boolean stderr, String data) {
+        // 原样上报：ANSI/CSI/OSC 由 JS 门面（src/ansi.ts）决定过滤还是交给终端渲染。
         JSObject ev = new JSObject();
-        ev.put("data", ansiStrip ? ansiFilter.feed(data) : data);
+        ev.put("data", data);
         ev.put("stream", stderr ? "stderr" : "stdout");
         notifyListeners("consoleOutput", ev);
     }
@@ -264,8 +249,6 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final String rootfsMode = mode;
         final boolean persistent = "disk".equalsIgnoreCase(rootfsMode) || call.getBoolean("persistent", false);
         final int diskSizeMb = call.getInt("diskSizeMb", "disk".equalsIgnoreCase(rootfsMode) ? 2048 : 1024);
-        this.ansiStrip = call.getBoolean("ansiStrip", true);
-        this.ansiFilter.reset();
         final String forwardPorts = call.getString("forwardPorts");
         if (memoryMb < 256 || memoryMb > 4096) {
             call.reject("INVALID_OPTION: memoryMb must be 256..4096", "INVALID_OPTION");
@@ -356,8 +339,6 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
             call.reject("INVALID_OPTION: diskSizeMb must be 64..8192", "INVALID_OPTION");
             return;
         }
-        this.ansiStrip = call.getBoolean("ansiStrip", true);
-        this.ansiFilter.reset();
         final String forwardPorts = call.getString("forwardPorts");
         vm.worker().execute(() -> {
             try {
@@ -624,12 +605,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         vm.worker().execute(() -> {
             try {
                 JSObject out = vm.exec(command, timeoutMs);
-                if (ansiStrip) {
-                    Object so = out.get("stdout");
-                    Object se = out.get("stderr");
-                    if (so instanceof String) out.put("stdout", AnsiStreamFilter.stripOnce((String) so));
-                    if (se instanceof String) out.put("stderr", AnsiStreamFilter.stripOnce((String) se));
-                }
+                // 原样返回：控制字符的取舍在 JS 门面（exec 的 ansiStrip 选项）里做。
                 call.resolve(out);
             } catch (Exception e) {
                 call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "EXEC_FAILED");

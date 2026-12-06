@@ -58,3 +58,8 @@ android/key
 /build/
 # Xcode / SwiftPM 在本机的解析状态（xcodebuild 自动生成）
 ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+
+# local DSH sandbox ACL repair records / headless Chrome profile
+/.dsh-acl-repair/
+/.chrome-profile/
+
