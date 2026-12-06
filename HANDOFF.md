@@ -188,9 +188,12 @@ readClipboard / keepScreenOn / hapticFeedback / openExternal`。Android 包名
   切到终端自动收起编辑器（可「显示编辑」展开）；终端视图完全用 xterm 输入，
   去掉终端里的 stdin 输入框（文本视图仍保留 stdin 行输入）；新增粘贴/复制/字号/
   toast、文本视图「复制文本」；`sessionError` 写入 rawLog，重放不丢异常。
-- **CI**：`ios.yml` 成功路径的 boot/Swift/RESULT 诊断从 `::error::` 改为 `::notice::`，
-  不再让绿 run 显示一堆假 failure；结果提取增加 `xterm`，下次 CI 会直接出现
-  `XTERM|{...}` annotation（同时保留 `linux`/`linuxIos`）。
+- **CI**：`ios.yml` 成功路径的 boot/Swift 诊断从 `::error::` 改为 `::notice::`，
+  不再让绿 run 显示一堆假 failure；同时发现模拟器会把过长的 `PLUGIN_AUTOTEST_RESULT`
+  console 行截断到 4KB（JSON 不完整，`json.loads` 失败，所以之前的 `LINUX`/`XTERM`
+  annotation 一直没出来）。现在改抓独立的 `PLUGIN_CHECKS` / `PLUGIN_XTERM` 小结果行：
+  下次 CI 会直接出现 `CHECKS|{...}` 与 `XTERM|{...}`（xterm 为 15/15），不再输出截断的
+  `RESULT`/无法解析的 JSON。
 - 验证：正常构建（非 autotest）APK 已安装到 `32e93a6d`；Python 默认示例 218ms、
   `input()` 经 xterm 输入返回正确；Linux 启动约 19s、ANSI/键盘快捷键条显示正常。
   手机上输入法/键盘弹出时 xterm 能正常 resize。
