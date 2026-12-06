@@ -93,7 +93,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Python } from 'capacitor-python';
 import { initEditor } from 'capacitor-python/editor';
-import { Xterm, crlfToLf } from 'capacitor-xterm';
+import { Xterm } from 'capacitor-xterm';
 
 const DEFAULT_CODE = `# 欢迎！Ctrl/Cmd+Enter 运行
 name = 'Capacitor Python'
@@ -159,6 +159,8 @@ export default {
       pyTermRows: 0,
       pyFontSize: 13,
       focusOut: false,
+      /** 当前正在编辑的一行 stdin（writeStdin 按行，Enter 才提交）。 */
+      stdinLine: '',
       toast: '',
       toastTimer: null,
       /** 终端视图切回来时用来重放的原始输出。 */
@@ -303,8 +305,8 @@ export default {
         this.pyTermCols = cols;
         this.pyTermRows = rows;
       });
+      this.pyTerm.write('\r\n\x1b[90m[终端视图] 输入按行缓冲，Enter 提交；ANSI 正常解析。\x1b[0m\r\n');
       if (this.rawLog) this.pyTerm.write(this.rawLog);
-      this.pyTerm.write('\r\n\x1b[90m[终端视图] 输入会写进 session.writeStdin()；输出中的 ANSI 会被解析。\x1b[0m\r\n');
       const size = this.pyTerm.getSize();
       this.pyTermCols = size.cols;
       this.pyTermRows = size.rows;
@@ -333,16 +335,66 @@ export default {
           return () => sub.remove();
         },
         input: (data) => {
-          // Python 不会回显 stdin，这里本地回显一行，交互式 input() 才有反馈
-          if (this.pyTerm) {
-            this.pyTerm.write(data.replace(/\r\n/g, '\r\n').replace(/\r/g, '\r\n'));
-          }
-          return session.writeStdin(crlfToLf(data));
+          // capacitor-python 的 writeStdin 是**按行**的（原生每次自动补 \n），
+          // 所以必须先在本地按 Enter 攒成一行，不能每个按键都调用 writeStdin。
+          return this.handlePyTermInput(data, session);
         },
         convertEol: true,
         onInputError: (err) => this.push('chunk error', 'stdin 发送失败：' + this.errText(err)),
       });
       await this.pyConn.ready;
+    },
+    /**
+     * xterm 的按键是逐字符/逐块的；capacitor-python 的 writeStdin 是**按行**的，
+     * 所以这里做一层行编辑：字符先本地回显并攒进 stdinLine，Enter 才提交一行。
+     */
+    handlePyTermInput(data, session) {
+      if (!this.pyTerm) return undefined;
+      // 方向键/F 键等 escape 序列不进入 Python stdin
+      const text = String(data ?? '')
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+        .replace(/\x1bO./g, '')
+        .replace(/\x1b/g, '');
+      const chars = Array.from(text);
+      const sends = [];
+      for (let i = 0; i < chars.length; i += 1) {
+        const ch = chars[i];
+        if (ch === '\r' || ch === '\n') {
+          if (ch === '\r' && chars[i + 1] === '\n') i += 1;
+          this.pyTerm.write('\r\n');
+          const line = this.stdinLine;
+          this.stdinLine = '';
+          sends.push(session.writeStdin(line));
+          continue;
+        }
+        if (ch === '\x7f' || ch === '\b') {
+          this.erasePyStdinChar();
+          continue;
+        }
+        if (ch === '\x03') {
+          // 行内 Ctrl-C：清掉正在编辑的行（native stdin 不是 TTY，无法真正中断 input）
+          this.stdinLine = '';
+          this.pyTerm.write('^C\r\n');
+          continue;
+        }
+        if (ch === '\t') {
+          this.stdinLine += '\t';
+          this.pyTerm.write('\t');
+          continue;
+        }
+        if (ch < ' ') continue;
+        this.stdinLine += ch;
+        this.pyTerm.write(ch);
+      }
+      return sends.length ? Promise.all(sends) : undefined;
+    },
+    erasePyStdinChar() {
+      if (!this.pyTerm) return;
+      const chars = Array.from(this.stdinLine);
+      if (!chars.length) return;
+      chars.pop();
+      this.stdinLine = chars.join('');
+      this.pyTerm.write('\b \b');
     },
     setViewMode(mode) {
       this.viewMode = mode;
@@ -431,6 +483,7 @@ export default {
         this.sessionState = this.session.state || 'idle';
         this.pythonVersion = this.session.pythonVersion || this.pythonVersion;
         this.rawLog = '';
+        this.stdinLine = '';
         if (this.pyTerm) this.pyTerm.reset();
         this.attachListeners();
         if (this.pyTerm) await this.connectPyTerminal();
@@ -446,6 +499,7 @@ export default {
       try {
         await this.session.terminate();
         this.sessionState = 'terminated';
+        this.stdinLine = '';
         this.push('divider', '会话已终止');
       } catch (err) {
         this.push('chunk error', '终止失败：' + this.errText(err));
@@ -517,11 +571,13 @@ export default {
         this.pyTerm.write('\r\n\x1b[90m⏎ ' + (text === '' ? '（空行）' : text) + '\x1b[0m\r\n');
       }
       this.stdinText = '';
+      this.stdinLine = '';
       if (this.editor) this.editor.focus();
     },
     clearOutput() {
       this.chunks = [];
       this.rawLog = '';
+      this.stdinLine = '';
       if (this.pyTerm) this.pyTerm.clear();
     },
     async copyPyVisible() {

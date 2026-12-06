@@ -1,4 +1,4 @@
-# HANDOFF（最新交接，2026-12-06 14:45 CST）
+# HANDOFF（最新交接，2026-12-06 15:20 CST）
 
 > **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
 > 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
@@ -197,6 +197,12 @@ readClipboard / keepScreenOn / hapticFeedback / openExternal`。Android 包名
 - 验证：正常构建（非 autotest）APK 已安装到 `32e93a6d`；Python 默认示例 218ms、
   `input()` 经 xterm 输入返回正确；Linux 启动约 19s、ANSI/键盘快捷键条显示正常。
   手机上输入法/键盘弹出时 xterm 能正常 resize。
+- **Python 终端 stdin 行缓冲修复（2026-12-06 15:20）**：`capacitor-python` 的
+  `writeStdin()` 是**按行**的（Android/iOS 原生每次自动补 `\n`），而页面之前把 xterm 的
+  `onData`（每按一个键一次）直接传给 `writeStdin()`，导致 `input()` 输入一个字符就返回。
+  现在页面用 `stdinLine` 本地回显/编辑，**Enter 才提交一行**；支持 Backspace、多行粘贴，
+  方向键等 escape 序列不进 stdin。真机验证：只输入 `A` 不按 Enter 时 `input()` 仍阻塞，
+  按 Enter 后才输出 `你好，A`。这是**页面代码问题，不是插件功能问题**；插件保持按行 API。
 
 > 注意：为了构建这版 APK，插件的 `node_modules/`、`dist/` 和 `capacitor-linux/runtime/`
 > 曾临时恢复；提交前会再次清理，APK 另存到 `build/testionic-debug.apk`。
