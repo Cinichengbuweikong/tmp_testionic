@@ -69,9 +69,7 @@
 
 <script>
 import { Capacitor } from '@capacitor/core';
-import { Xterm } from 'capacitor-xtermjs';
-
-const MAX_LOG = 400 * 1024;
+import { Xterm } from 'capacitor-xterm';
 
 export default {
   name: 'XtermPlayground',
@@ -107,9 +105,6 @@ export default {
       this.cols = cols;
       this.rows = rows;
     });
-    this.term.onTitleChange((title) => {
-      if (title) this.title = title;
-    });
     this.term.onSelectionChange(() => {
       this.hasSelection = this.term.hasSelection();
     });
@@ -117,7 +112,7 @@ export default {
     this.cols = size.cols;
     this.rows = size.rows;
 
-    this.term.writeln('\x1b[1;36mcapacitor-xtermjs\x1b[0m — xterm.js 在 WebView 里直接渲染。');
+    this.term.writeln('\x1b[1;36mcapacitor-xterm\x1b[0m — xterm.js 在 WebView 里直接渲染。');
     this.term.writeln('点「ANSI 演示」看颜色/光标；测好之后可以把它接到 Linux/Python 输出。');
     this.term.writeln('在下面直接打字会走 xterm 的 onData（本地回显，仅演示）。');
     this.term.writeln('');
@@ -166,9 +161,11 @@ export default {
     },
     clear() {
       if (this.term) this.term.clear();
+      this.hasSelection = false;
     },
     resetTerm() {
       if (this.term) this.term.reset();
+      this.hasSelection = false;
     },
     fit() {
       if (this.term) this.term.fit();
@@ -189,7 +186,9 @@ export default {
       if (!this.term) return;
       try {
         const r = await this.term.copyVisible();
-        this.flash(r.copied ? `已复制可见区域 ${r.length} 字符` : '可见区域没有内容');
+        if (!r.length) this.flash('可见区域没有内容');
+        else if (!r.copied) this.flash('复制失败：剪贴板不可用');
+        else this.flash(`已复制可见区域 ${r.length} 字符`);
       } catch (err) {
         this.flash('复制失败：' + this.errText(err));
       }
@@ -198,7 +197,9 @@ export default {
       if (!this.term) return;
       try {
         const r = await this.term.copyAll();
-        this.flash(r.copied ? `已复制全部 ${r.length} 字符` : '终端没有内容');
+        if (!r.length) this.flash('终端没有内容');
+        else if (!r.copied) this.flash('复制失败：剪贴板不可用');
+        else this.flash(`已复制全部 ${r.length} 字符`);
       } catch (err) {
         this.flash('复制失败：' + this.errText(err));
       }

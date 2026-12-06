@@ -1,10 +1,10 @@
 /**
- * capacitor-xtermjs 的对外入口。
+ * capacitor-xterm 的对外入口。
  *
  * 两套东西，按需用：
  *
  * ```ts
- * import { Xterm } from 'capacitor-xtermjs';
+ * import { Xterm } from 'capacitor-xterm';
  *
  * // 1) 终端（纯前端，同步 API）
  * const term = Xterm.createTerminal({ container: '#terminal', theme: 'dark' });

@@ -52,7 +52,7 @@
   });
   ```
 
-- 终端渲染直接用原始输出；配套插件 [`capacitor-xtermjs`](../capacitor-xtermjs/README.md)
+- 终端渲染直接用原始输出；配套插件 [`capacitor-xterm`](../capacitor-xterm/README.md)
   的 `term.connect({ output })` 可以直接接 `consoleOutput`，`vi`/颜色/清屏都能正确渲染。
 
 > 本仓库示例：`TerminalPlayground.vue` 用**原始输出 + xterm**（不调用 ansiStrip）；

@@ -1,17 +1,17 @@
-# HANDOFF（最新交接，2026-12-06 12:00 CST）
+# HANDOFF（最新交接，2026-12-06 13:35 CST）
 
 > **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
 > 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
 > 当前事实：**原生只发原始字节；纯文本由调用方用 `capacitor-linux/utils` 的 `ansiStrip`
 > 自行过滤；xterm 插件用通用 `connect()` 接线**。若与各插件 README 冲突，以本节 + README 为准。
 
-## 2026-12-06：原生只发原始输出 + 新插件 capacitor-xtermjs
+## 2026-12-06：原生只发原始输出 + 新插件 capacitor-xterm
 
 ### 一句话
 
 `capacitor-linux` 原生侧不再删控制字符、JS 侧也不再默认过滤：`consoleOutput` 和 `exec()`
 都返回**原始**控制序列。需要纯文本时显式调用 `ansiStrip`（独立子路径工具函数）。
-新增 `capacitor-xtermjs` 插件：xterm.js 薄封装 + 通用 `connect({ output, input })` 接线 +
+新增 `capacitor-xterm` 插件：xterm.js 薄封装 + 通用 `connect({ output, input })` 接线 +
 原生剪贴板/常亮/触感/外部链接。
 
 ### 1. capacitor-linux：删除所有过滤开关
@@ -49,9 +49,9 @@
 **为什么**：过滤不可逆，xterm 需要原始序列；而"是否显示纯文本"是 UI 决策，插件不该提供
 native 开关，更不该替调用方默默过滤。
 
-### 2. 新插件：capacitor-xtermjs（通用 API）
+### 2. 新插件：capacitor-xterm（通用 API）
 
-位置 `plugins/capacitor-xtermjs/`，npm 名 `capacitor-xtermjs`，jsName `Xterm`。
+位置 `plugins/capacitor-xterm/`，npm 名 `capacitor-xterm`，jsName `Xterm`。
 
 **分工**：xterm.js 在 WebView 里渲染（`write()` 同步、不过桥）；原生只补 WebView 做不好的
 4 件事（剪贴板读/写、常亮屏、触感、系统浏览器打开链接）。
@@ -59,7 +59,7 @@ native 开关，更不该替调用方默默过滤。
 **TS API（没有 Linux/Python 专用方法）**
 
 ```ts
-import { Xterm, crlfToLf } from 'capacitor-xtermjs';
+import { Xterm, crlfToLf } from 'capacitor-xterm';
 
 const term = Xterm.createTerminal({ container: '#term', theme: 'dark' });
 term.write('hello\r\n'); term.fit(); term.onData(cb); term.dispose();
@@ -101,7 +101,14 @@ Xterm.keepScreenOn({enabled}); Xterm.hapticFeedback({style}); Xterm.openExternal
 
 **Android/iOS 原生方法（6 个，三端方法数一致）**：`getCapabilities / copyToClipboard /
 readClipboard / keepScreenOn / hapticFeedback / openExternal`。Android 包名
-`capacitorxtermjs`，iOS target `XtermPlugin` / package `CapacitorXtermjs`。
+`capacitorxterm`，iOS target `XtermPlugin` / package `CapacitorXterm`。
+
+**2026-12-06 命名调整（无向后兼容负担）**：插件从 `capacitor-xtermjs` 改名为
+`capacitor-xterm`：
+- 目录/npm 包：`plugins/capacitor-xterm` / `capacitor-xterm`；
+- Android：Java 包 `capacitorxterm`、Gradle 模块 `:capacitor-xterm`；
+- iOS：SPM package/product `CapacitorXterm`；target/类仍是 `XtermPlugin`；
+- jsName 仍是 `Xterm`，API 不变；应用 import、README、HANDOFF、`cap sync` 生成文件均已更新。
 
 ### 3. 示例页
 
@@ -123,21 +130,34 @@ readClipboard / keepScreenOn / hapticFeedback / openExternal`。Android 包名
 | 项 | 结果 |
 |---|---|
 | Web（headless Chrome + Vite preview + CDP） | xterm 自检 `ok:true`（22 项，含 bufferText/selectLines；剪贴板/copyBuffer 因无手势 skip）；`VITE_AUTOTEST_ONLY=xterm` 探针 `ok:true` |
-| Android 真机（32e93a6d / Redmi K30S / Android 10 / arm64） | xterm 自检 `ok:true`（22 项，原生剪贴板读写/copyBuffer 真机生效）；`VITE_AUTOTEST_ONLY=xterm` 探针 **14/14**，`PLUGIN_AUTOTEST_RESULT ok:true` |
+| Android 真机（32e93a6d / Redmi K30S / Android 10 / arm64） | xterm 自检 `ok:true`（22 项，原生剪贴板读写/copyBuffer 真机生效）；`VITE_AUTOTEST_ONLY=xterm` 探针 **15/15**，`PLUGIN_AUTOTEST_RESULT ok:true` |
 | Android 真机复制按钮 | 终端页「复制可见」965 字符、「复制全部」1458 字符，均 `hasEsc:false` 且包含 `COPY-OK`（文本来自 xterm 缓冲区） |
 | Android 真机 Linux × xterm | raw 流 ESC 计数增长、终端里 RAWRED/plain 正常；`exec` 返回原始 `\u001b[31mEXECRAW\u001b[0m`；busybox `vi` 编辑并保存 `HELLO-VI-OK` |
 | Android 真机 final 探针（ansiStrip） | `4.ansi_exec`: rawHasEsc=true / strippedHasEsc=false / hasRED=true；`4.ansi_console`: rawHasEsc=true / strippedHasEsc=false / UNDERLINE=true |
 | Android 真机 Python 页 | 运行默认示例后切终端视图，`hello, Capacitor Python` + `tick 0/1/2` 正常显示（通用 connect 接 session） |
 | Android 真机 PluginTestView Linux 输出 | `<pre>` 中 `hasEsc:false`（无控制字符）、`UITEST ok` 正常；命令行回显里的 `\033[31m` 是字面文本，不是 ESC |
 | Android 模拟器 | 本机 Pixel_6（x86_64）无硬件加速、30 分钟未进 adb；且 QEMU 客户机本来就跑不了 arm64。按用户要求以**真机**为准；xterm 前端代码与平台无关，已在 Web + 真机覆盖 |
-| iOS | `npm run verify:ios` 通过；`npx cap sync ios` 已把 `CapacitorXtermjs` 写进 `CapApp-SPM/Package.swift`；Swift 编译/运行需 **GitHub CI** |
+| iOS | `npm run verify:ios` 通过；`npx cap sync ios` 已把 `CapacitorXterm` 写进 `CapApp-SPM/Package.swift`；Swift 编译/运行需 **GitHub CI** |
 | `npm run audit:plugins` | 21 个插件，结构检查通过（本地 `build:plugins` 需先跑，否则新插件缺 dist） |
+
+**测试视角复查修复（2026-12-06，改名 `capacitor-xterm` 之后）**：
+
+1. `XtermTerminal.dispose()` 只移除了 `window.resize`，漏了 `visualViewport.resize`
+   （每次进/出终端页都会累积 listener）→ 两个都移除；
+2. `dispose()` 的文档说"之后所有方法 no-op"，但 `getSize/getSelection/onData/onResize/onKey/
+   onTitleChange/onSelectionChange/copySelection/paste` 没守约 → 全部加 `disposed` 守卫；
+3. `copyVisible()` 滚回历史时结束行取 `buffer.length - 1`，会把视口下方的行也复制进去
+   → 改为 `viewportY + term.rows - 1`；xterm probe 增加 `visibleViewport`（15/15）；
+4. 复制失败时页面误报"可见区域没有内容" → 区分 `length === 0` 与 `copied === false`；
+5. Web `legacyCopy` 异常路径可能残留临时 `<textarea>` → `finally` 移除；
+6. 改名后重新验证：Android 真机 xterm 自检 `ok:true`、探针 15/15、Linux E2E（raw + vi）通过、
+   Web 自检通过、`npm run build` 全 21 插件通过、`npm run verify:ios` / `audit:plugins` 通过。
 
 复现命令：
 
 ```powershell
 # 插件 + 应用
-cd plugins/capacitor-xtermjs; npm install; npm run build
+cd plugins/capacitor-xterm; npm install; npm run build
 cd ../capacitor-linux; npm install; npm run build
 npx cap sync android && npx vite build && npx cap copy android
 $env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr'
@@ -181,7 +201,7 @@ node scripts/chrome-eval.mjs --port 9223 --expr "window.__XTERM_SELFTEST"
 ### 6. 下一步
 
 1. **iOS CI**：commit + push，看 `.github/workflows/ios.yml` 是否为
-   `CapacitorXtermjs` 编译通过；如失败优先看 `Package.swift` / `@objc(XtermPlugin)` / 6 个
+   `CapacitorXterm` 编译通过；如失败优先看 `Package.swift` / `@objc(XtermPlugin)` / 6 个
    `CAPPluginMethod`。当前 run `47607482130`：编译步骤已 success，模拟器运行时步骤进行中。
 2. **iOS 运行时**：模拟器上打开 `#/xterm?autotest=1` 读 `window.__XTERM_SELFTEST`，
    重点验 `UIPasteboard` / `isIdleTimerDisabled` / `UIApplication.open`；linux-only 探针末尾

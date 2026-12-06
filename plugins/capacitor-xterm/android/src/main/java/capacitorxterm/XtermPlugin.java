@@ -1,4 +1,4 @@
-package capacitorxtermjs;
+package capacitorxterm;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
@@ -19,7 +19,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 /**
- * capacitor-xtermjs 的 Android 原生侧。
+ * capacitor-xterm 的 Android 原生侧。
  *
  * <h3>为什么需要原生侧</h3>
  * 终端渲染（xterm.js）完全在 WebView 里，原生不参与。这里只补 WebView 做不好的四件事：
@@ -70,7 +70,7 @@ public class XtermPlugin extends Plugin {
                 call.reject("CLIPBOARD_UNAVAILABLE: 系统剪贴板不可用", "CLIPBOARD_UNAVAILABLE");
                 return;
             }
-            manager.setPrimaryClip(ClipData.newPlainText("capacitor-xtermjs", text));
+            manager.setPrimaryClip(ClipData.newPlainText("capacitor-xterm", text));
             JSObject ret = new JSObject();
             ret.put("copied", true);
             call.resolve(ret);

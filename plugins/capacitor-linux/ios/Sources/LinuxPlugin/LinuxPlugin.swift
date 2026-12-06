@@ -1103,8 +1103,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// 把客户机输出转发成 `consoleOutput` 事件（终端 UI 用）。
     ///
-    /// **原样转发**：ANSI/CSI/OSC 等控制序列由 JS 门面（`src/ansi.ts`）决定过滤成纯文本
-    /// 还是交给 xterm.js 渲染。原生不再丢弃任何字节，所以 `vi` 之类的全屏程序也能正常工作。
+    /// **原样转发**：原生不做任何过滤。调用方需要纯文本时用 `capacitor-linux/utils`
+    /// 的 `ansiStrip` / `AnsiStreamFilter`；直接交给 xterm.js 则保留颜色/光标/全屏程序。
     fileprivate func emitConsole(data: String, isStderr: Bool) {
         guard !data.isEmpty else { return }
         notifyListeners("consoleOutput", data: [

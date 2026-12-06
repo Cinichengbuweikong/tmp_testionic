@@ -39,9 +39,9 @@ import java.util.Locale;
  * </ul>
  *
  * <h3>ANSI 控制字符</h3>
- * 2026-12 起，过滤从原生移到 JS（`src/ansi.ts` 的 `AnsiStreamFilter`）。
- * 原生只负责原样上报：这样同一份输出既能被 JS 过滤成纯文本，也能原始送进 xterm.js。
- * `start({ ansiStrip })` 仍被 JS 门面接受，但原生侧忽略它。
+ * 2026-12 起，原生只负责原样上报，**不做任何过滤**。
+ * 需要纯文本时由调用方使用 JS 工具（`capacitor-linux/utils` 的 `ansiStrip` /
+ * `AnsiStreamFilter`）；原始输出则直接交给 xterm.js。
  *
  * <h3>静态 sharedVm</h3>
  * VM 是进程级单例：Activity 重建（旋转/换主题）时重新 attach，而不是把客户机杀掉重来。

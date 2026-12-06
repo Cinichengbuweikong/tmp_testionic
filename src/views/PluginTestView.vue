@@ -465,7 +465,7 @@ import { Python, PythonNative, checkPythonSupport } from 'capacitor-python';
 import { destroyEditor, getEditorValue, initEditor } from 'capacitor-python/editor';
 import { Linux } from 'capacitor-linux';
 import { ansiStrip, AnsiStreamFilter } from 'capacitor-linux/utils';
-import { Xterm } from 'capacitor-xtermjs';
+import { Xterm } from 'capacitor-xterm';
 import { LIVE_UPDATE_FIXTURE } from '../plugin-test-fixtures';
 
 /**
@@ -481,7 +481,7 @@ function withTimeout(promiseFn, ms) {
 
 
 /**
- * capacitor-xtermjs 探针：终端渲染 + 通用 connect 接线 + 原生小工具。
+ * capacitor-xterm 探针：终端渲染 + 通用 connect 接线 + 原生小工具。
  *
  * 不依赖客户机（用假 output/input 回调），所以可以在 Android/iOS/Web 上单独跑：
  * `VITE_AUTOTEST_ONLY=xterm`。Linux 探针也会调用它，让 CI 一并覆盖。
@@ -512,6 +512,16 @@ async function runXtermProbe() {
     term.selectLine(0);
     const selected = term.getSelection();
     term.clearSelection();
+
+    // 滚回历史时，copyVisible/getBufferText({includeScrollback:false}) 不能包含视口下方的行。
+    const manyLines =
+      Array.from({ length: 40 }, (_, i) => `VIS-${i}`).join('\r\n') + '\r\n';
+    await new Promise((resolve) => term.term.write(manyLines, resolve));
+    term.term.scrollLines(-5);
+    const scrolledVisible = term.getBufferText({ includeScrollback: false });
+    const visibleViewport =
+      scrolledVisible.includes('VIS-') && !scrolledVisible.includes('VIS-39');
+    term.term.scrollToBottom();
 
     let outputWrite = null;
     let outputRemoved = false;
@@ -571,6 +581,7 @@ async function runXtermProbe() {
       ansiCjk: line.includes('XT-RED') && line.includes('中文'),
       input: typed === 'A',
       bufferText: bufferText.includes('XT-RED') && bufferText.includes('GREEN-OK'),
+      visibleViewport,
       selectLine: selected.includes('XT-RED'),
       connect: typeof outputWrite === 'function',
       connectInput: written === 'B\n',
@@ -930,7 +941,7 @@ async function runLinuxOnlyProbe() {
   }
   step('ci-forward-done');
 
-  // ---- capacitor-xtermjs：终端渲染 + 通用 connect 接线 + 原生小工具 ----
+  // ---- capacitor-xterm：终端渲染 + 通用 connect 接线 + 原生小工具 ----
   // Linux 探针里顺带跑，让现有 CI（VITE_AUTOTEST_ONLY=linux）也覆盖 iOS 的 xterm 原生方法；
   // 不依赖客户机，用假 source 即可。
   step('xterm-begin');

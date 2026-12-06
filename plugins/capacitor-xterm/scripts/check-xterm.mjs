@@ -75,7 +75,7 @@ const resolvePkg = (name) => {
   try {
     return require.resolve(`${name}/package.json`, { paths: [root] });
   } catch {
-    fail(`没有安装 ${name}。请在 plugins/capacitor-xtermjs 下执行 npm install。`);
+    fail(`没有安装 ${name}。请在 plugins/capacitor-xterm 下执行 npm install。`);
   }
 };
 
@@ -159,7 +159,7 @@ if (problems.length) {
   for (const problem of problems) console.error('  - ' + problem);
   console.error(`
 [check-xterm] 升级 xterm 的步骤（详见 README「升级 xterm.js」）：
-  1. 在 plugins/capacitor-xtermjs 下安装新版本（同时在 devDependencies 与 peerDependencies 里改）；
+  1. 在 plugins/capacitor-xterm 下安装新版本（同时在 devDependencies 与 peerDependencies 里改）；
   2. 按新 API 调整 src/terminal.ts（必要时 src/themes.ts）；
   3. 同步 src/compat.ts 的 XTERM_SUPPORTED_RANGE / XTERM_ADDON_FIT_SUPPORTED_RANGE；
   4. 重新跑 npm run check:xterm 与终端自检页（Web + Android 真机）；

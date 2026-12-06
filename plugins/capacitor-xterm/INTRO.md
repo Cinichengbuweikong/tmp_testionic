@@ -1,4 +1,4 @@
-# capacitor-xtermjs · 插件概览
+# capacitor-xterm · 插件概览
 
 **一句话**：在 Capacitor App 里使用 xterm.js —— 终端在 WebView 里渲染，插件提供创建/写入/
 fit/主题/事件/剪贴板等薄封装，并用**通用的 `connect()`** 把任意数据源接进终端（不包含

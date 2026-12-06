@@ -69,7 +69,7 @@
 import { Capacitor } from '@capacitor/core';
 import { Python } from 'capacitor-python';
 import { initEditor } from 'capacitor-python/editor';
-import { Xterm, crlfToLf } from 'capacitor-xtermjs';
+import { Xterm, crlfToLf } from 'capacitor-xterm';
 
 const DEFAULT_CODE = `# 欢迎！Ctrl/Cmd+Enter 运行
 name = 'Capacitor Python'
@@ -279,7 +279,7 @@ export default {
       this.connectPyTerminal();
     },
     /**
-     * 用 capacitor-xtermjs 的通用 `connect()` 把终端接到 Python 会话：
+     * 用 capacitor-xterm 的通用 `connect()` 把终端接到 Python 会话：
      * 输出订阅 `session.onOutput`，输入写 `session.writeStdin`。
      */
     async connectPyTerminal() {
@@ -436,7 +436,9 @@ export default {
       try {
         const r = await this.pyTerm.copyVisible();
         this.pyTerm.write(
-          '\r\n\x1b[90m[' + (r.copied ? `已复制可见区域 ${r.length} 字符` : '可见区域没有内容') + ']\x1b[0m\r\n',
+          '\r\n\x1b[90m[' +
+            (!r.length ? '可见区域没有内容' : !r.copied ? '复制失败：剪贴板不可用' : `已复制可见区域 ${r.length} 字符`) +
+            ']\x1b[0m\r\n',
         );
       } catch (err) {
         this.push('chunk error', '复制失败：' + this.errText(err));
@@ -447,7 +449,9 @@ export default {
       try {
         const r = await this.pyTerm.copyAll();
         this.pyTerm.write(
-          '\r\n\x1b[90m[' + (r.copied ? `已复制全部 ${r.length} 字符` : '终端没有内容') + ']\x1b[0m\r\n',
+          '\r\n\x1b[90m[' +
+            (!r.length ? '终端没有内容' : !r.copied ? '复制失败：剪贴板不可用' : `已复制全部 ${r.length} 字符`) +
+            ']\x1b[0m\r\n',
         );
       } catch (err) {
         this.push('chunk error', '复制失败：' + this.errText(err));

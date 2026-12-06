@@ -3,11 +3,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "CapacitorXtermjs",
+    name: "CapacitorXterm",
     platforms: [.iOS(.v15)],
     products: [
         .library(
-            name: "CapacitorXtermjs",
+            name: "CapacitorXterm",
             targets: ["XtermPlugin"])
     ],
     dependencies: [

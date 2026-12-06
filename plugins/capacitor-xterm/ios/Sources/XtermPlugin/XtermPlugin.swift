@@ -3,7 +3,7 @@ import UIKit
 import Capacitor
 
 /**
- * capacitor-xtermjs 的 iOS 原生侧。
+ * capacitor-xterm 的 iOS 原生侧。
  *
  * 终端渲染（xterm.js）完全在 WebView 里，原生不参与。这里只补 WebView 做不好的四件事：
  * 系统剪贴板（读/写）、常亮屏（`isIdleTimerDisabled`）、触感反馈、用系统浏览器打开链接。

@@ -97,8 +97,9 @@ export class XtermWeb extends WebPlugin implements XtermPlugin {
   }
 
   private legacyCopy(text: string): boolean {
+    let area: HTMLTextAreaElement | null = null;
     try {
-      const area = document.createElement('textarea');
+      area = document.createElement('textarea');
       area.value = text;
       area.setAttribute('readonly', 'true');
       area.style.position = 'fixed';
@@ -106,11 +107,12 @@ export class XtermWeb extends WebPlugin implements XtermPlugin {
       area.style.opacity = '0';
       document.body.appendChild(area);
       area.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(area);
-      return ok;
+      return document.execCommand('copy');
     } catch {
       return false;
+    } finally {
+      // 无论成功/失败/异常都别把临时 textarea 留在 DOM 里
+      area?.remove();
     }
   }
 

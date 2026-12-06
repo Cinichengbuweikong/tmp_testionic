@@ -1,5 +1,5 @@
 /**
- * capacitor-xtermjs — 在 Capacitor App 里使用 xterm.js。
+ * capacitor-xterm — 在 Capacitor App 里使用 xterm.js。
  *
  * 分工（很重要）：
  * - **终端本身在 WebView 里跑**：`XtermTerminal` 直接封装 xterm.js，不经过 Capacitor

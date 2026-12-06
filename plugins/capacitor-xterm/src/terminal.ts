@@ -100,12 +100,12 @@ function resolveContainer(container: string | HTMLElement): HTMLElement {
   if (typeof container === 'string') {
     const el = document.querySelector(container);
     if (!el) {
-      throw new Error(`[capacitor-xtermjs] 找不到容器 "${container}"`);
+      throw new Error(`[capacitor-xterm] 找不到容器 "${container}"`);
     }
     return el as HTMLElement;
   }
   if (!container) {
-    throw new Error('[capacitor-xtermjs] 缺少 container');
+    throw new Error('[capacitor-xterm] 缺少 container');
   }
   return container;
 }
@@ -114,7 +114,7 @@ function resolveContainer(container: string | HTMLElement): HTMLElement {
  * 一个挂载好的 xterm 终端。
  *
  * ```ts
- * import { Xterm } from 'capacitor-xtermjs';
+ * import { Xterm } from 'capacitor-xterm';
  *
  * const term = Xterm.createTerminal({ container: '#terminal', theme: 'dark' });
  * term.write('hello\r\n');
@@ -160,7 +160,7 @@ export class XtermTerminal {
     const compat = checkXtermCompatibility();
     if (!compat.terminal) {
       throw new Error(
-        `[capacitor-xtermjs] 当前 xterm.js 与封装不兼容（支持范围 ${XTERM_SUPPORTED_RANGE}），`
+        `[capacitor-xterm] 当前 xterm.js 与封装不兼容（支持范围 ${XTERM_SUPPORTED_RANGE}），`
           + `缺少：${compat.missing.join(', ')}。请查看 README「升级 xterm.js」。`,
       );
     }
@@ -195,7 +195,7 @@ export class XtermTerminal {
         /* ignore */
       }
       throw new Error(
-        `[capacitor-xtermjs] 当前 xterm.js 与封装不兼容（支持范围 ${XTERM_SUPPORTED_RANGE}），`
+        `[capacitor-xterm] 当前 xterm.js 与封装不兼容（支持范围 ${XTERM_SUPPORTED_RANGE}），`
           + `实例缺少：${missingInstance.join(', ')}。请查看 README「升级 xterm.js」。`,
       );
     }
@@ -208,7 +208,7 @@ export class XtermTerminal {
         fitAddon = new FitAddon();
         term.loadAddon(fitAddon);
       } catch (err) {
-        console.warn('[capacitor-xtermjs] FitAddon 加载失败，自动 fit 已禁用:', err);
+        console.warn('[capacitor-xterm] FitAddon 加载失败，自动 fit 已禁用:', err);
         fitAddon = null;
       }
     }
@@ -259,7 +259,7 @@ export class XtermTerminal {
     try {
       this.fitAddon.fit();
     } catch (err) {
-      console.warn('[capacitor-xtermjs] fit failed:', err);
+      console.warn('[capacitor-xterm] fit failed:', err);
     }
     return this.getSize();
   }
@@ -271,6 +271,7 @@ export class XtermTerminal {
   }
 
   getSize(): TerminalSize {
+    if (this.disposed) return { cols: 0, rows: 0 };
     return { cols: this.term.cols, rows: this.term.rows };
   }
 
@@ -317,6 +318,7 @@ export class XtermTerminal {
   }
 
   getSelection(): string {
+    if (this.disposed) return '';
     return this.term.getSelection();
   }
 
@@ -364,7 +366,7 @@ export class XtermTerminal {
 
   /** 缓冲区总行数（含 scrollback 与屏幕行）。 */
   getBufferLineCount(): number {
-    return this.term.buffer.active.length;
+    return this.disposed ? 0 : this.term.buffer.active.length;
   }
 
   /**
@@ -449,30 +451,35 @@ export class XtermTerminal {
 
   /** 用户输入（键盘/粘贴）。返回的 dispose 用来取消订阅。 */
   onData(listener: (data: string) => void): () => void {
+    if (this.disposed) return () => {};
     const disposable = this.term.onData(listener);
     return () => disposable.dispose();
   }
 
   /** 终端尺寸变化（fit 或 `resize()` 触发）。 */
   onResize(listener: (size: TerminalSize) => void): () => void {
+    if (this.disposed) return () => {};
     const disposable = this.term.onResize(({ cols, rows }) => listener({ cols, rows }));
     return () => disposable.dispose();
   }
 
   /** 按键事件（可以拦截/自定义，例如把 F1 转成 Linux 的 `sendKey`）。 */
   onKey(listener: (event: KeyboardEvent) => void): () => void {
+    if (this.disposed) return () => {};
     const disposable = this.term.onKey(({ domEvent }) => listener(domEvent));
     return () => disposable.dispose();
   }
 
   /** 标题变化（`ESC ] 0;title BEL`）。 */
   onTitleChange(listener: (title: string) => void): () => void {
+    if (this.disposed) return () => {};
     const disposable = this.term.onTitleChange(listener);
     return () => disposable.dispose();
   }
 
   /** 选中文本变化。 */
   onSelectionChange(listener: () => void): () => void {
+    if (this.disposed) return () => {};
     const disposable = this.term.onSelectionChange(listener);
     return () => disposable.dispose();
   }
@@ -483,6 +490,7 @@ export class XtermTerminal {
    * @returns 实际复制的文本（没有选中时为空串）。
    */
   async copySelection(): Promise<string> {
+    if (this.disposed) return '';
     const text = this.term.getSelection();
     if (!text) {
       return '';
@@ -533,6 +541,7 @@ export class XtermTerminal {
    * @returns 实际粘贴的文本。
    */
   async paste(): Promise<string> {
+    if (this.disposed) return '';
     const { text } = await XtermNative.readClipboard();
     if (text) {
       this.term.paste(text);
@@ -662,6 +671,7 @@ export class XtermTerminal {
     }
     if (this.windowResizeHandler) {
       window.removeEventListener('resize', this.windowResizeHandler);
+      window.visualViewport?.removeEventListener('resize', this.windowResizeHandler);
       this.windowResizeHandler = null;
     }
     try {
@@ -695,11 +705,11 @@ export class XtermTerminal {
       try {
         handler(error);
       } catch (err) {
-        console.error('[capacitor-xtermjs] onInputError threw:', err);
+        console.error('[capacitor-xterm] onInputError threw:', err);
       }
       return;
     }
-    console.warn('[capacitor-xtermjs] input write failed:', error);
+    console.warn('[capacitor-xterm] input write failed:', error);
   }
 
   private scheduleFit(): void {

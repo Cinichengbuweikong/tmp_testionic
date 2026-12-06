@@ -40,7 +40,7 @@
     "capacitor-set-force-dark": "file:plugins/capacitor-set-force-dark",
     "capacitor-system-info": "file:plugins/capacitor-system-info",
     "capacitor-webview-to-edge": "file:plugins/capacitor-webview-to-edge",
-    "capacitor-xtermjs": "file:plugins/capacitor-xtermjs",
+    "capacitor-xterm": "file:plugins/capacitor-xterm",
     "vue": "^2.7.7",
     "vue-router": "^3.5.4"
   },

@@ -1,5 +1,5 @@
 {
-  "name": "capacitor-xtermjs",
+  "name": "capacitor-xterm",
   "version": "0.1.0",
   "description": "在 Capacitor App 里使用 xterm.js：把 xterm 终端 + FitAddon 封装成一套简单 API，并提供终端场景需要的原生能力（剪贴板、常亮屏、触感反馈、外部链接）。可直接接 capacitor-linux 的原始控制台输出。",
   "main": "dist/esm/index.js",

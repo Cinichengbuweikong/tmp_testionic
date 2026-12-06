@@ -1,4 +1,4 @@
-# capacitor-xtermjs
+# capacitor-xterm
 
 在 **Capacitor App** 里使用 [xterm.js](https://xtermjs.org/)：把 xterm 终端 + FitAddon 封装成一套
 简单 API，并补上终端场景真正需要、但 WebView 做不好的原生能力（剪贴板、常亮屏、触感反馈、
@@ -7,7 +7,7 @@
 它本身**不实现终端协议**——终端在 WebView 里由 xterm.js 渲染；插件做的是"接线 + 便利封装"：
 
 ```ts
-import { Xterm } from 'capacitor-xtermjs';
+import { Xterm } from 'capacitor-xterm';
 
 const term = Xterm.createTerminal({ container: '#terminal', theme: 'dark' });
 term.write('hello\r\n');
@@ -31,7 +31,7 @@ await conn.detach();
 ## 1. 安装
 
 ```bash
-npm install ./plugins/capacitor-xtermjs
+npm install ./plugins/capacitor-xterm
 npx cap sync android   # iOS 用：npx cap sync ios
 ```
 
@@ -174,7 +174,7 @@ await conn.detach();   // 双向解绑（幂等）
 
 ```ts
 import { Linux } from 'capacitor-linux';
-import { Xterm, crlfToLf } from 'capacitor-xtermjs';
+import { Xterm, crlfToLf } from 'capacitor-xterm';
 
 const term = Xterm.createTerminal({ container: '#terminal', theme: 'dark' });
 
@@ -250,7 +250,7 @@ term.connect({
 xterm 的大版本会动 API（例如 5 → 6 改过尺寸/渲染实现）。封装只依赖公开 API，但**每次升级都要
 显式验证**，不要只改版本号：
 
-1. 在 `plugins/capacitor-xtermjs` 下安装新版本，并**同时**更新：
+1. 在 `plugins/capacitor-xterm` 下安装新版本，并**同时**更新：
    - `package.json` 的 `devDependencies`（本地构建用的确切版本）
    - `package.json` 的 `peerDependencies`（对外声明范围）
    - `src/compat.ts` 的 `XTERM_SUPPORTED_RANGE` / `XTERM_ADDON_FIT_SUPPORTED_RANGE`
@@ -319,14 +319,14 @@ VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=xterm npm run build
 # App 启动后自动跑，结果在 logcat / 控制台的 PLUGIN_XTERM 与 PLUGIN_AUTOTEST_RESULT
 ```
 
-探针覆盖 14 项：兼容性、创建/fit、ANSI+中文、onData、缓冲区文本、按行选中、connect 输出/输入/解绑、
-nativeBridge、剪贴板写、copyBuffer、常亮、非法 URL 拒绝。Web 的剪贴板/copyBuffer/常亮在无用户手势时
-会记为 skip，不计失败；Android/iOS 要求真实通过。
+探针覆盖 15 项：兼容性、创建/fit、ANSI+中文、onData、缓冲区文本、可见区域视图、按行选中、
+connect 输出/输入/解绑、nativeBridge、剪贴板写、copyBuffer、常亮、非法 URL 拒绝。Web 的
+剪贴板/copyBuffer/常亮在无用户手势时会记为 skip，不计失败；Android/iOS 要求真实通过。
 
 ## 7. 目录结构
 
 ```
-capacitor-xtermjs/
+capacitor-xterm/
 ├─ package.json           # peerDependencies（xterm/addon-fit）+ capacitor 字段
 ├─ tsconfig.json
 ├─ Package.swift          # iOS SPM
@@ -339,7 +339,7 @@ capacitor-xtermjs/
 │  ├─ themes.ts           # dark/light/solarized-dark/linux
 │  ├─ compat.ts           # 版本范围 + 运行时 API 检查
 │  └─ index.ts            # 对外出口：Xterm 门面 + 类型
-├─ android/src/main/java/capacitorxtermjs/XtermPlugin.java
+├─ android/src/main/java/capacitorxterm/XtermPlugin.java
 └─ ios/Sources/XtermPlugin/XtermPlugin.swift
 ```
 

@@ -66,7 +66,7 @@
 <script>
 import { Capacitor } from '@capacitor/core';
 import { Linux } from 'capacitor-linux';
-import { Xterm, crlfToLf } from 'capacitor-xtermjs';
+import { Xterm, crlfToLf } from 'capacitor-xterm';
 
 /**
  * Linux 终端页：**原始输出 + xterm**，不在这条链路上做任何过滤。
@@ -407,6 +407,7 @@ export default {
     },
     clearScreen() {
       if (this.term) this.term.clear();
+      this.hasSelection = false;
     },
     async copySelection() {
       if (!this.term) return;
@@ -421,7 +422,9 @@ export default {
       if (!this.term) return;
       try {
         const r = await this.term.copyVisible();
-        this.termHint(r.copied ? `已复制可见区域 ${r.length} 字符` : '可见区域没有内容');
+        if (!r.length) this.termHint('可见区域没有内容');
+        else if (!r.copied) this.termHint('复制失败：剪贴板不可用');
+        else this.termHint(`已复制可见区域 ${r.length} 字符`);
       } catch (err) {
         this.termHint('复制失败：' + this.errText(err));
       }
@@ -430,15 +433,12 @@ export default {
       if (!this.term) return;
       try {
         const r = await this.term.copyAll();
-        this.termHint(r.copied ? `已复制全部 ${r.length} 字符` : '终端没有内容');
+        if (!r.length) this.termHint('终端没有内容');
+        else if (!r.copied) this.termHint('复制失败：剪贴板不可用');
+        else this.termHint(`已复制全部 ${r.length} 字符`);
       } catch (err) {
         this.termHint('复制失败：' + this.errText(err));
       }
-    },
-    focusInput() {
-      this.$nextTick(() => {
-        if (this.$refs.cmdInput && this.running) this.$refs.cmdInput.focus();
-      });
     },
     /** 发送命令/按键后，焦点回到终端。 */
     focusAfterSend() {

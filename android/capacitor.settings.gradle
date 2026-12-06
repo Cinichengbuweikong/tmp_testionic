@@ -65,5 +65,5 @@ project(':capacitor-system-info').projectDir = new File('../plugins/capacitor-sy
 include ':capacitor-webview-to-edge'
 project(':capacitor-webview-to-edge').projectDir = new File('../plugins/capacitor-webview-to-edge/android')
 
-include ':capacitor-xtermjs'
-project(':capacitor-xtermjs').projectDir = new File('../plugins/capacitor-xtermjs/android')
+include ':capacitor-xterm'
+project(':capacitor-xterm').projectDir = new File('../plugins/capacitor-xterm/android')
