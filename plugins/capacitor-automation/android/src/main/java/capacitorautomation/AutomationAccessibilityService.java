@@ -280,14 +280,63 @@ public class AutomationAccessibilityService extends AccessibilityService {
         return dispatchGesture(gesture, null, null);
     }
 
+    public String editableText() {
+        AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (focused == null) {
+            focused = findFocusedEditable(getRootInActiveWindow(), 0);
+        }
+        if (focused == null) {
+            focused = findFirstEditable(getRootInActiveWindow(), 0);
+        }
+        if (focused == null) return null;
+        CharSequence text = focused.getText();
+        return text == null ? "" : text.toString();
+    }
+
     public boolean setText(String text) {
         AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (focused == null) {
+            focused = findFocusedEditable(getRootInActiveWindow(), 0);
+        }
+        if (focused == null) {
+            // WebView / 部分自绘输入框不会把 FOCUS_INPUT 暴露出来：
+            // 退而求其次，找当前可见的第一个 editable 节点并先聚焦。
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            focused = findFirstEditable(root, 0);
+            if (focused != null) {
+                focused.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            }
+        }
         if (focused == null) {
             return false;
         }
         android.os.Bundle args = new android.os.Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         return focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+    }
+
+    private AccessibilityNodeInfo findFocusedEditable(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 80) return null;
+        if (node.isEditable() && node.isFocused() && node.isVisibleToUser()) {
+            return node;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo result = findFocusedEditable(node.getChild(i), depth + 1);
+            if (result != null) return result;
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findFirstEditable(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 80) return null;
+        if (node.isEditable() && node.isVisibleToUser()) {
+            return node;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo result = findFirstEditable(node.getChild(i), depth + 1);
+            if (result != null) return result;
+        }
+        return null;
     }
 
     public boolean globalAction(String name) {

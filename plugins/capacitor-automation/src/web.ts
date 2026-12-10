@@ -19,6 +19,7 @@ import type {
   SwipeOptions,
   TapOptions,
   TextOptions,
+  TextResult,
 } from './definitions';
 
 /** Web 只提供“不可用”的明确错误，不模拟自动化。 */
@@ -80,7 +81,7 @@ export class AutomationWeb extends WebPlugin implements AutomationPlugin {
   async longPress(_options: LongPressOptions): Promise<void> {
     this.unsupported();
   }
-  async text(_options: TextOptions): Promise<{ ok: boolean }> {
+  async text(_options: TextOptions): Promise<TextResult> {
     this.unsupported();
   }
   async key(_options: KeyOptions): Promise<{ backend: KeyInjectionBackend }> {

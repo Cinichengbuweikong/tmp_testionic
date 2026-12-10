@@ -114,6 +114,12 @@ export interface TextOptions {
   text: string;
 }
 
+/** 文本输入结果。 */
+export interface TextResult {
+  ok: boolean;
+  backend?: 'accessibility' | 'root' | 'shizuku';
+}
+
 /** 特殊按键参数。 */
 export interface KeyOptions {
   /** 例如 back/home/recents/enter/tab/escape/ctrl+c/f1。 */
@@ -192,7 +198,7 @@ export interface AutomationPlugin {
   tapOn(options: FindOptions): Promise<{ tapped: boolean; node?: AutomationNode }>;
   swipe(options: SwipeOptions): Promise<void>;
   longPress(options: LongPressOptions): Promise<void>;
-  text(options: TextOptions): Promise<{ ok: boolean }>;
+  text(options: TextOptions): Promise<TextResult>;
   key(options: KeyOptions): Promise<{ backend: KeyInjectionBackend }>;
 
   screenshot(options?: { format?: 'png' }): Promise<AutomationScreenshot>;

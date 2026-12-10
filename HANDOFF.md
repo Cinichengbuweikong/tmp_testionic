@@ -39,7 +39,9 @@ adb shell appops set com.myapp.testionic SYSTEM_ALERT_WINDOW allow
 
 **已实测**：`dumpTree` 找到 WebView 按钮；`tapOn({text:'刷新能力'})` 返回 tapped:true；
 `screenshot` 1080×2400；OCR 547 字符/15 blocks；`key home` 回到 Launcher；
-`emergencyStop` API 后 `tap` 返回 EMERGENCY_STOPPED；实体音量组合急停成功。
+`emergencyStop` API 后 `tap` 返回 EMERGENCY_STOPPED；实体音量组合急停成功；
+`text` 在 WebView 输入框（ACTION_SET_TEXT 不支持）回退 root `input text`，先清空再写入，
+`find({text:'TEXT_OK'})` 能读回新值；root/Shizuku shell 均返回 uid=0。
 
 **注意/限制**：API 29 截屏依赖 root/Shizuku；`FLAG_SECURE` 黑屏；游戏/Canvas 树可能为空；
 Google Play 对无障碍自动化审核严格（建议企业/侧载）；Android 13+ 侧载需允许“受限设置”。

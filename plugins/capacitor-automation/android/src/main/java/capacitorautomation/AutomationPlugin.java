@@ -261,9 +261,15 @@ public class AutomationPlugin extends Plugin {
                     }
                     android.view.accessibility.AccessibilityNodeInfo node =
                         nodes.get(Math.max(0, Math.min(index, nodes.size() - 1)));
-                    boolean tapped = service.tapNode(node);
-                    result.put("tapped", tapped);
                     AutomationAccessibilityService.AutomationNodeInfo info = service.nodeInfo(node);
+                    boolean tapped = service.tapNode(node);
+                    if (!tapped && info != null) {
+                        tapped = privilegedTap(
+                            info.bounds.centerX(),
+                            info.bounds.centerY()
+                        );
+                    }
+                    result.put("tapped", tapped);
                     if (info != null) result.put("node", info.toJson());
                     return result;
                 }, 8000);
@@ -327,8 +333,41 @@ public class AutomationPlugin extends Plugin {
         executor.execute(() -> {
             try {
                 boolean ok = withService(service -> service.setText(value), 5000);
+                String backend = ok ? "accessibility" : "";
+                if (!ok) {
+                    // WebView/自绘输入框有时不支持 ACTION_SET_TEXT：退回 root/Shizuku 的 input text。
+                    // 先按 End + Backspace 清掉已有文本，避免 input text 变成追加。
+                    String current = null;
+                    try {
+                        current = withService(service -> service.editableText(), 3000);
+                    } catch (Throwable ignored) {
+                        // 无法读取时直接尝试追加
+                    }
+                    StringBuilder command = new StringBuilder();
+                    // WebView 不会可靠地暴露 FOCUS_INPUT，无法知道当前输入框文本长度；
+                    // 固定发送足够多的 Backspace，确保清空当前焦点输入框（不会影响其它窗口）。
+                    command.append("input keyevent 123;");
+                    int deletes = 40;
+                    if (current != null && current.length() > 0) {
+                        deletes = Math.min(60, current.length() + 8);
+                    }
+                    for (int i = 0; i < deletes; i++) {
+                        command.append("input keyevent 67;");
+                    }
+                    String escaped = value.replace("'", "'\\''").replace(" ", "%s");
+                    command.append("input text '").append(escaped).append("'");
+                    String cmd = command.toString();
+                    if (RootShell.isAvailable()) {
+                        ok = RootShell.exec(cmd, 25000).code == 0;
+                        if (ok) backend = "root";
+                    } else if (ShizukuShell.isAuthorized()) {
+                        ok = ShizukuShell.exec(cmd, 25000).code == 0;
+                        if (ok) backend = "shizuku";
+                    }
+                }
                 JSObject out = new JSObject();
                 out.put("ok", ok);
+                if (ok) out.put("backend", backend);
                 call.resolve(out);
             } catch (Throwable error) {
                 call.reject("TEXT_FAILED: " + error.getMessage(), String.valueOf(error.getMessage()));

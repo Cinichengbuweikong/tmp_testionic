@@ -139,7 +139,7 @@ await Automation.longPress({ x: 540, y: 1200, durationMs: 700 });
 ### 文本/按键
 
 ```ts
-await Automation.text({ text: 'hello' }); // 当前焦点输入框 ACTION_SET_TEXT
+await Automation.text({ text: 'hello' }); // 当前焦点输入框；优先 ACTION_SET_TEXT
 await Automation.key({ name: 'home' });
 await Automation.key({ name: 'back' });
 await Automation.key({ name: 'enter' });
@@ -151,6 +151,7 @@ key 名称：`back/home/recents/notifications/enter/tab/escape/space/backspace/d
 - `back/home/recents/notifications` 优先走无障碍 `performGlobalAction`；
 - 其他键走 root/Shizuku `input keyevent`；
 - 返回 `{backend}` 告诉实际使用的后端。
+- `text()` 对 WebView/自绘输入框会回退到 root/Shizuku `input text`：先 End + Backspace 清空当前输入框再输入（原生输入框优先 `ACTION_SET_TEXT`，直接替换）。
 
 ### 截屏 / OCR
 
