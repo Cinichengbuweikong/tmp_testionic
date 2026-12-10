@@ -32,6 +32,7 @@
             申请 Shizuku
           </button>
           <button class="btn" @click="checkRoot">检测 root</button>
+          <button class="btn" @click="toggleKeepalive">{{ keepalive ? '停止后台保活' : '后台保活' }}</button>
         </div>
         <p class="hint">急停：同时按住 <b>音量上 + 音量下</b> 1.5 秒；急停后所有 API 返回 EMERGENCY_STOPPED。</p>
       </section>
@@ -104,6 +105,7 @@
 
 <script>
 import { Automation } from 'capacitor-automation';
+import { BackgroundKeepalive } from 'capacitor-background-keepalive';
 
 export default {
   name: 'AutomationPlayground',
@@ -123,6 +125,7 @@ export default {
         sdkInt: 0,
       },
       stopped: false,
+      keepalive: false,
       selectorText: '',
       selectorId: '',
       treeCount: 0,
@@ -175,6 +178,29 @@ export default {
       const r = await Automation.isRootAvailable().catch((e) => ({ available: false, error: this.errText(e) }));
       this.toast(r.available ? 'root 可用' : 'root 不可用：' + (r.error || ''));
       await this.refresh();
+    },
+    async toggleKeepalive() {
+      try {
+        if (this.keepalive) {
+          await BackgroundKeepalive.stop();
+          this.keepalive = false;
+          this.toast('已停止后台保活');
+        } else {
+          const st = await BackgroundKeepalive.start({
+            mode: 'auto',
+            keepScreenOn: true,
+            notification: {
+              title: 'Android 自动化',
+              text: '保持脚本运行',
+              subText: 'capacitor-automation',
+            },
+          });
+          this.keepalive = !!st.running;
+          this.toast(this.keepalive ? '后台保活已启动（前台服务）' : '后台保活启动失败');
+        }
+      } catch (err) {
+        this.toast('后台保活失败：' + this.errText(err));
+      }
     },
     async dumpTree() {
       try {

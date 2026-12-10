@@ -43,6 +43,13 @@ adb shell appops set com.myapp.testionic SYSTEM_ALERT_WINDOW allow
 `text` 在 WebView 输入框（ACTION_SET_TEXT 不支持）回退 root `input text`，先清空再写入，
 `find({text:'TEXT_OK'})` 能读回新值；root/Shizuku shell 均返回 uid=0。
 
+**2026-12-10 复测补充**：从桌面抽屉上滑、OCR 点击 AcFun 图标进入，搜索「美食」、视频 tab、
+滚动后进入第三个视频、播放 5s、发弹幕「赞」、暂停、Home、最近任务左右滑删除 AcFun，均完成。
+OCR 改为复用 recognizer、`screencap` raw RGBA、可裁剪 `region`/`maxWidth`；实测
+`maxWidth:540` 全屏约 0.55–0.83s（截图 0.25–0.48s + OCR 0.29–0.55s）。
+`capacitor-background-keepalive` 可正常启动前台服务并显示常驻通知；实测后台仍可调用
+插件 OCR/点击，但 WebView JS 定时器会被节流（约 1/3），长任务仍建议原生队列。
+
 **注意/限制**：API 29 截屏依赖 root/Shizuku；`FLAG_SECURE` 黑屏；游戏/Canvas 树可能为空；
 Google Play 对无障碍自动化审核严格（建议企业/侧载）；Android 13+ 侧载需允许“受限设置”。
 

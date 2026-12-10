@@ -25,6 +25,7 @@ import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
 
 import org.json.JSONArray;
@@ -33,6 +34,8 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -51,6 +54,8 @@ public class AutomationPlugin extends Plugin {
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private static final Object OCR_LOCK = new Object();
+    private static volatile TextRecognizer OCR_CLIENT;
     private final Runnable emergencyListener = () -> {
         JSObject event = new JSObject();
         event.put("stopped", true);
@@ -465,25 +470,51 @@ public class AutomationPlugin extends Plugin {
     public void ocr(PluginCall call) {
         if (blocked(call)) return;
         final String base64 = call.getString("base64");
+        final int maxWidth = Math.max(240, call.getInt("maxWidth", 540));
+        final JSObject region = call.getObject("region");
         executor.execute(() -> {
+            long started = System.currentTimeMillis();
+            long screenshotMs = 0;
             try {
                 Bitmap bitmap;
                 if (base64 != null && !base64.isEmpty()) {
                     byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
                     bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                 } else {
-                    JSObject shot = captureScreen();
-                    byte[] bytes = Base64.decode(shot.getString("base64"), Base64.DEFAULT);
-                    bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    Captured captured = captureBitmap();
+                    screenshotMs = System.currentTimeMillis() - started;
+                    bitmap = captured.bitmap;
                 }
                 if (bitmap == null) {
                     throw new IllegalStateException("图片解码失败");
                 }
-                Text result = Tasks.await(
-                    TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build())
-                        .process(InputImage.fromBitmap(bitmap, 0)),
-                    30,
-                    TimeUnit.SECONDS);
+                int offsetX = 0;
+                int offsetY = 0;
+                if (region != null) {
+                    int x = Math.max(0, region.getInteger("x", 0));
+                    int y = Math.max(0, region.getInteger("y", 0));
+                    int w = Math.max(1, Math.min(bitmap.getWidth() - x, region.getInteger("width", bitmap.getWidth())));
+                    int h = Math.max(1, Math.min(bitmap.getHeight() - y, region.getInteger("height", bitmap.getHeight())));
+                    bitmap = Bitmap.createBitmap(bitmap, x, y, w, h);
+                    offsetX = x;
+                    offsetY = y;
+                }
+                float scale = 1f;
+                if (bitmap.getWidth() > maxWidth) {
+                    scale = maxWidth / (float) bitmap.getWidth();
+                    int targetHeight = Math.max(1, Math.round(bitmap.getHeight() * scale));
+                    bitmap = Bitmap.createScaledBitmap(bitmap, maxWidth, targetHeight, true);
+                }
+                long ocrStart = System.currentTimeMillis();
+                Text result;
+                synchronized (OCR_LOCK) {
+                    result = Tasks.await(
+                        recognizer().process(InputImage.fromBitmap(bitmap, 0)),
+                        30,
+                        TimeUnit.SECONDS
+                    );
+                }
+                long ocrMs = System.currentTimeMillis() - ocrStart;
                 JSArray blocks = new JSArray();
                 for (Text.TextBlock block : result.getTextBlocks()) {
                     Rect bounds = block.getBoundingBox();
@@ -491,17 +522,23 @@ public class AutomationPlugin extends Plugin {
                     JSObject b = new JSObject();
                     b.put("text", block.getText());
                     JSObject box = new JSObject();
-                    box.put("x", bounds.left);
-                    box.put("y", bounds.top);
-                    box.put("width", bounds.width());
-                    box.put("height", bounds.height());
+                    box.put("x", offsetX + Math.round(bounds.left / scale));
+                    box.put("y", offsetY + Math.round(bounds.top / scale));
+                    box.put("width", Math.max(1, Math.round(bounds.width() / scale)));
+                    box.put("height", Math.max(1, Math.round(bounds.height() / scale)));
                     b.put("bounds", box);
                     b.put("confidence", 1.0);
                     blocks.put(b);
                 }
+                JSObject timing = new JSObject();
+                timing.put("screenshotMs", screenshotMs);
+                timing.put("ocrMs", ocrMs);
+                timing.put("totalMs", System.currentTimeMillis() - started);
+                timing.put("scale", scale);
                 JSObject out = new JSObject();
                 out.put("text", result.getText());
                 out.put("blocks", blocks);
+                out.put("timings", timing);
                 call.resolve(out);
             } catch (Throwable error) {
                 call.reject("OCR_FAILED: " + error.getMessage(), String.valueOf(error.getMessage()));
@@ -531,6 +568,20 @@ public class AutomationPlugin extends Plugin {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    private static TextRecognizer recognizer() {
+        TextRecognizer client = OCR_CLIENT;
+        if (client == null) {
+            synchronized (OCR_LOCK) {
+                client = OCR_CLIENT;
+                if (client == null) {
+                    client = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
+                    OCR_CLIENT = client;
+                }
+            }
+        }
+        return client;
+    }
 
     private boolean blocked(PluginCall call) {
         if (EmergencyStop.isStopped()) {
@@ -678,25 +729,61 @@ public class AutomationPlugin extends Plugin {
     }
 
     private JSObject captureScreen() throws Exception {
-        File file = new File(getContext().getCacheDir(), "automation-screen.png");
-        if (file.exists() && !file.delete()) {
-            file = new File(getContext().getCacheDir(), "automation-screen-" + System.nanoTime() + ".png");
+        Captured captured = captureBitmap();
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        captured.bitmap.compress(Bitmap.CompressFormat.PNG, 100, png);
+        byte[] bytes = png.toByteArray();
+        JSObject out = new JSObject();
+        out.put("format", "png");
+        out.put("width", captured.bitmap.getWidth());
+        out.put("height", captured.bitmap.getHeight());
+        out.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+        out.put("path", captured.path);
+        return out;
+    }
+
+    private static final class Captured {
+        final Bitmap bitmap;
+        final String path;
+
+        Captured(Bitmap bitmap, String path) {
+            this.bitmap = bitmap;
+            this.path = path;
         }
+    }
+
+    /**
+     * 直接读取 screencap 的 raw RGBA，避免 PNG 编码/解码开销。
+     * raw 头是 12 字节小端：width, height, format，后面是 width*height*4。
+     */
+    private Captured captureBitmap() throws Exception {
+        File raw = new File(getContext().getCacheDir(), "automation-screen.raw");
+        int rawCode = runPrivileged("screencap " + raw.getAbsolutePath(), 10000);
+        if (rawCode == 0 && raw.exists() && raw.length() > 12) {
+            byte[] bytes = readFile(raw);
+            ByteBuffer header = ByteBuffer.wrap(bytes, 0, 12).order(ByteOrder.LITTLE_ENDIAN);
+            int width = header.getInt();
+            int height = header.getInt();
+            int format = header.getInt();
+            long pixels = (long) width * height * 4L;
+            if (width > 0 && height > 0 && format > 0 && bytes.length >= 12 + pixels) {
+                Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                ByteBuffer data = ByteBuffer.wrap(bytes, 12, (int) pixels);
+                bitmap.copyPixelsFromBuffer(data);
+                return new Captured(bitmap, raw.getAbsolutePath());
+            }
+        }
+        // raw 不可用时退回 PNG。
+        File file = new File(getContext().getCacheDir(), "automation-screen.png");
         int code = runPrivileged("screencap -p " + file.getAbsolutePath(), 12000);
         if (code != 0 || !file.exists() || file.length() == 0) {
             throw new IllegalStateException("截屏失败：需要 root 或已授权的 Shizuku");
         }
-        byte[] bytes = readFile(file);
-        BitmapFactory.Options options = new BitmapFactory.Options();
-        options.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-        JSObject out = new JSObject();
-        out.put("format", "png");
-        out.put("width", options.outWidth);
-        out.put("height", options.outHeight);
-        out.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
-        out.put("path", file.getAbsolutePath());
-        return out;
+        Bitmap bitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
+        if (bitmap == null) {
+            throw new IllegalStateException("截屏 PNG 解码失败");
+        }
+        return new Captured(bitmap, file.getAbsolutePath());
     }
 
     private static byte[] readFile(File file) throws Exception {

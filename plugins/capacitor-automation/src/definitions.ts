@@ -141,8 +141,20 @@ export interface AutomationScreenshot {
 export interface OcrOptions {
   base64?: string;
   path?: string;
+  /** 只识别屏幕上的这个区域（屏幕像素），可显著减少 OCR 时间。 */
+  region?: AutomationBounds;
+  /** 缩放后的最大宽度，默认 540；越小越快、越小字越容易丢。 */
+  maxWidth?: number;
   /** 目前 ML Kit 中文模型同时支持中英文；保留字段。 */
   languages?: string[];
+}
+
+/** OCR 各阶段耗时（ms），用于调优。 */
+export interface OcrTimings {
+  screenshotMs: number;
+  ocrMs: number;
+  totalMs: number;
+  scale: number;
 }
 
 /** 一段 OCR 文字及其屏幕坐标。 */
@@ -156,6 +168,7 @@ export interface OcrBlock {
 export interface OcrResult {
   text: string;
   blocks: OcrBlock[];
+  timings?: OcrTimings;
 }
 
 /** 执行 shell 命令的参数。 */

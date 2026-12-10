@@ -65,7 +65,6 @@ await Automation.requestShizukuPermission(); // 弹 Shizuku 授权
 授权后 `getCapabilities()` 里 `shizukuAuthorized: true`。
 
 ## 4. 急停（重要）
-
 **实体键：同时按住音量上 + 音量下 1.5 秒。**
 
 - 由无障碍服务的 `canRequestFilterKeyEvents` 接收；
@@ -160,11 +159,21 @@ const shot = await Automation.screenshot();
 // {format:'png', width, height, base64, path}
 // 可直接拼 data:image/png;base64,...
 
-const ocr = await Automation.ocr(); // 不传图片 = 截当前屏幕
-// {text, blocks:[{text,bounds,confidence}]}
+const ocr = await Automation.ocr({
+  // 可选：只识别某个屏幕区域，减少 OCR 时间
+  region: { x: 0, y: 0, width: 1080, height: 600 },
+  // 可选：缩放最大宽度，默认 540；越小越快
+  maxWidth: 540,
+});
+// {text, blocks:[{text,bounds,confidence}], timings:{screenshotMs,ocrMs,totalMs,scale}}
 ```
 
-OCR 使用 ML Kit 中文模型，首次识别可能需要下载模型；之后离线可用。
+OCR 使用 ML Kit 中文模型，首次识别可能需要下载模型；之后离线可用。识别器会复用，
+连续 OCR 不会重复初始化模型；`screenshot` 走 `screencap` raw RGBA，避免 PNG 编解码。
+
+**速度参考（Redmi K30S / Android 10）**：1080×2400 全屏默认 `maxWidth:540` 约
+0.55–0.85s（截图 ~0.3–0.5s + OCR ~0.3–0.55s）。需要快速操作时优先用
+`dumpTree/find/tapOn`（无障碍树，毫秒级），OCR 只用于识别树里没有的文字/截图内容。
 
 ### shell
 
@@ -192,6 +201,30 @@ Automation.addListener('emergencyStop', (e) => {
   // e.stopped = true, e.reason = 'volume-up+volume-down'
 });
 ```
+
+## 5.1 与 capacitor-background-keepalive 配合
+
+本 App 已内置 `capacitor-background-keepalive`。从自动化页点「后台保活」，或：
+
+```ts
+import { BackgroundKeepalive } from 'capacitor-background-keepalive';
+
+const st = await BackgroundKeepalive.start({
+  mode: 'auto',
+  keepScreenOn: true,
+  notification: {
+    title: 'Android 自动化',
+    text: '保持脚本运行',
+    subText: 'capacitor-automation',
+  },
+});
+// st.running=true, st.notificationVisible=true
+```
+
+Android 会显示一条低优先级常驻通知（可能在通知栏「静音通知」里）。它能让进程保持
+前台服务优先级，实测切到 ACFun 后插件 API/OCR 仍可调用；但 WebView 的 JS 定时器在
+后台仍可能被系统节流（实测约为前台速度的 1/3），长时间无人值守建议把循环放进原生
+任务/前台服务，而不是依赖 JS `setInterval`。
 
 ## 6. 示例
 
