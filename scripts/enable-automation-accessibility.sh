@@ -1,0 +1,2 @@
+settings put secure enabled_accessibility_services com.myapp.testionic/capacitorautomation.AutomationAccessibilityService
+settings put secure accessibility_enabled 1

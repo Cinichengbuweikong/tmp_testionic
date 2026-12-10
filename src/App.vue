@@ -11,7 +11,8 @@ export default {
       return (
         this.$route.name === 'python-playground' ||
         this.$route.name === 'terminal-playground' ||
-        this.$route.name === 'xterm-playground'
+        this.$route.name === 'xterm-playground' ||
+        this.$route.name === 'automation-playground'
       );
     },
   },
@@ -43,6 +44,7 @@ export default {
           <router-link to="/python">Python</router-link>
           <router-link to="/terminal">Terminal</router-link>
           <router-link to="/xterm">Xterm</router-link>
+          <router-link to="/automation">Automation</router-link>
           <router-link to="/plugin-test">Plugin Test</router-link>
           <router-link to="/about">About</router-link>
         </nav>

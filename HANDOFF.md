@@ -1,9 +1,49 @@
-# HANDOFF（最新交接，2026-12-06 15:20 CST）
+# HANDOFF（最新交接，2026-12-10 22:20 CST）
 
 > **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
 > 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
 > 当前事实：**原生只发原始字节；纯文本由调用方用 `capacitor-linux/utils` 的 `ansiStrip`
 > 自行过滤；xterm 插件用通用 `connect()` 接线**。若与各插件 README 冲突，以本节 + README 为准。
+
+## 2026-12-10：Android 自动化插件 capacitor-automation
+
+新增 `plugins/capacitor-automation`，**只实现 Android**（iOS 为 21 方法 stub，统一
+`UNSUPPORTED_PLATFORM`），真机 Redmi K30S / Android 10 / API 29 已验证：
+
+- **控件树**：`dumpTree` / `find`（text/id/description/className、bounds、clickable）；
+- **动作**：`tap` / `tapOn` / `swipe` / `longPress` / `text` / `key`
+  （back/home/recents 走无障碍 global action，其余走 root/Shizuku `input keyevent`）；
+- **截屏 + OCR**：API 29 用 root/Shizuku `screencap`，ML Kit 中文模型离线 OCR（blocks/bounds）；
+- **特权 shell**：`shell({command,backend:'auto'|'root'|'shizuku',timeoutMs})`
+  返回 `{code,stdout,stderr,backend,timedOut}`；root 和 Shizuku 都实测返回 uid=0；
+- **全局急停**：无障碍 `canRequestFilterKeyEvents` 捕获 **音量上+音量下同时按住 1.5 秒**；
+  触发后所有 API 返回 `EMERGENCY_STOPPED`，root/Shizuku 子进程被销毁；`resetEmergencyStop()`
+  恢复。已用 `sendevent` 真机验证 `isEmergencyStopped() === true`；
+- **测试页**：`/#/automation`（`AutomationPlayground.vue`）覆盖权限、树、点击、手势、按键、
+  截屏/OCR、shell、急停；
+- 依赖：`dev.rikka.shizuku:api:12.2.0` / `provider:12.2.0`（12 的 `Shizuku.newProcess` 是 public，
+  13 改私有；本机 Shizuku server 13 + api 12 实测可用），ML Kit `text-recognition-chinese:16.0.1`。
+
+权限/开发机初始化：
+
+```bash
+# 无障碍（更新 App 后 MIUI 可能重置，重跑）
+adb shell settings put secure enabled_accessibility_services \
+  com.myapp.testionic/capacitorautomation.AutomationAccessibilityService
+adb shell settings put secure accessibility_enabled 1
+# 悬浮窗
+adb shell appops set com.myapp.testionic SYSTEM_ALERT_WINDOW allow
+# Shizuku：App 内调用 requestShizukuPermission()，或点系统弹窗「始终允许」
+# root：Magisk 授权 App；插件自动探测 /sbin/su 等路径
+```
+
+**已实测**：`dumpTree` 找到 WebView 按钮；`tapOn({text:'刷新能力'})` 返回 tapped:true；
+`screenshot` 1080×2400；OCR 547 字符/15 blocks；`key home` 回到 Launcher；
+`emergencyStop` API 后 `tap` 返回 EMERGENCY_STOPPED；实体音量组合急停成功。
+
+**注意/限制**：API 29 截屏依赖 root/Shizuku；`FLAG_SECURE` 黑屏；游戏/Canvas 树可能为空；
+Google Play 对无障碍自动化审核严格（建议企业/侧载）；Android 13+ 侧载需允许“受限设置”。
+
 
 ## 2026-12-06：原生只发原始输出 + 新插件 capacitor-xterm
 

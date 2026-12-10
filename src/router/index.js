@@ -34,6 +34,11 @@ const router = new VueRouter({
       component: () => import('../views/XtermPlayground.vue')
     },
     {
+      path: '/automation',
+      name: 'automation-playground',
+      component: () => import('../views/AutomationPlayground.vue')
+    },
+    {
       path: '/about',
       name: 'about',
       // route level code-splitting

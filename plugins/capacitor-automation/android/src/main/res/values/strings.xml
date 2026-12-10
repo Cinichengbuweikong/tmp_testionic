@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="automation_accessibility_label">Capacitor 自动化</string>
+    <string name="automation_accessibility_description">用于执行点击、滑动、读取当前界面控件与截屏 OCR。开启后可用音量上+音量下同时按住 1.5 秒急停。</string>
+</resources>

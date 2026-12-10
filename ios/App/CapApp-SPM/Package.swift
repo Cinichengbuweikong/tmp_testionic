@@ -13,6 +13,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", exact: "8.6.0"),
         .package(name: "CapacitorStatusBar", path: "../../../node_modules/@capacitor/status-bar"),
+        .package(name: "CapacitorAutomation", path: "../../../plugins/capacitor-automation"),
         .package(name: "CapacitorBackButton", path: "../../../plugins/capacitor-back-button"),
         .package(name: "CapacitorBackgroundKeepalive", path: "../../../plugins/capacitor-background-keepalive"),
         .package(name: "CapacitorCppBridge", path: "../../../plugins/capacitor-cpp-bridge"),
@@ -42,6 +43,7 @@ let package = Package(
                 .product(name: "Capacitor", package: "capacitor-swift-pm"),
                 .product(name: "Cordova", package: "capacitor-swift-pm"),
                 .product(name: "CapacitorStatusBar", package: "CapacitorStatusBar"),
+                .product(name: "CapacitorAutomation", package: "CapacitorAutomation"),
                 .product(name: "CapacitorBackButton", package: "CapacitorBackButton"),
                 .product(name: "CapacitorBackgroundKeepalive", package: "CapacitorBackgroundKeepalive"),
                 .product(name: "CapacitorCppBridge", package: "CapacitorCppBridge"),

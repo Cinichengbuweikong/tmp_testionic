@@ -29,6 +29,7 @@
 | [capacitor-python](./capacitor-python/) | ✅ 已验证（真机） | ✅ 本机模拟器 | ✅（Pyodide） | **原生 CPython 3.11**：Android=Chaquopy、iOS=Python-Apple-support、Web=Pyodide；会话句柄 + 流式 stdio + 阻塞 stdin + 编辑器 |
 | [capacitor-linux](./capacitor-linux/) | ✅ 已验证（真机，Android 7.0+/arm64） | ✅ 模拟器（iSH-ARM64；真机待回归） | ❌（明确不支持） | **离线 Linux 环境**：Android=QEMU TCG（独立进程、ram/disk）、iOS=iSH-ARM64（realfs、PTY shell）；exec/write/sendKey、9p/realfs 共享目录；原生只发原始字节，纯文本用 `capacitor-linux/utils` 的 `ansiStrip`；Android ≈+85MB |
 | [capacitor-xterm](./capacitor-xterm/) | ✅ 已验证（真机） | ✅ 静态检查（CI 编译待跑） | ✅（headless Chrome 自检） | **xterm.js 封装**：终端在 WebView 渲染（同步 `write`，不走桥）+ FitAddon 自动适配 + 主题/事件/剪贴板；通用 `connect({ output, input })` 可接任意数据源（Linux/Python/WebSocket…，插件本身不含专用适配器）；构建期检查 xterm 版本/API |
+| [capacitor-automation](./capacitor-automation/) | ✅ 真机（API 29，无障碍/root/Shizuku） | ❌ 占位（`UNSUPPORTED_PLATFORM`） | ❌ | **Android 无障碍自动化**：控件树/点击/滑动/全局按键/文本、root+Shizuku shell、截屏 + ML Kit OCR；音量上+下按住 1.5 秒全局急停；测试页 `/#/automation` |
 
 ## 新增插件的标准流程
 

@@ -1,0 +1,520 @@
+<template>
+  <div class="auto-page">
+    <header class="bar">
+      <h1>Android 自动化</h1>
+      <span class="chip" :class="stopped ? 'bad' : caps.accessibilityEnabled ? 'ok' : 'warn'">
+        {{ stopped ? '急停中' : caps.accessibilityEnabled ? '无障碍已开启' : '无障碍未开启' }}
+      </span>
+      <span class="meta">{{ caps.platform }} · API {{ caps.sdkInt || '-' }}</span>
+      <span class="spacer" />
+      <router-link class="navlink" to="/">← 首页</router-link>
+      <router-link class="navlink" to="/plugin-test">插件测试</router-link>
+    </header>
+
+    <main class="content">
+      <section class="card">
+        <h2>能力与权限</h2>
+        <div class="caps">
+          <span :class="caps.accessibilityEnabled ? 'yes' : 'no'">无障碍</span>
+          <span :class="caps.gestures ? 'yes' : 'no'">手势</span>
+          <span :class="caps.root ? 'yes' : 'no'">root</span>
+          <span :class="caps.shizukuAuthorized ? 'yes' : 'no'">Shizuku</span>
+          <span :class="caps.screenshot ? 'yes' : 'no'">截屏</span>
+          <span :class="caps.ocr ? 'yes' : 'no'">OCR</span>
+          <span :class="caps.overlay ? 'yes' : 'no'">悬浮窗</span>
+          <span :class="caps.emergencyStop ? 'yes' : 'no'">急停</span>
+        </div>
+        <div class="actions">
+          <button class="btn" @click="refresh">刷新能力</button>
+          <button class="btn" @click="openAccessibility">无障碍设置</button>
+          <button class="btn" @click="openOverlay">悬浮窗设置</button>
+          <button class="btn" :disabled="!caps.shizuku || caps.shizukuAuthorized" @click="requestShizuku">
+            申请 Shizuku
+          </button>
+          <button class="btn" @click="checkRoot">检测 root</button>
+        </div>
+        <p class="hint">急停：同时按住 <b>音量上 + 音量下</b> 1.5 秒；急停后所有 API 返回 EMERGENCY_STOPPED。</p>
+      </section>
+
+      <section class="card">
+        <h2>控件树 / 点击</h2>
+        <div class="row">
+          <input v-model="selectorText" class="input" placeholder="按 text 查找，例如 设置 / Python" />
+          <input v-model="selectorId" class="input small" placeholder="或 view id" />
+          <button class="btn" @click="dumpTree">dumpTree</button>
+          <button class="btn" @click="findNodes">find</button>
+          <button class="btn primary" :disabled="!selectorText && !selectorId" @click="tapOn">点击匹配节点</button>
+        </div>
+        <div class="row">
+          <span class="meta">节点数：{{ treeCount }}</span>
+          <span class="meta">{{ treeSummary }}</span>
+          <span class="spacer" />
+          <button class="btn" @click="tapCenter">点击屏幕中心</button>
+          <button class="btn" @click="swipeUp">上滑</button>
+          <button class="btn" @click="swipeDown">下滑</button>
+        </div>
+        <pre v-if="treeText" class="output">{{ treeText }}</pre>
+      </section>
+
+      <section class="card">
+        <h2>按键 / 截屏 / OCR</h2>
+        <div class="actions">
+          <button class="btn" @click="press('home')">Home</button>
+          <button class="btn" @click="press('back')">Back</button>
+          <button class="btn" @click="press('recents')">Recents</button>
+          <button class="btn" @click="press('enter')">Enter</button>
+          <button class="btn" @click="press('tab')">Tab</button>
+          <button class="btn primary" @click="takeScreenshot">截屏</button>
+          <button class="btn" @click="runOcr">OCR 当前屏幕</button>
+        </div>
+        <div v-if="screenshotUrl" class="shot-wrap">
+          <img :src="screenshotUrl" class="shot" alt="screenshot" />
+        </div>
+        <pre v-if="ocrText" class="output ocr">{{ ocrText }}</pre>
+      </section>
+
+      <section class="card">
+        <h2>Shell（root / Shizuku）</h2>
+        <div class="row">
+          <select v-model="shellBackend" class="input small">
+            <option value="auto">auto</option>
+            <option value="root">root</option>
+            <option value="shizuku">shizuku</option>
+          </select>
+          <input v-model="shellCmd" class="input" placeholder="例如 id; getprop ro.product.model" @keyup.enter="runShell" />
+          <button class="btn primary" :disabled="!shellCmd" @click="runShell">执行</button>
+        </div>
+        <pre v-if="shellOut" class="output">{{ shellOut }}</pre>
+      </section>
+
+      <section class="card danger">
+        <h2>急停</h2>
+        <div class="actions">
+          <button class="btn danger" @click="stopAll">立即急停</button>
+          <button class="btn" @click="resetStop">解除急停</button>
+          <span class="meta">状态：{{ stopped ? '已急停' : '正常' }}</span>
+        </div>
+        <p class="hint">也可以用实体键：音量上 + 音量下同时按住 1.5 秒。</p>
+      </section>
+
+      <p v-if="message" class="toast">{{ message }}</p>
+    </main>
+  </div>
+</template>
+
+<script>
+import { Automation } from 'capacitor-automation';
+
+export default {
+  name: 'AutomationPlayground',
+  data() {
+    return {
+      caps: {
+        platform: 'android',
+        accessibilityEnabled: false,
+        gestures: false,
+        root: false,
+        shizuku: false,
+        shizukuAuthorized: false,
+        screenshot: false,
+        ocr: false,
+        overlay: false,
+        emergencyStop: false,
+        sdkInt: 0,
+      },
+      stopped: false,
+      selectorText: '',
+      selectorId: '',
+      treeCount: 0,
+      treeSummary: '',
+      treeText: '',
+      screenshotUrl: '',
+      ocrText: '',
+      shellBackend: 'auto',
+      shellCmd: 'id; getprop ro.product.model',
+      shellOut: '',
+      message: '',
+      listener: null,
+    };
+  },
+  async mounted() {
+    await this.refresh();
+    this.stopped = (await Automation.isEmergencyStopped()).stopped;
+    this.listener = await Automation.addListener('emergencyStop', () => {
+      this.stopped = true;
+      this.toast('已急停（实体键或 API）');
+    });
+  },
+  beforeDestroy() {
+    if (this.listener) {
+      this.listener.remove();
+      this.listener = null;
+    }
+  },
+  methods: {
+    async refresh() {
+      try {
+        this.caps = await Automation.getCapabilities();
+        this.stopped = (await Automation.isEmergencyStopped()).stopped;
+      } catch (err) {
+        this.toast('能力探测失败：' + this.errText(err));
+      }
+    },
+    async openAccessibility() {
+      await Automation.openAccessibilitySettings().catch((e) => this.toast(this.errText(e)));
+    },
+    async openOverlay() {
+      await Automation.openOverlaySettings().catch((e) => this.toast(this.errText(e)));
+    },
+    async requestShizuku() {
+      await Automation.requestShizukuPermission().catch((e) => this.toast(this.errText(e)));
+      await this.refresh();
+      if (!this.caps.shizukuAuthorized) this.toast('请在 Shizuku 弹窗里点「始终允许」');
+    },
+    async checkRoot() {
+      const r = await Automation.isRootAvailable().catch((e) => ({ available: false, error: this.errText(e) }));
+      this.toast(r.available ? 'root 可用' : 'root 不可用：' + (r.error || ''));
+      await this.refresh();
+    },
+    async dumpTree() {
+      try {
+        const t = await Automation.dumpTree({ maxNodes: 300, visibleOnly: true });
+        this.treeCount = this.countNodes(t.nodes);
+        this.treeSummary = t.packageName ? 'package: ' + t.packageName : '';
+        this.treeText = JSON.stringify(t.nodes.slice(0, 20), null, 2);
+        this.toast('dumpTree 完成');
+      } catch (err) {
+        this.toast('dumpTree 失败：' + this.errText(err));
+      }
+    },
+    countNodes(nodes) {
+      if (!nodes) return 0;
+      return nodes.reduce((sum, n) => sum + 1 + this.countNodes(n.children), 0);
+    },
+    async findNodes() {
+      try {
+        const r = await Automation.find({
+          text: this.selectorText || undefined,
+          id: this.selectorId || undefined,
+        });
+        this.treeCount = r.nodes.length;
+        this.treeText = JSON.stringify(r.nodes, null, 2);
+        this.toast('找到 ' + r.nodes.length + ' 个节点');
+      } catch (err) {
+        this.toast('find 失败：' + this.errText(err));
+      }
+    },
+    async tapOn() {
+      try {
+        const r = await Automation.tapOn({
+          text: this.selectorText || undefined,
+          id: this.selectorId || undefined,
+        });
+        this.toast(r.tapped ? '已点击匹配节点' : '没有找到可点击节点');
+        await this.dumpTree();
+      } catch (err) {
+        this.toast('点击失败：' + this.errText(err));
+      }
+    },
+    async tapCenter() {
+      const s = await Automation.getScreenInfo();
+      await Automation.tap({ x: Math.round(s.width / 2), y: Math.round(s.height / 2) }).catch((e) =>
+        this.toast(this.errText(e)),
+      );
+      this.toast('已点击屏幕中心');
+    },
+    async swipeUp() {
+      const s = await Automation.getScreenInfo();
+      await Automation.swipe({
+        fromX: Math.round(s.width * 0.5),
+        fromY: Math.round(s.height * 0.75),
+        toX: Math.round(s.width * 0.5),
+        toY: Math.round(s.height * 0.3),
+        durationMs: 300,
+      }).catch((e) => this.toast(this.errText(e)));
+      this.toast('已上滑');
+    },
+    async swipeDown() {
+      const s = await Automation.getScreenInfo();
+      await Automation.swipe({
+        fromX: Math.round(s.width * 0.5),
+        fromY: Math.round(s.height * 0.3),
+        toX: Math.round(s.width * 0.5),
+        toY: Math.round(s.height * 0.75),
+        durationMs: 300,
+      }).catch((e) => this.toast(this.errText(e)));
+      this.toast('已下滑');
+    },
+    async press(name) {
+      try {
+        const r = await Automation.key({ name });
+        this.toast(name + ' → ' + r.backend);
+      } catch (err) {
+        this.toast(name + ' 失败：' + this.errText(err));
+      }
+    },
+    async takeScreenshot() {
+      try {
+        const s = await Automation.screenshot();
+        this.screenshotUrl = 'data:image/png;base64,' + s.base64;
+        this.toast(`截屏 ${s.width}×${s.height}`);
+      } catch (err) {
+        this.toast('截屏失败：' + this.errText(err));
+      }
+    },
+    async runOcr() {
+      try {
+        const r = await Automation.ocr();
+        this.ocrText = r.text;
+        this.toast(`OCR 完成：${r.blocks.length} 块`);
+      } catch (err) {
+        this.toast('OCR 失败：' + this.errText(err));
+      }
+    },
+    async runShell() {
+      if (!this.shellCmd) return;
+      this.shellOut = '… 执行中';
+      try {
+        const r = await Automation.shell({
+          command: this.shellCmd,
+          backend: this.shellBackend,
+          timeoutMs: 20000,
+        });
+        this.shellOut =
+          `[${r.backend}] code=${r.code}${r.timedOut ? ' timeout' : ''}\n` +
+          (r.stdout || '') +
+          (r.stderr ? '\n--- stderr ---\n' + r.stderr : '');
+      } catch (err) {
+        this.shellOut = '失败：' + this.errText(err);
+      }
+    },
+    async stopAll() {
+      await Automation.emergencyStop();
+      this.stopped = true;
+      this.toast('已急停');
+    },
+    async resetStop() {
+      await Automation.resetEmergencyStop();
+      this.stopped = false;
+      this.toast('已解除急停');
+    },
+    toast(text) {
+      this.message = text;
+      setTimeout(() => {
+        if (this.message === text) this.message = '';
+      }, 2500);
+    },
+    errText(err) {
+      return String((err && err.message) || err);
+    },
+  },
+};
+</script>
+
+<style scoped>
+.auto-page {
+  min-height: 100vh;
+  background: #0f1115;
+  color: #d7dae0;
+  font-size: 13px;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: #161a21;
+  border-bottom: 1px solid #262b34;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.bar h1 {
+  font-size: 14px;
+  margin: 0;
+  color: #e8ebf0;
+}
+.navlink {
+  font-size: 11px;
+  color: #7fa6ff;
+  text-decoration: none;
+}
+.spacer {
+  flex: 1 1 auto;
+}
+.chip {
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  background: #232a34;
+  color: #9aa4b2;
+}
+.chip.ok {
+  background: #14301f;
+  color: #69d48f;
+}
+.chip.warn {
+  background: #33280f;
+  color: #f0c164;
+}
+.chip.bad {
+  background: #3a1717;
+  color: #f08a8a;
+}
+.meta {
+  font-size: 11px;
+  color: #7f8896;
+  font-family: ui-monospace, Menlo, monospace;
+}
+.content {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card {
+  background: #161a21;
+  border: 1px solid #262b34;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.card.danger {
+  border-color: #4a2424;
+}
+.card h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: #e8ebf0;
+  font-weight: 600;
+}
+.caps {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.caps span {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #232a34;
+  color: #8b94a1;
+}
+.caps .yes {
+  background: #14301f;
+  color: #69d48f;
+}
+.caps .no {
+  background: #3a1717;
+  color: #f08a8a;
+}
+.actions,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.row {
+  margin-bottom: 6px;
+}
+.btn,
+.input,
+select.input {
+  background: #1e242d;
+  color: #d7dae0;
+  border: 1px solid #303845;
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.btn {
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) {
+  background: #28303c;
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+.btn.primary {
+  background: #2b5cff;
+  border-color: #2b5cff;
+  color: #fff;
+}
+.btn.danger {
+  background: #c0392b;
+  border-color: #c0392b;
+  color: #fff;
+}
+.input {
+  flex: 1 1 180px;
+  min-width: 100px;
+}
+.input.small {
+  flex: 0 1 130px;
+}
+.output {
+  margin: 6px 0 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px;
+  background: #0b0d11;
+  border: 1px solid #202631;
+  border-radius: 6px;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.output.ocr {
+  color: #b9d7b9;
+}
+.shot-wrap {
+  margin-top: 8px;
+  max-height: 300px;
+  overflow: auto;
+  border: 1px solid #202631;
+  border-radius: 6px;
+}
+.shot {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.hint {
+  margin: 8px 0 0;
+  color: #6f7987;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  background: #1f2d22;
+  border: 1px solid #2c5c3a;
+  color: #9fe0b3;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12px;
+  z-index: 20;
+}
+@media (max-width: 600px) {
+  .bar .navlink {
+    display: none;
+  }
+  .content {
+    padding: 8px;
+  }
+  .bar {
+    padding: 6px 8px;
+  }
+  .input {
+    flex: 1 1 100%;
+  }
+}
+</style>

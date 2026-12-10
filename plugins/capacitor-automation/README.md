@@ -1,0 +1,256 @@
+# capacitor-automation
+
+Android 无障碍自动化插件：**控件树 / 点击 / 滑动 / 全局按键 / 截屏 / OCR / shell**，
+并用实体键组合提供全局急停。
+
+> 目前**只实现 Android**。iOS 是 `UNSUPPORTED_PLATFORM` 占位（iOS 普通 App 没有等价的跨 App 自动化 API）。
+
+## 1. 能力
+
+| 能力 | 实现 |
+|---|---|
+| 跨 App 点击 / 滑动 / 长按 | `AccessibilityService.dispatchGesture` |
+| 节点查找 / 点击 | `AccessibilityNodeInfo`（text/id/description/className/bounds） |
+| 返回/Home/最近任务 | `performGlobalAction` |
+| 特殊按键 | root 或 Shizuku 的 `input keyevent` |
+| 文本输入 | 无障碍 `ACTION_SET_TEXT` |
+| 截屏 | root / Shizuku 的 `screencap`（Android 10/API 29 本机路径） |
+| OCR | ML Kit 中文文字识别（离线模型） |
+| 当前 App/控件方位 | `dumpTree()` 的 `bounds`（屏幕像素） |
+| shell | root / Shizuku 执行受控命令 |
+| 全局急停 | 音量上 + 音量下同时按住 1.5 秒 |
+
+## 2. 安装
+
+```bash
+npm install ./plugins/capacitor-automation
+npx cap sync android
+```
+
+插件会合并一个 `AccessibilityService` 和一个 Shizuku `provider` 到 App manifest。
+
+## 3. 权限
+
+### 无障碍
+
+```ts
+await Automation.openAccessibilitySettings();
+```
+
+用户需要手动开启 **Capacitor 自动化**。也可以用 adb/root 在开发机上自动开启：
+
+```bash
+adb shell settings put secure enabled_accessibility_services \
+  com.myapp.testionic/capacitorautomation.AutomationAccessibilityService
+adb shell settings put secure accessibility_enabled 1
+```
+
+> 部分 ROM（MIUI/HyperOS）安装/更新 App 后会重置无障碍；重新执行上面的命令即可。
+
+### 悬浮窗（可选）
+
+```ts
+await Automation.openOverlaySettings();
+```
+
+### root / Shizuku
+
+- root：插件自动探测 `su`（`su` / `/sbin/su` / `/system/bin/su` 等）；
+- Shizuku：需要安装 Shizuku 并以 root 启动，然后：
+
+```ts
+await Automation.requestShizukuPermission(); // 弹 Shizuku 授权
+```
+
+授权后 `getCapabilities()` 里 `shizukuAuthorized: true`。
+
+## 4. 急停（重要）
+
+**实体键：同时按住音量上 + 音量下 1.5 秒。**
+
+- 由无障碍服务的 `canRequestFilterKeyEvents` 接收；
+- 触发后 `EmergencyStop` 置位，所有自动化 API 立即返回 `EMERGENCY_STOPPED`；
+- 正在执行的 root/Shizuku 子进程会被销毁；
+- 必须显式解除：
+
+```ts
+await Automation.resetEmergencyStop();
+```
+
+也可以 API 触发：
+
+```ts
+await Automation.emergencyStop();
+```
+
+急停不会关闭无障碍服务；它只是阻断自动化，保证用户仍能操作设备。
+
+## 5. API
+
+所有方法返回 Promise；坐标均为**屏幕像素**（`0..screen.width-1` / `0..screen.height-1`）。
+
+### 能力/权限
+
+```ts
+const caps = await Automation.getCapabilities();
+// {
+//   platform:'android', accessibility:true, accessibilityEnabled:true,
+//   gestures:true, overlay:true, screenshot:true, ocr:true,
+//   root:true, shizuku:true, shizukuAuthorized:true,
+//   keyInjection:'root'|'shizuku'|'accessibility'|'none',
+//   emergencyStop:true, sdkInt:29
+// }
+
+await Automation.isAccessibilityEnabled(); // {enabled}
+await Automation.isRootAvailable();         // {available}
+await Automation.requestShizukuPermission(); // {granted}
+await Automation.getScreenInfo();           // {width,height,density,rotation}
+```
+
+### 控件树
+
+```ts
+const tree = await Automation.dumpTree({
+  maxDepth: 30,
+  maxNodes: 2000,
+  visibleOnly: true,
+});
+// tree.screen = {width,height,density,rotation}
+// tree.packageName
+// tree.nodes = [{id?,text?,description?,className?,bounds:{x,y,width,height},
+//                clickable,scrollable,editable,enabled,visible,children?}]
+
+const { nodes } = await Automation.find({ text: '设置', exact: false, index: 0 });
+```
+
+`bounds` 是 `AccessibilityNodeInfo.getBoundsInScreen()`，可直接用于 `tap`。
+
+### 点击/滑动
+
+```ts
+await Automation.tap({ x: 540, y: 1200 });
+await Automation.tapOn({ text: '设置' });       // 找到节点并点击（clickable 祖先/中心）
+await Automation.swipe({ fromX: 540, fromY: 1800, toX: 540, toY: 600, durationMs: 300 });
+await Automation.longPress({ x: 540, y: 1200, durationMs: 700 });
+```
+
+无障碍不可用时，`tap/swipe` 会尝试 root/Shizuku 的 `input tap/swipe`。
+
+### 文本/按键
+
+```ts
+await Automation.text({ text: 'hello' }); // 当前焦点输入框 ACTION_SET_TEXT
+await Automation.key({ name: 'home' });
+await Automation.key({ name: 'back' });
+await Automation.key({ name: 'enter' });
+await Automation.key({ name: 'tab' });
+```
+
+key 名称：`back/home/recents/notifications/enter/tab/escape/space/backspace/delete/up/down/left/right/end/pageup/pagedown/power/volume_up/volume_down/f1..f12`。
+
+- `back/home/recents/notifications` 优先走无障碍 `performGlobalAction`；
+- 其他键走 root/Shizuku `input keyevent`；
+- 返回 `{backend}` 告诉实际使用的后端。
+
+### 截屏 / OCR
+
+```ts
+const shot = await Automation.screenshot();
+// {format:'png', width, height, base64, path}
+// 可直接拼 data:image/png;base64,...
+
+const ocr = await Automation.ocr(); // 不传图片 = 截当前屏幕
+// {text, blocks:[{text,bounds,confidence}]}
+```
+
+OCR 使用 ML Kit 中文模型，首次识别可能需要下载模型；之后离线可用。
+
+### shell
+
+```ts
+const r = await Automation.shell({
+  command: 'id; getprop ro.product.model',
+  backend: 'auto', // auto | root | shizuku
+  timeoutMs: 20000,
+});
+// {code, stdout, stderr, backend:'root'|'shizuku', timedOut}
+```
+
+`auto` 优先 root，root 不可用时才用 Shizuku。
+
+> **安全警告**：shell 是任意命令执行能力。不要在 UI 里直接暴露给不可信输入；不要执行会清数据/改系统分区的命令。插件只负责执行，不负责审计命令。
+
+### 急停 API
+
+```ts
+await Automation.emergencyStop();
+await Automation.isEmergencyStopped(); // {stopped}
+await Automation.resetEmergencyStop(); // {stopped:false}
+
+Automation.addListener('emergencyStop', (e) => {
+  // e.stopped = true, e.reason = 'volume-up+volume-down'
+});
+```
+
+## 6. 示例
+
+```ts
+import { Automation } from 'capacitor-automation';
+
+const caps = await Automation.getCapabilities();
+if (!caps.accessibilityEnabled) {
+  await Automation.openAccessibilitySettings();
+  return;
+}
+
+// 等“设置”出现并点击
+for (let i = 0; i < 20; i++) {
+  const r = await Automation.tapOn({ text: '设置' }).catch(() => ({ tapped: false }));
+  if (r.tapped) break;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+
+// 截图 + OCR 找文字
+const shot = await Automation.screenshot();
+const { blocks } = await Automation.ocr({ base64: shot.base64 });
+const target = blocks.find((b) => b.text.includes('确定'));
+if (target) {
+  await Automation.tap({
+    x: target.bounds.x + target.bounds.width / 2,
+    y: target.bounds.y + target.bounds.height / 2,
+  });
+}
+```
+
+## 7. 已知限制
+
+- **截屏**：本机 API 29 使用 root/Shizuku `screencap`；`FLAG_SECURE` 窗口会黑屏/失败；
+- **控件树**：游戏/Canvas/部分 Flutter/React Native 自绘界面可能只有少量节点，需要 OCR/视觉兜底；
+- **WebView**：是否暴露 DOM 取决于 WebView/页面无障碍设置；自己 App 内更推荐直接用 JS/DOM；
+- **按键组合**：Android 10 的 `input` 不支持 `keycombination`，复杂组合键需要更底层的 `sendevent`；
+- **Google Play**：无障碍自动化用途审核严格，通常需要企业分发/侧载；Android 13+ 侧载 App 还要允许“受限设置”；
+- **急停依赖无障碍按键过滤**：无障碍服务被系统关闭时实体键急停不可用。
+
+## 8. 验证
+
+- Android 真机（Redmi K30S / Android 10 / API 29）：
+  - `dumpTree`、`tapOn`、`swipe`、root/Shizuku `key`、`shell`；
+  - `screenshot` + ML Kit OCR；
+  - `emergencyStop` API；
+  - 音量上+下同时按住 1.5 秒 → `isEmergencyStopped() === true`。
+- 插件测试页：`/#/automation`（本仓库 App）。
+
+## 9. 目录
+
+```
+plugins/capacitor-automation/
+├─ android/src/main/java/capacitorautomation/
+│  ├─ AutomationPlugin.java
+│  ├─ AutomationAccessibilityService.java
+│  ├─ EmergencyStop.java
+│  ├─ RootShell.java
+│  └─ ShizukuShell.java
+├─ android/src/main/res/xml/automation_accessibility_service.xml
+├─ src/definitions.ts / index.ts / web.ts
+└─ ios/Sources/AutomationPlugin/AutomationPlugin.swift  # stub
+```

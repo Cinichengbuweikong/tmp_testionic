@@ -20,6 +20,7 @@
     "@capacitor/core": "^8.6.0",
     "@capacitor/ios": "^8.6.0",
     "@capacitor/status-bar": "^8.0.4",
+    "capacitor-automation": "file:plugins/capacitor-automation",
     "capacitor-back-button": "file:plugins/capacitor-back-button",
     "capacitor-background-keepalive": "file:plugins/capacitor-background-keepalive",
     "capacitor-cpp-bridge": "file:plugins/capacitor-cpp-bridge",
