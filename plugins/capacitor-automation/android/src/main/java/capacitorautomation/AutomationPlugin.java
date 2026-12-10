@@ -251,28 +251,29 @@ public class AutomationPlugin extends Plugin {
         final int index = call.getInt("index", 0);
         executor.execute(() -> {
             try {
-                JSObject out = withService(service -> {
+                TapAttempt attempt = withService(service -> {
                     List<android.view.accessibility.AccessibilityNodeInfo> nodes =
                         service.findNodes(text, id, description, className, exact);
-                    JSObject result = new JSObject();
+                    TapAttempt result = new TapAttempt();
                     if (nodes.isEmpty()) {
-                        result.put("tapped", false);
                         return result;
                     }
                     android.view.accessibility.AccessibilityNodeInfo node =
                         nodes.get(Math.max(0, Math.min(index, nodes.size() - 1)));
-                    AutomationAccessibilityService.AutomationNodeInfo info = service.nodeInfo(node);
-                    boolean tapped = service.tapNode(node);
-                    if (!tapped && info != null) {
-                        tapped = privilegedTap(
-                            info.bounds.centerX(),
-                            info.bounds.centerY()
-                        );
-                    }
-                    result.put("tapped", tapped);
-                    if (info != null) result.put("node", info.toJson());
+                    result.info = service.nodeInfo(node);
+                    result.tapped = service.tapNode(node);
                     return result;
                 }, 8000);
+                // 注意：root fallback 必须在 withService 外执行，不能阻塞无障碍主线程。
+                if (!attempt.tapped && attempt.info != null) {
+                    attempt.tapped = privilegedTap(
+                        attempt.info.bounds.centerX(),
+                        attempt.info.bounds.centerY()
+                    );
+                }
+                JSObject out = new JSObject();
+                out.put("tapped", attempt.tapped);
+                if (attempt.info != null) out.put("node", attempt.info.toJson());
                 call.resolve(out);
             } catch (Throwable error) {
                 call.reject("TAP_ON_FAILED: " + error.getMessage(), String.valueOf(error.getMessage()));
@@ -571,6 +572,11 @@ public class AutomationPlugin extends Plugin {
 
     private interface ServiceTask<T> {
         T run(AutomationAccessibilityService service) throws Exception;
+    }
+
+    private static final class TapAttempt {
+        boolean tapped;
+        AutomationAccessibilityService.AutomationNodeInfo info;
     }
 
     private boolean privilegedTap(int x, int y) {
