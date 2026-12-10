@@ -9,6 +9,7 @@ import type {
   AutomationTree,
   EmergencyStopEvent,
   FindOptions,
+  ForegroundInfo,
   KeyInjectionBackend,
   KeyOptions,
   LongPressOptions,
@@ -64,6 +65,17 @@ export class AutomationWeb extends WebPlugin implements AutomationPlugin {
   }
   async getScreenInfo(): Promise<AutomationScreen> {
     return { width: 0, height: 0, density: 1, rotation: 0 };
+  }
+  async getForegroundInfo(): Promise<ForegroundInfo> {
+    return {
+      packageName: '',
+      webView: false,
+      nodeCount: 0,
+      textNodeCount: 0,
+      clickableNodeCount: 0,
+      treeAvailable: false,
+      recommended: 'ocr',
+    };
   }
   async dumpTree(_options?: object): Promise<AutomationTree> {
     this.unsupported();

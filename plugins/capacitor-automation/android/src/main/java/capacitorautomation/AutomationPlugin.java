@@ -71,6 +71,7 @@ public class AutomationPlugin extends Plugin {
 
     @Override
     public void load() {
+        EmergencyStop.setAppContext(getContext());
         EmergencyStop.addListener(emergencyListener);
     }
 
@@ -180,6 +181,19 @@ public class AutomationPlugin extends Plugin {
         } catch (Throwable error) {
             call.reject("SCREEN_INFO_FAILED: " + error.getMessage(), String.valueOf(error.getMessage()));
         }
+    }
+
+    @PluginMethod
+    public void getForegroundInfo(PluginCall call) {
+        if (blocked(call)) return;
+        executor.execute(() -> {
+            try {
+                org.json.JSONObject info = withService(AutomationAccessibilityService::foregroundInfo, 5000);
+                call.resolve(new JSObject(info.toString()));
+            } catch (Throwable error) {
+                call.reject("FOREGROUND_INFO_FAILED: " + error.getMessage(), String.valueOf(error.getMessage()));
+            }
+        });
     }
 
     @PluginMethod
@@ -736,6 +750,31 @@ public class AutomationPlugin extends Plugin {
                         throw new IllegalStateException("shell 返回 " + code + "：" + command);
                     }
                     log("shell code=" + code + " " + command);
+                    return;
+                }
+                case "findTap": {
+                    String text = step.optString("text", "");
+                    String id = step.optString("id", "");
+                    String description = step.optString("description", "");
+                    String className = step.optString("className", "");
+                    boolean exact = step.optBoolean("exact", false);
+                    int nodeIndex = step.optInt("index", 0);
+                    TapAttempt attempt = withService(service -> {
+                        List<android.view.accessibility.AccessibilityNodeInfo> nodes =
+                            service.findNodes(text, id, description, className, exact);
+                        TapAttempt result = new TapAttempt();
+                        if (nodes.isEmpty()) return result;
+                        android.view.accessibility.AccessibilityNodeInfo node =
+                            nodes.get(Math.max(0, Math.min(nodeIndex, nodes.size() - 1)));
+                        result.info = service.nodeInfo(node);
+                        result.tapped = service.tapNode(node);
+                        return result;
+                    }, 8000);
+                    if (!attempt.tapped && attempt.info != null) {
+                        attempt.tapped = privilegedTap(attempt.info.bounds.centerX(), attempt.info.bounds.centerY());
+                    }
+                    if (!attempt.tapped) throw new IllegalStateException("findTap 没找到可点击节点");
+                    if (!ensureRunning()) throw new StoppedException();
                     return;
                 }
                 case "tap": {

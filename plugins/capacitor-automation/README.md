@@ -65,7 +65,7 @@ await Automation.requestShizukuPermission(); // 弹 Shizuku 授权
 授权后 `getCapabilities()` 里 `shizukuAuthorized: true`。
 
 ## 4. 急停（重要）
-**实体键：同时按住音量上 + 音量下 1.5 秒。**
+**实体键：同时按住音量上 + 音量下 1.5 秒。** 触发时会弹出 Toast「急停已触发：自动化已全部停止」，并设置全局急停标记。
 
 - 由无障碍服务的 `canRequestFilterKeyEvents` 接收；
 - 触发后 `EmergencyStop` 置位，所有自动化 API 立即返回 `EMERGENCY_STOPPED`；
@@ -238,6 +238,7 @@ await Automation.runScenario({
     { type: 'shell', command: 'input keyevent 3' },
     { type: 'wait', ms: 1000 },
     { type: 'tap', x: 540, y: 1200 },
+    { type: 'findTap', text: '登录', exact: true },
     { type: 'text', text: 'hello' },
     { type: 'swipe', fromX: 540, fromY: 1900, toX: 540, toY: 600 },
     { type: 'key', name: 'home' },
@@ -253,6 +254,34 @@ await Automation.stopScenario();
 事件：`scenarioStarted` / `scenarioProgress` / `scenarioFinished`。每一步开始前都会检查
 急停标记；按音量上+下 1.5s 后场景立即变成 `status:'stopped', stopReason:'emergency'`，
 正在执行的 root/Shizuku 子进程也会被杀掉。
+
+## 5.3 选择无障碍树还是 OCR
+
+先做轻量探测，不要整页 OCR：
+
+```ts
+const info = await Automation.getForegroundInfo();
+// {packageName, webView, nodeCount, textNodeCount, clickableNodeCount, recommended}
+
+if (info.recommended === 'tree') {
+  const hit = await Automation.find({ text: '登录' });
+  if (hit.nodes.length) await Automation.tapOn({ text: '登录' });
+} else {
+  const ocr = await Automation.ocr({ maxWidth: 540 });
+  // 用 ocr.blocks 的 bounds 点击
+}
+```
+
+实测：
+
+- `getForegroundInfo()` 约 **12ms**；
+- 无障碍树里有目标节点时，`find` 约 **6–20ms**，`tapOn` 同量级；
+- WebView 内容有时只暴露一个 `android.webkit.WebView` 容器（实测 `nodeCount=3`、`textNodeCount=0`），这时 `recommended='ocr'`；
+- 全屏 OCR 约 **0.8–0.95s**，局部 `region` 可再降。
+
+因此：**原生控件/ExoPlayer/Compose 等优先树；WebView 先 probe，有 DOM 文本用树，否则 OCR；
+Canvas/视频帧/游戏直接 OCR**。`find` 不依赖 OCR，但 WebView 不保证暴露 DOM，必须用
+`getForegroundInfo().recommended` 判断，而不是假设“Capacitor 一定只能 OCR”。
 
 ## 6. 示例
 

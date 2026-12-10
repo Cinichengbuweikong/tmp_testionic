@@ -200,6 +200,7 @@ export type ScenarioStep =
   | { type: 'wait'; ms: number }
   | { type: 'shell'; command: string; timeoutMs?: number; optional?: boolean }
   | { type: 'tap'; x: number; y: number }
+  | { type: 'findTap'; text?: string; id?: string; description?: string; className?: string; index?: number; exact?: boolean }
   | { type: 'swipe'; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number }
   | { type: 'key'; name: string }
   | { type: 'text'; text: string }
@@ -218,6 +219,17 @@ export interface ScenarioStatus {
   message?: string;
 }
 
+/** 轻量窗口探测，用于选择走无障碍树还是 OCR。 */
+export interface ForegroundInfo {
+  packageName: string;
+  webView: boolean;
+  nodeCount: number;
+  textNodeCount: number;
+  clickableNodeCount: number;
+  treeAvailable: boolean;
+  recommended: 'tree' | 'ocr';
+}
+
 export interface AutomationPlugin {
   getCapabilities(): Promise<AutomationCapabilities>;
   isAccessibilityEnabled(): Promise<{ enabled: boolean }>;
@@ -226,6 +238,7 @@ export interface AutomationPlugin {
   requestShizukuPermission(): Promise<{ granted: boolean }>;
   isRootAvailable(): Promise<{ available: boolean }>;
   getScreenInfo(): Promise<AutomationScreen>;
+  getForegroundInfo(): Promise<ForegroundInfo>;
 
   dumpTree(options?: { maxDepth?: number; maxNodes?: number; visibleOnly?: boolean }): Promise<AutomationTree>;
   find(options: FindOptions): Promise<{ nodes: AutomationNode[] }>;

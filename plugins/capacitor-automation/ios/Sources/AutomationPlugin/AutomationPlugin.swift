@@ -19,6 +19,7 @@ public class AutomationPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "requestShizukuPermission", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isRootAvailable", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getScreenInfo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getForegroundInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "dumpTree", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "find", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "tap", returnType: CAPPluginReturnPromise),
@@ -67,6 +68,7 @@ public class AutomationPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func getScreenInfo(_ call: CAPPluginCall) {
         call.resolve(["width": 0, "height": 0, "density": 1, "rotation": 0])
     }
+    @objc func getForegroundInfo(_ call: CAPPluginCall) { unsupported(call) }
     @objc func dumpTree(_ call: CAPPluginCall) { unsupported(call) }
     @objc func find(_ call: CAPPluginCall) { unsupported(call) }
     @objc func tap(_ call: CAPPluginCall) { unsupported(call) }

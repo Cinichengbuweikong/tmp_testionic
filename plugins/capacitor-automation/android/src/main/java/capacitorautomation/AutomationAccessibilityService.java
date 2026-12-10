@@ -36,6 +36,7 @@ public class AutomationAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        EmergencyStop.setAppContext(this);
     }
 
     @Override
@@ -149,6 +150,63 @@ public class AutomationAccessibilityService extends AccessibilityService {
             }
         }
         return out;
+    }
+
+    /**
+     * 轻量探测当前窗口：给自动化代码判断“先走无障碍树还是直接 OCR”。
+     * 只遍历最多 600 个节点，不返回完整树。
+     */
+    public org.json.JSONObject foregroundInfo() throws Exception {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) {
+            throw new IllegalStateException("当前没有活动窗口");
+        }
+        final int[] counts = new int[]{0, 0, 0}; // total, text, clickable
+        final boolean[] webView = new boolean[]{false};
+        inspectForeground(root, counts, webView, 0);
+        org.json.JSONObject out = new org.json.JSONObject();
+        out.put("packageName", stringOf(root.getPackageName()));
+        out.put("webView", webView[0]);
+        out.put("nodeCount", counts[0]);
+        out.put("textNodeCount", counts[1]);
+        out.put("clickableNodeCount", counts[2]);
+        out.put("treeAvailable", counts[0] > 0);
+        // WebView 只有容器、没有暴露 DOM 文本时，必须走 OCR；有文本节点优先树。
+        String recommended;
+        if (counts[1] > 0) {
+            recommended = "tree";
+        } else if (webView[0]) {
+            recommended = "ocr";
+        } else {
+            recommended = counts[2] > 0 ? "tree" : "ocr";
+        }
+        out.put("recommended", recommended);
+        return out;
+    }
+
+    private void inspectForeground(
+        AccessibilityNodeInfo node,
+        int[] counts,
+        boolean[] webView,
+        int depth
+    ) {
+        if (node == null || depth > 30 || counts[0] >= 600) return;
+        counts[0]++;
+        String className = stringOf(node.getClassName());
+        if (className.toLowerCase().contains("webview")) {
+            webView[0] = true;
+        }
+        if (node.getText() != null && node.getText().length() > 0) {
+            counts[1]++;
+        } else if (node.getContentDescription() != null && node.getContentDescription().length() > 0) {
+            counts[1]++;
+        }
+        if (node.isClickable()) {
+            counts[2]++;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            inspectForeground(node.getChild(i), counts, webView, depth + 1);
+        }
     }
 
     public List<AccessibilityNodeInfo> findNodes(

@@ -1,8 +1,10 @@
 package capacitorautomation;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.KeyEvent;
+import android.widget.Toast;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -22,6 +24,7 @@ public final class EmergencyStop {
     private static final AtomicBoolean STOPPED = new AtomicBoolean(false);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
+    private static volatile Context appContext;
 
     private static boolean volumeUp;
     private static boolean volumeDown;
@@ -32,6 +35,13 @@ public final class EmergencyStop {
 
     public static boolean isStopped() {
         return STOPPED.get();
+    }
+
+    /** 由插件/无障碍服务注入，用于急停时显示 Toast。 */
+    public static void setAppContext(Context context) {
+        if (context != null) {
+            appContext = context.getApplicationContext();
+        }
     }
 
     public static void reset() {
@@ -50,6 +60,14 @@ public final class EmergencyStop {
         RootShell.killAll();
         ShizukuShell.killAll();
         MAIN.post(() -> {
+            Context context = appContext;
+            if (context != null) {
+                try {
+                    Toast.makeText(context, "急停已触发：自动化已全部停止", Toast.LENGTH_LONG).show();
+                } catch (Throwable ignored) {
+                    // Toast 失败不能影响急停
+                }
+            }
             for (Runnable listener : LISTENERS) {
                 try {
                     listener.run();
