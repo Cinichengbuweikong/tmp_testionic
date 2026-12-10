@@ -252,38 +252,162 @@ const s = await Automation.getScenarioStatus();
 await Automation.stopScenario();
 ```
 
-### `ocrTap` 多候选设计
+### `ocrTap` API 设计
 
-同一页面经常有多个「赞」「关注」「播放」等相同文字。`ocrTap` 会收集**所有**匹配候选，
-按阅读顺序（从上到下、同一行从左到右）排序，再用 `index` 选择：
+`ocrTap` 是 **native scenario runner 的 step 类型**，不是 `Automation.ocrTap()` 直接方法。
+它在 native 线程里完成：截图 → OCR → 收集候选 → 排序 → 选择 → 点击，整段都不依赖
+WebView JS。
 
 ```ts
-{ type: 'ocrTap', text: '赞', match: 'exact', index: 1 } // 第二个「赞」
-{ type: 'ocrTap', text: '赞', index: -1 }                // 最后一个
+interface OcrTapStep {
+  type: 'ocrTap';
+
+  /** 要匹配的文字（必填）。 */
+  text: string;
+
+  /** contains（默认，适合标题/长文本）/ exact（按钮/重复文字推荐）/ regex。 */
+  match?: 'contains' | 'exact' | 'regex';
+
+  /** OCR 候选粒度：line 默认，block 整块，element 同一行内拆元素。 */
+  granularity?: 'line' | 'block' | 'element';
+
+  /** 选择第几个候选：0 开始，负数从末尾选。 */
+  index?: number;
+
+  /** 默认 false；Latin 文本大小写不敏感。 */
+  caseSensitive?: boolean;
+
+  /** 只识别这个屏幕区域，减少 OCR 耗时。 */
+  region?: { x: number; y: number; width: number; height: number };
+
+  /** OCR 输入图最大宽度，默认 540。 */
+  maxWidth?: number;
+
+  /** 等待文字出现的最长时间，默认 3000ms。 */
+  timeoutMs?: number;
+
+  /** OCR 轮询间隔，默认 300ms。 */
+  intervalMs?: number;
+
+  /** 相对候选中心的点击偏移。 */
+  offsetX?: number;
+  offsetY?: number;
+
+  /** true：找不到时跳过；默认 false，场景失败。 */
+  optional?: boolean;
+
+  /** false：只匹配并写日志，不点击，用来探测布局。 */
+  tap?: boolean;
+}
 ```
 
-| 参数 | 作用 |
-|---|---|
-| `text` | 要匹配的文字 |
-| `match` | `contains`（默认）/ `exact` / `regex` |
-| `granularity` | `line`（默认，按 OCR 行）/ `block`（整块）/ `element`（同一行内多个元素） |
-| `index` | 候选择一，`0` 开始；负数从末尾选 |
-| `caseSensitive` | 默认 `false` |
-| `region` | 只识别屏幕某区域，减少耗时 |
-| `maxWidth` | OCR 缩放宽度，默认 540 |
-| `timeoutMs` / `intervalMs` | 等待出现并轮询，默认 3s / 300ms |
-| `offsetX` / `offsetY` | 相对候选中心的点击偏移 |
-| `optional` | 找不到时跳过而不是让场景失败 |
-| `tap` | `false` 时只匹配并写日志，不点击 |
+#### 使用例
 
-每个 `ocrTap` 都会在 `scenarioProgress.message` 中写：
+```ts
+// 列表里有多个「赞」，点第二个
+{ type: 'ocrTap', text: '赞', match: 'exact', index: 1 }
+
+// 点最后一个「关注」
+{ type: 'ocrTap', text: '关注', match: 'exact', index: -1 }
+
+// 只识别下半屏，等待最多 5s
+{
+  type: 'ocrTap',
+  text: '立即播放',
+  match: 'exact',
+  region: { x: 0, y: 1200, width: 1080, height: 1200 },
+  timeoutMs: 5000,
+  intervalMs: 250,
+}
+
+// 文字在图标左边，点击文字右侧 80px 的按钮
+{ type: 'ocrTap', text: '第 3 集', match: 'exact', offsetX: 80 }
+
+// 先探测，不点击；看日志里找到几个候选
+{ type: 'ocrTap', text: '赞', match: 'exact', tap: false, timeoutMs: 2000 }
+
+// 允许不存在（例如可选广告关闭按钮）
+{ type: 'ocrTap', text: '跳过广告', optional: true, timeoutMs: 1500 }
+```
+
+#### 阅读顺序与去重
+
+每次 `ocrTap` 会收集**所有**匹配项，而不是遇到第一个就点：
+
+1. 按 `granularity` 取出 `line` / `block` / `element` 的文本和 bounds；
+2. 用 `text + bounds` 去重，避免父子节点重复命中；
+3. 按 **y 从上到下**，同一行再按 **x 从左到右** 排序；
+4. `index` 在这个有序候选数组里选：
+   - `0` 第一个；
+   - `1` 第二个；
+   - `-1` 最后一个；
+   - 越界默认让场景失败，`optional:true` 则跳过。
+
+排序是稳定的，所以即使 OCR 内部返回顺序变化，只要页面布局不变，`index` 的含义也不变。
+每个 `ocrTap` 都会在 `scenarioProgress.message` 写：
 
 ```text
 ocrTap「赞」候选 3，选 #1 @742,1586（2 次 OCR）
 ```
 
-这样能直接看到 OCR 找到几个同名候选、最终选了哪一个；`tap:false` 可用于先探测布局。
-如果所有候选都来自同一行且 OCR 把它们合成一个 line，用 `granularity:'element'` 再试。
+日志里能看到候选数、最终选中的序号、点击坐标和 OCR 次数。`tap:false` 适合先确认
+“同名候选有几个、分别在哪里”，再改成真实点击。
+
+#### 限制
+
+1. **OCR 可能把同一行多个控件合并成一个候选**。例如标题行识别成
+   `刷新能力 无障碍设置`；`contains:'刷新能力'` 会匹配整行，点击点落在整行中心。
+   这时：
+   - 用 `match:'exact'` 避免误匹配；
+   - 试 `granularity:'element'`；
+   - 用 `region` 缩小到目标控件附近；
+   - 仍不行就改用 OCR `blocks` 在 JS 里自己算坐标，或固定坐标。
+2. **同一行内多个相同文字不一定能分开**。ML Kit 的 line/element 可能把它们合成一个
+   element；`index` 只能区分 OCR 实际返回的候选，不能区分 OCR 没拆开的字符。
+3. **`contains` 容易误匹配**长标题；按钮、重复文字建议 `exact`，标题可用 `contains`。
+4. **候选必须当前可见**。`ocrTap` 不会自动滚动；需要先 `swipe`，或按页面位置重复
+   `ocrTap` 轮询。`timeoutMs` 到期仍找不到就失败（除非 `optional`）。
+5. **OCR 是截图识别**：`FLAG_SECURE` 黑屏、视频帧、Canvas、游戏画面可能没有文字或
+   文字不稳定；这些场景只能按实际识别结果处理。
+6. `ocrTap` 只存在于 runner step，**没有** `Automation.ocrTap()` 直接方法；如果要在
+   JS 里单独用，直接用 `Automation.ocr()`，或后续再加同参数 API。
+7. 每一步都会检查急停；OCR 中的那一次识别不能被强杀，但识别结束后会立即停止，
+   不会继续点击。
+
+#### 速度与建议
+
+实测（Redmi K30S / Android 10）：
+
+| 路径 | 耗时 |
+|---|---|
+| native runner 20 个 `log` step | native 约 **3ms**，含轮询 wall 约 **69ms** |
+| 20 次 JS → native bridge 调用 | 约 **200ms**（~10ms/次） |
+| `getForegroundInfo()` | 约 **12ms** |
+| 无障碍树 `find` / `findTap` | 约 **6–20ms** |
+| 全屏 OCR（`maxWidth:540`） | 约 **0.8–0.95s** |
+| `region` 局部 OCR | 明显低于全屏，取决于区域大小 |
+
+`ocrTap` 的主要成本是每次 OCR（约 0.8–0.95s）。`timeoutMs:3000` 最多可能 OCR 2–3 次，
+所以：
+
+1. 能走树就先走树：
+   ```ts
+   const info = await Automation.getForegroundInfo();
+   if (info.recommended === 'tree') {
+     await Automation.runScenario({
+       steps: [{ type: 'findTap', text: '登录', exact: true }],
+     });
+   }
+   ```
+2. 必须 OCR 时：
+   - 用 `region` 缩小到目标区域；
+   - 用 `match:'exact'` 减少误匹配；
+   - 用 `tap:false` 先确认候选数量和位置；
+   - 用 `index` 明确选第几个，不要依赖“第一个就是对的”；
+   - 用 `offsetX/offsetY` 点文字旁边的图标/按钮。
+3. 同一个 `ocrTap` 已经包含轮询，不需要在 JS 里写 `for + sleep + ocr`。
+4. 如果是原生控件/ExoPlayer/Compose，优先 `findTap`；WebView 先用
+   `getForegroundInfo()` probe，`recommended:'tree'` 才用树，否则 OCR。
 
 事件：`scenarioStarted` / `scenarioProgress` / `scenarioFinished`。每一步开始前都会检查
 急停标记；按音量上+下 1.5s 后场景立即变成 `status:'stopped', stopReason:'emergency'`，
