@@ -16,6 +16,8 @@ import type {
   OcrResult,
   ShellOptions,
   ShellResult,
+  ScenarioStatus,
+  ScenarioStep,
   SwipeOptions,
   TapOptions,
   TextOptions,
@@ -99,6 +101,15 @@ export class AutomationWeb extends WebPlugin implements AutomationPlugin {
   async isEmergencyStopped(): Promise<{ stopped: boolean }> {
     return { stopped: false };
   }
+  async runScenario(_options: { name?: string; steps: ScenarioStep[] }): Promise<{ started: boolean; name: string; steps: number }> {
+    this.unsupported();
+  }
+  async stopScenario(): Promise<{ stopping: boolean }> {
+    return { stopping: false };
+  }
+  async getScenarioStatus(): Promise<ScenarioStatus> {
+    return { running: false, status: 'idle' };
+  }
   async resetEmergencyStop(): Promise<{ stopped: boolean }> {
     return { stopped: false };
   }
@@ -106,8 +117,8 @@ export class AutomationWeb extends WebPlugin implements AutomationPlugin {
     this.unsupported();
   }
   async addListener(
-    _eventName: 'emergencyStop',
-    _listener: (event: EmergencyStopEvent) => void,
+    _eventName: 'emergencyStop' | 'scenarioStarted' | 'scenarioProgress' | 'scenarioFinished',
+    _listener: ((event: EmergencyStopEvent) => void) | ((event: ScenarioStatus) => void),
   ): Promise<never> {
     this.unsupported();
   }

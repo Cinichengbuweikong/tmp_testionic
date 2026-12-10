@@ -226,6 +226,34 @@ Android 会显示一条低优先级常驻通知（可能在通知栏「静音通
 后台仍可能被系统节流（实测约为前台速度的 1/3），长时间无人值守建议把循环放进原生
 任务/前台服务，而不是依赖 JS `setInterval`。
 
+## 5.2 原生场景 runner
+
+`runScenario` 把步骤交给插件 native 线程执行，**不依赖 WebView JS**；适合配合
+`capacitor-background-keepalive` 在切到其他 App 后继续跑。
+
+```ts
+await Automation.runScenario({
+  name: 'demo',
+  steps: [
+    { type: 'shell', command: 'input keyevent 3' },
+    { type: 'wait', ms: 1000 },
+    { type: 'tap', x: 540, y: 1200 },
+    { type: 'text', text: 'hello' },
+    { type: 'swipe', fromX: 540, fromY: 1900, toX: 540, toY: 600 },
+    { type: 'key', name: 'home' },
+    { type: 'log', text: 'done' },
+  ],
+});
+
+const s = await Automation.getScenarioStatus();
+// {running,name,status,index,total,type,stopReason,elapsedMs}
+await Automation.stopScenario();
+```
+
+事件：`scenarioStarted` / `scenarioProgress` / `scenarioFinished`。每一步开始前都会检查
+急停标记；按音量上+下 1.5s 后场景立即变成 `status:'stopped', stopReason:'emergency'`，
+正在执行的 root/Shizuku 子进程也会被杀掉。
+
 ## 6. 示例
 
 ```ts

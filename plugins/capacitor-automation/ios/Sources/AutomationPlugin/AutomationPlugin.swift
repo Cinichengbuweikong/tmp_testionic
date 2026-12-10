@@ -31,6 +31,9 @@ public class AutomationPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "ocr", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shell", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isEmergencyStopped", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "runScenario", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopScenario", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getScenarioStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "resetEmergencyStop", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "emergencyStop", returnType: CAPPluginReturnPromise)
     ]
@@ -76,6 +79,9 @@ public class AutomationPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func ocr(_ call: CAPPluginCall) { unsupported(call) }
     @objc func shell(_ call: CAPPluginCall) { unsupported(call) }
     @objc func isEmergencyStopped(_ call: CAPPluginCall) { call.resolve(["stopped": false]) }
+    @objc func runScenario(_ call: CAPPluginCall) { unsupported(call) }
+    @objc func stopScenario(_ call: CAPPluginCall) { call.resolve(["stopping": false]) }
+    @objc func getScenarioStatus(_ call: CAPPluginCall) { call.resolve(["running": false, "status": "idle"]) }
     @objc func resetEmergencyStop(_ call: CAPPluginCall) { call.resolve(["stopped": false]) }
     @objc func emergencyStop(_ call: CAPPluginCall) { unsupported(call) }
 }

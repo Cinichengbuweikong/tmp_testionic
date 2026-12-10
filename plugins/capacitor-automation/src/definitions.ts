@@ -195,6 +195,29 @@ export interface EmergencyStopEvent {
   reason?: string;
 }
 
+/** 原生场景步骤；在插件 native 线程执行，不依赖 WebView JS。 */
+export type ScenarioStep =
+  | { type: 'wait'; ms: number }
+  | { type: 'shell'; command: string; timeoutMs?: number; optional?: boolean }
+  | { type: 'tap'; x: number; y: number }
+  | { type: 'swipe'; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number }
+  | { type: 'key'; name: string }
+  | { type: 'text'; text: string }
+  | { type: 'screenshot' }
+  | { type: 'log'; text: string };
+
+export interface ScenarioStatus {
+  running: boolean;
+  name?: string;
+  status?: 'idle' | 'running' | 'completed' | 'stopped' | 'failed';
+  index?: number;
+  total?: number;
+  type?: string;
+  stopReason?: string;
+  elapsedMs?: number;
+  message?: string;
+}
+
 export interface AutomationPlugin {
   getCapabilities(): Promise<AutomationCapabilities>;
   isAccessibilityEnabled(): Promise<{ enabled: boolean }>;
@@ -220,6 +243,11 @@ export interface AutomationPlugin {
   shell(options: ShellOptions): Promise<ShellResult>;
 
   isEmergencyStopped(): Promise<{ stopped: boolean }>;
+  /** 在原生线程执行步骤列表；WebView 进入后台后仍继续执行。 */
+  runScenario(options: { name?: string; steps: ScenarioStep[] }): Promise<{ started: boolean; name: string; steps: number }>;
+  /** 请求停止当前原生场景。 */
+  stopScenario(): Promise<{ stopping: boolean }>;
+  getScenarioStatus(): Promise<ScenarioStatus>;
   resetEmergencyStop(): Promise<{ stopped: boolean }>;
   /** 手动触发急停（和电源键组合效果一致）。 */
   emergencyStop(): Promise<void>;
@@ -227,5 +255,9 @@ export interface AutomationPlugin {
   addListener(
     eventName: 'emergencyStop',
     listener: (event: EmergencyStopEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'scenarioStarted' | 'scenarioProgress' | 'scenarioFinished',
+    listener: (event: ScenarioStatus) => void,
   ): Promise<PluginListenerHandle>;
 }

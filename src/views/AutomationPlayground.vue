@@ -88,7 +88,18 @@
         <pre v-if="shellOut" class="output">{{ shellOut }}</pre>
       </section>
 
-      <section class="card danger">
+      <section class="card">
+    <h2>原生场景（WebView 后台也继续）</h2>
+    <div class="actions">
+      <button class="btn primary" @click="runNativeScenario">运行示例场景</button>
+      <button class="btn" @click="stopNativeScenario">停止场景</button>
+      <span class="meta">状态：{{ scenarioStatus }}</span>
+    </div>
+    <p class="hint">示例：等待 2s → 点击页面中心 → 再等待 3s。运行中按音量上+下 1.5s 会立即中止。</p>
+    <pre v-if="scenarioLog" class="output">{{ scenarioLog }}</pre>
+  </section>
+
+  <section class="card danger">
         <h2>急停</h2>
         <div class="actions">
           <button class="btn danger" @click="stopAll">立即急停</button>
@@ -138,6 +149,10 @@ export default {
       shellOut: '',
       message: '',
       listener: null,
+      scenarioListener: null,
+      scenarioFinishListener: null,
+      scenarioStatus: 'idle',
+      scenarioLog: '',
     };
   },
   async mounted() {
@@ -147,11 +162,28 @@ export default {
       this.stopped = true;
       this.toast('已急停（实体键或 API）');
     });
+    this.scenarioListener = await Automation.addListener('scenarioProgress', (event) => {
+      this.scenarioStatus = `${event.status || ''} ${event.index ?? ''}/${event.total ?? ''} ${event.type || ''}`.trim();
+      if (event.message) this.scenarioLog = `${this.scenarioLog}\n${event.message}`.trim();
+    });
+    this.scenarioFinishListener = await Automation.addListener('scenarioFinished', (event) => {
+      this.scenarioStatus = event.status || 'finished';
+      this.scenarioLog = `${this.scenarioLog}\n${event.message || ''}`.trim();
+      this.toast(event.status === 'completed' ? '原生场景完成' : `原生场景：${event.status || ''}`);
+    });
   },
   beforeDestroy() {
     if (this.listener) {
       this.listener.remove();
       this.listener = null;
+    }
+    if (this.scenarioListener) {
+      this.scenarioListener.remove();
+      this.scenarioListener = null;
+    }
+    if (this.scenarioFinishListener) {
+      this.scenarioFinishListener.remove();
+      this.scenarioFinishListener = null;
     }
   },
   methods: {
@@ -201,6 +233,29 @@ export default {
       } catch (err) {
         this.toast('后台保活失败：' + this.errText(err));
       }
+    },
+    async runNativeScenario() {
+      try {
+        this.scenarioLog = '';
+        const r = await Automation.runScenario({
+          name: 'demo',
+          steps: [
+            { type: 'log', text: '原生场景开始' },
+            { type: 'wait', ms: 2000 },
+            { type: 'tap', x: 540, y: 1200 },
+            { type: 'wait', ms: 3000 },
+            { type: 'log', text: '原生场景结束' },
+          ],
+        });
+        this.scenarioStatus = `running ${r.name}`;
+        this.toast('原生场景已启动');
+      } catch (err) {
+        this.toast('场景启动失败：' + this.errText(err));
+      }
+    },
+    async stopNativeScenario() {
+      await Automation.stopScenario().catch((e) => this.toast(this.errText(e)));
+      this.toast('已请求停止场景');
     },
     async dumpTree() {
       try {

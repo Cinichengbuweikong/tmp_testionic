@@ -50,6 +50,12 @@ OCR 改为复用 recognizer、`screencap` raw RGBA、可裁剪 `region`/`maxWidt
 `capacitor-background-keepalive` 可正常启动前台服务并显示常驻通知；实测后台仍可调用
 插件 OCR/点击，但 WebView JS 定时器会被节流（约 1/3），长任务仍建议原生队列。
 
+**原生场景 runner**：新增 `runScenario/stopScenario/getScenarioStatus` 与
+`scenarioStarted/scenarioProgress/scenarioFinished` 事件；支持 wait/shell/tap/swipe/key/
+text/screenshot/log 步骤，在插件 native 线程执行。实测 ACFun 场景运行中按音量上+下
+1.5s，`getScenarioStatus()` 立即变为 `status:'stopped', stopReason:'emergency'`；
+两次复测分别停在第 9/10 步，急停后 reset 可恢复。自动化页新增「原生场景」示例按钮。
+
 **注意/限制**：API 29 截屏依赖 root/Shizuku；`FLAG_SECURE` 黑屏；游戏/Canvas 树可能为空；
 Google Play 对无障碍自动化审核严格（建议企业/侧载）；Android 13+ 侧载需允许“受限设置”。
 

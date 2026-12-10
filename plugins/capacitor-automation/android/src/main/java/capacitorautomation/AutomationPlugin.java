@@ -56,7 +56,13 @@ public class AutomationPlugin extends Plugin {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static final Object OCR_LOCK = new Object();
     private static volatile TextRecognizer OCR_CLIENT;
+    private volatile ScenarioRun activeScenario;
+    private volatile JSObject lastScenarioStatus;
     private final Runnable emergencyListener = () -> {
+        ScenarioRun run = activeScenario;
+        if (run != null) {
+            run.stop("emergency");
+        }
         JSObject event = new JSObject();
         event.put("stopped", true);
         event.put("reason", EmergencyStop.REASON_VOLUME_COMBO);
@@ -544,6 +550,264 @@ public class AutomationPlugin extends Plugin {
                 call.reject("OCR_FAILED: " + error.getMessage(), String.valueOf(error.getMessage()));
             }
         });
+    }
+
+    @PluginMethod
+    public void runScenario(PluginCall call) {
+        if (blocked(call)) return;
+        JSArray steps = call.getArray("steps");
+        if (steps == null || steps.length() == 0) {
+            call.reject("SCENARIO_EMPTY: steps 不能为空", "SCENARIO_EMPTY");
+            return;
+        }
+        ScenarioRun current = activeScenario;
+        if (current != null && current.isRunning()) {
+            call.reject("SCENARIO_RUNNING: 已有场景在运行", "SCENARIO_RUNNING");
+            return;
+        }
+        String name = call.getString("name", "scenario");
+        ScenarioRun run = new ScenarioRun(name, steps);
+        activeScenario = run;
+        run.start();
+        JSObject out = new JSObject();
+        out.put("started", true);
+        out.put("name", name);
+        out.put("steps", steps.length());
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void stopScenario(PluginCall call) {
+        ScenarioRun run = activeScenario;
+        if (run != null) {
+            run.stop("api");
+        }
+        JSObject out = new JSObject();
+        out.put("stopping", run != null);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void getScenarioStatus(PluginCall call) {
+        ScenarioRun run = activeScenario;
+        JSObject out;
+        if (run != null) {
+            out = run.status();
+        } else if (lastScenarioStatus != null) {
+            out = lastScenarioStatus;
+        } else {
+            out = new JSObject();
+            out.put("running", false);
+            out.put("status", "idle");
+        }
+        call.resolve(out);
+    }
+
+    private final class ScenarioRun implements Runnable {
+        private final String name;
+        private final JSArray steps;
+        private final long startedAt = System.currentTimeMillis();
+        private volatile Thread thread;
+        private volatile boolean stopped;
+        private volatile String stopReason;
+        private volatile String state = "running";
+        private volatile int index;
+        private volatile String currentType = "";
+
+        ScenarioRun(String name, JSArray steps) {
+            this.name = name;
+            this.steps = steps;
+        }
+
+        void start() {
+            thread = new Thread(this, "automation-scenario");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        boolean isRunning() {
+            return "running".equals(state);
+        }
+
+        void stop(String reason) {
+            if (!"running".equals(state)) return;
+            stopped = true;
+            stopReason = reason;
+            Thread t = thread;
+            if (t != null) t.interrupt();
+            RootShell.killAll();
+            ShizukuShell.killAll();
+        }
+
+        JSObject status() {
+            JSObject out = new JSObject();
+            out.put("running", isRunning());
+            out.put("name", name);
+            out.put("status", state);
+            out.put("index", index);
+            out.put("total", steps.length());
+            out.put("type", currentType);
+            out.put("stopReason", stopReason == null ? "" : stopReason);
+            out.put("elapsedMs", System.currentTimeMillis() - startedAt);
+            return out;
+        }
+
+        private boolean ensureRunning() {
+            if (!stopped && !EmergencyStop.isStopped()) return true;
+            if (EmergencyStop.isStopped() && stopReason == null) {
+                stopReason = "emergency";
+            }
+            if (state.equals("running")) state = "stopped";
+            return false;
+        }
+
+        private void emit(String event, JSObject data) {
+            mainHandler.post(() -> notifyListeners(event, data));
+        }
+
+        private void sleepInterruptible(long ms) {
+            long end = System.currentTimeMillis() + Math.max(0, ms);
+            while (System.currentTimeMillis() < end) {
+                if (!ensureRunning()) throw new StoppedException();
+                long left = end - System.currentTimeMillis();
+                try {
+                    Thread.sleep(Math.max(20, Math.min(100, left)));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new StoppedException();
+                }
+            }
+            if (!ensureRunning()) throw new StoppedException();
+        }
+
+        @Override
+        public void run() {
+            JSObject started = new JSObject();
+            started.put("name", name);
+            started.put("total", steps.length());
+            emit("scenarioStarted", started);
+            String message = "";
+            try {
+                for (index = 0; index < steps.length(); index++) {
+                    if (!ensureRunning()) throw new StoppedException();
+                    JSObject step = new JSObject(steps.getJSONObject(index).toString());
+                    currentType = step.optString("type", "");
+                    JSObject progress = status();
+                    progress.put("message", "开始 " + currentType);
+                    emit("scenarioProgress", progress);
+                    execute(step);
+                }
+                if (ensureRunning()) {
+                    state = "completed";
+                    message = "场景完成";
+                }
+            } catch (StoppedException e) {
+                state = "stopped";
+                message = "已停止：" + (stopReason == null ? "api" : stopReason);
+            } catch (Throwable e) {
+                state = "failed";
+                message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            } finally {
+                if (EmergencyStop.isStopped() && !"completed".equals(state)) {
+                    state = "stopped";
+                    if (stopReason == null) stopReason = "emergency";
+                }
+                JSObject finished = status();
+                finished.put("message", message);
+                lastScenarioStatus = finished;
+                activeScenario = null;
+                emit("scenarioFinished", finished);
+            }
+        }
+
+        private void execute(JSObject step) throws Exception {
+            String type = step.optString("type", "");
+            switch (type) {
+                case "wait": {
+                    sleepInterruptible(step.optInt("ms", 500));
+                    return;
+                }
+                case "shell": {
+                    String command = step.optString("command", "");
+                    if (command.isEmpty()) throw new IllegalArgumentException("shell.command 为空");
+                    int code = runPrivileged(command, Math.max(1000, Math.min(120000, step.optInt("timeoutMs", 15000))));
+                    if (!ensureRunning()) throw new StoppedException();
+                    if (code != 0 && !step.optBoolean("optional", false)) {
+                        throw new IllegalStateException("shell 返回 " + code + "：" + command);
+                    }
+                    log("shell code=" + code + " " + command);
+                    return;
+                }
+                case "tap": {
+                    int x = step.optInt("x", -1);
+                    int y = step.optInt("y", -1);
+                    if (x < 0 || y < 0) throw new IllegalArgumentException("tap 坐标无效");
+                    boolean ok = withService(service -> service.tap(x, y), 5000);
+                    if (!ok) ok = privilegedTap(x, y);
+                    if (!ok) throw new IllegalStateException("tap 失败：" + x + "," + y);
+                    return;
+                }
+                case "swipe": {
+                    int fx = step.optInt("fromX", 0);
+                    int fy = step.optInt("fromY", 0);
+                    int tx = step.optInt("toX", 0);
+                    int ty = step.optInt("toY", 0);
+                    long duration = Math.max(50, step.optInt("durationMs", 300));
+                    boolean ok = withService(service -> service.swipe(fx, fy, tx, ty, duration), 5000);
+                    if (!ok) {
+                        int code = runPrivileged("input swipe " + fx + " " + fy + " " + tx + " " + ty + " " + duration, 8000);
+                        ok = code == 0;
+                    }
+                    if (!ok) throw new IllegalStateException("swipe 失败");
+                    return;
+                }
+                case "key": {
+                    injectKey(step.optString("name", ""));
+                    if (!ensureRunning()) throw new StoppedException();
+                    return;
+                }
+                case "text": {
+                    String text = step.optString("text", "");
+                    boolean ok = withService(service -> service.setText(text), 5000);
+                    if (!ok) {
+                        // 简单回退：清空后用 input text 输入。
+                        String escaped = text.replace("'", "'\\''").replace(" ", "%s");
+                        int code = runPrivileged(
+                            "input keyevent 123; input keyevent 67; input keyevent 67; input text '" + escaped + "'",
+                            10000
+                        );
+                        ok = code == 0;
+                    }
+                    if (!ok) throw new IllegalStateException("text 失败");
+                    if (!ensureRunning()) throw new StoppedException();
+                    return;
+                }
+                case "screenshot": {
+                    JSObject shot = captureScreen();
+                    log("screenshot " + shot.optInt("width", 0) + "x" + shot.optInt("height", 0));
+                    if (!ensureRunning()) throw new StoppedException();
+                    return;
+                }
+                case "log": {
+                    log(step.optString("text", ""));
+                    return;
+                }
+                default:
+                    throw new IllegalArgumentException("未知 step type：" + type);
+            }
+        }
+
+        private void log(String message) {
+            JSObject data = status();
+            data.put("message", message);
+            emit("scenarioProgress", data);
+        }
+    }
+
+    private static final class StoppedException extends RuntimeException {
+        StoppedException() {
+            super("scenario stopped");
+        }
     }
 
     @PluginMethod
