@@ -59,6 +59,10 @@ text/screenshot/log 步骤，在插件 native 线程执行。实测 ACFun 场景
 新增 `getForegroundInfo()`：实测 Bridge/树探测 ~12ms；树 `find` ~6–20ms，OCR ~0.8–0.95s；
 当前测试页 WebView 只暴露 3 个节点、无文本，返回 `recommended:'ocr'`。原生 runner
 20 个 log 步骤约 3ms native、69ms wall；20 次 JS bridge 调用约 200ms。
+新增 native `ocrTap` step：按阅读顺序收集所有匹配，支持 `match(exact/contains/regex)`、
+`granularity(line/block/element)`、`index`（负数从末尾）、`region`、`timeoutMs`/
+`intervalMs`、`offsetX/Y`、`optional`、`tap:false`；实测同页两个「OCR」候选可分别选 #0/#1，
+日志会输出候选数和最终坐标。
 
 **注意/限制**：API 29 截屏依赖 root/Shizuku；`FLAG_SECURE` 黑屏；游戏/Canvas 树可能为空；
 Google Play 对无障碍自动化审核严格（建议企业/侧载）；Android 13+ 侧载需允许“受限设置”。

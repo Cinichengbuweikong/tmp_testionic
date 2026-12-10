@@ -36,12 +36,16 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * Android 自动化插件。
@@ -493,77 +497,188 @@ public class AutomationPlugin extends Plugin {
         final int maxWidth = Math.max(240, call.getInt("maxWidth", 540));
         final JSObject region = call.getObject("region");
         executor.execute(() -> {
-            long started = System.currentTimeMillis();
-            long screenshotMs = 0;
             try {
-                Bitmap bitmap;
-                if (base64 != null && !base64.isEmpty()) {
-                    byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
-                    bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                } else {
-                    Captured captured = captureBitmap();
-                    screenshotMs = System.currentTimeMillis() - started;
-                    bitmap = captured.bitmap;
-                }
-                if (bitmap == null) {
-                    throw new IllegalStateException("图片解码失败");
-                }
-                int offsetX = 0;
-                int offsetY = 0;
-                if (region != null) {
-                    int x = Math.max(0, region.getInteger("x", 0));
-                    int y = Math.max(0, region.getInteger("y", 0));
-                    int w = Math.max(1, Math.min(bitmap.getWidth() - x, region.getInteger("width", bitmap.getWidth())));
-                    int h = Math.max(1, Math.min(bitmap.getHeight() - y, region.getInteger("height", bitmap.getHeight())));
-                    bitmap = Bitmap.createBitmap(bitmap, x, y, w, h);
-                    offsetX = x;
-                    offsetY = y;
-                }
-                float scale = 1f;
-                if (bitmap.getWidth() > maxWidth) {
-                    scale = maxWidth / (float) bitmap.getWidth();
-                    int targetHeight = Math.max(1, Math.round(bitmap.getHeight() * scale));
-                    bitmap = Bitmap.createScaledBitmap(bitmap, maxWidth, targetHeight, true);
-                }
-                long ocrStart = System.currentTimeMillis();
-                Text result;
-                synchronized (OCR_LOCK) {
-                    result = Tasks.await(
-                        recognizer().process(InputImage.fromBitmap(bitmap, 0)),
-                        30,
-                        TimeUnit.SECONDS
-                    );
-                }
-                long ocrMs = System.currentTimeMillis() - ocrStart;
-                JSArray blocks = new JSArray();
-                for (Text.TextBlock block : result.getTextBlocks()) {
-                    Rect bounds = block.getBoundingBox();
-                    if (bounds == null) continue;
-                    JSObject b = new JSObject();
-                    b.put("text", block.getText());
-                    JSObject box = new JSObject();
-                    box.put("x", offsetX + Math.round(bounds.left / scale));
-                    box.put("y", offsetY + Math.round(bounds.top / scale));
-                    box.put("width", Math.max(1, Math.round(bounds.width() / scale)));
-                    box.put("height", Math.max(1, Math.round(bounds.height() / scale)));
-                    b.put("bounds", box);
-                    b.put("confidence", 1.0);
-                    blocks.put(b);
-                }
-                JSObject timing = new JSObject();
-                timing.put("screenshotMs", screenshotMs);
-                timing.put("ocrMs", ocrMs);
-                timing.put("totalMs", System.currentTimeMillis() - started);
-                timing.put("scale", scale);
-                JSObject out = new JSObject();
-                out.put("text", result.getText());
-                out.put("blocks", blocks);
-                out.put("timings", timing);
-                call.resolve(out);
+                call.resolve(performOcr(base64, maxWidth, region));
             } catch (Throwable error) {
                 call.reject("OCR_FAILED: " + error.getMessage(), String.valueOf(error.getMessage()));
             }
         });
+    }
+
+    /** 同步 OCR（在插件 executor 或 runner 线程调用）。 */
+    private JSObject performOcr(String base64, int maxWidth, JSObject region) throws Exception {
+        OcrData data = recognizeOcr(base64, maxWidth, region);
+        JSArray blocks = new JSArray();
+        for (Text.TextBlock block : data.result.getTextBlocks()) {
+            Rect bounds = block.getBoundingBox();
+            if (bounds == null) continue;
+            JSObject b = new JSObject();
+            b.put("text", block.getText());
+            JSObject box = new JSObject();
+            box.put("x", data.offsetX + Math.round(bounds.left / data.scale));
+            box.put("y", data.offsetY + Math.round(bounds.top / data.scale));
+            box.put("width", Math.max(1, Math.round(bounds.width() / data.scale)));
+            box.put("height", Math.max(1, Math.round(bounds.height() / data.scale)));
+            b.put("bounds", box);
+            b.put("confidence", 1.0);
+            blocks.put(b);
+        }
+        JSObject timing = new JSObject();
+        timing.put("screenshotMs", data.screenshotMs);
+        timing.put("ocrMs", data.ocrMs);
+        timing.put("totalMs", data.totalMs);
+        timing.put("scale", data.scale);
+        JSObject out = new JSObject();
+        out.put("text", data.result.getText());
+        out.put("blocks", blocks);
+        out.put("timings", timing);
+        return out;
+    }
+
+    private static final class OcrData {
+        final Text result;
+        final int offsetX;
+        final int offsetY;
+        final float scale;
+        final long screenshotMs;
+        final long ocrMs;
+        final long totalMs;
+
+        OcrData(Text result, int offsetX, int offsetY, float scale, long screenshotMs, long ocrMs, long totalMs) {
+            this.result = result;
+            this.offsetX = offsetX;
+            this.offsetY = offsetY;
+            this.scale = scale;
+            this.screenshotMs = screenshotMs;
+            this.ocrMs = ocrMs;
+            this.totalMs = totalMs;
+        }
+    }
+
+    private OcrData recognizeOcr(String base64, int maxWidth, JSObject region) throws Exception {
+        long started = System.currentTimeMillis();
+        long screenshotMs = 0;
+        Bitmap bitmap;
+        if (base64 != null && !base64.isEmpty()) {
+            byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+            bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+        } else {
+            Captured captured = captureBitmap();
+            screenshotMs = System.currentTimeMillis() - started;
+            bitmap = captured.bitmap;
+        }
+        if (bitmap == null) {
+            throw new IllegalStateException("图片解码失败");
+        }
+        int offsetX = 0;
+        int offsetY = 0;
+        if (region != null) {
+            int x = Math.max(0, region.getInteger("x", 0));
+            int y = Math.max(0, region.getInteger("y", 0));
+            int w = Math.max(1, Math.min(bitmap.getWidth() - x, region.getInteger("width", bitmap.getWidth())));
+            int h = Math.max(1, Math.min(bitmap.getHeight() - y, region.getInteger("height", bitmap.getHeight())));
+            bitmap = Bitmap.createBitmap(bitmap, x, y, w, h);
+            offsetX = x;
+            offsetY = y;
+        }
+        float scale = 1f;
+        if (bitmap.getWidth() > maxWidth) {
+            scale = maxWidth / (float) bitmap.getWidth();
+            int targetHeight = Math.max(1, Math.round(bitmap.getHeight() * scale));
+            bitmap = Bitmap.createScaledBitmap(bitmap, maxWidth, targetHeight, true);
+        }
+        long ocrStart = System.currentTimeMillis();
+        Text result;
+        synchronized (OCR_LOCK) {
+            result = Tasks.await(
+                recognizer().process(InputImage.fromBitmap(bitmap, 0)),
+                30,
+                TimeUnit.SECONDS
+            );
+        }
+        long ocrMs = System.currentTimeMillis() - ocrStart;
+        return new OcrData(result, offsetX, offsetY, scale, screenshotMs, ocrMs, System.currentTimeMillis() - started);
+    }
+
+    private static final class OcrCandidate {
+        final String text;
+        final Rect bounds;
+
+        OcrCandidate(String text, Rect bounds) {
+            this.text = text;
+            this.bounds = bounds;
+        }
+    }
+
+    /**
+     * 收集所有匹配候选，按阅读顺序（从上到下、从左到右）排序。
+     * granularity=line 最稳；block 适合整块文案；element 适合同一行多个相同元素。
+     */
+    private List<OcrCandidate> collectOcrCandidates(
+        OcrData data,
+        String query,
+        String mode,
+        boolean caseSensitive,
+        String granularity
+    ) {
+        List<OcrCandidate> out = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        for (Text.TextBlock block : data.result.getTextBlocks()) {
+            if ("block".equals(granularity)) {
+                addOcrCandidate(out, seen, data, block.getText(), block.getBoundingBox(), query, mode, caseSensitive);
+                continue;
+            }
+            for (Text.Line line : block.getLines()) {
+                if (!"element".equals(granularity)) {
+                    addOcrCandidate(out, seen, data, line.getText(), line.getBoundingBox(), query, mode, caseSensitive);
+                } else {
+                    for (Text.Element element : line.getElements()) {
+                        addOcrCandidate(out, seen, data, element.getText(), element.getBoundingBox(), query, mode, caseSensitive);
+                    }
+                }
+            }
+        }
+        out.sort(Comparator
+            .comparingInt((OcrCandidate c) -> c.bounds.top)
+            .thenComparingInt(c -> c.bounds.left));
+        return out;
+    }
+
+    private void addOcrCandidate(
+        List<OcrCandidate> out,
+        HashSet<String> seen,
+        OcrData data,
+        String value,
+        Rect rawBounds,
+        String query,
+        String mode,
+        boolean caseSensitive
+    ) {
+        if (value == null || rawBounds == null || !ocrTextMatches(value, query, mode, caseSensitive)) {
+            return;
+        }
+        Rect bounds = new Rect(
+            data.offsetX + Math.round(rawBounds.left / data.scale),
+            data.offsetY + Math.round(rawBounds.top / data.scale),
+            data.offsetX + Math.round(rawBounds.right / data.scale),
+            data.offsetY + Math.round(rawBounds.bottom / data.scale)
+        );
+        String key = value + "@" + bounds.left + "," + bounds.top + "," + bounds.right + "," + bounds.bottom;
+        if (seen.add(key)) {
+            out.add(new OcrCandidate(value, bounds));
+        }
+    }
+
+    private boolean ocrTextMatches(String value, String query, String mode, boolean caseSensitive) {
+        if (value == null || query == null || query.isEmpty()) return false;
+        if ("regex".equals(mode)) {
+            int flags = caseSensitive ? 0 : Pattern.CASE_INSENSITIVE;
+            return Pattern.compile(query, flags).matcher(value).find();
+        }
+        if ("exact".equals(mode)) {
+            return caseSensitive ? value.equals(query) : value.equalsIgnoreCase(query);
+        }
+        return caseSensitive ? value.contains(query) : value.toLowerCase().contains(query.toLowerCase());
     }
 
     @PluginMethod
@@ -774,6 +889,64 @@ public class AutomationPlugin extends Plugin {
                         attempt.tapped = privilegedTap(attempt.info.bounds.centerX(), attempt.info.bounds.centerY());
                     }
                     if (!attempt.tapped) throw new IllegalStateException("findTap 没找到可点击节点");
+                    if (!ensureRunning()) throw new StoppedException();
+                    return;
+                }
+                case "ocrTap": {
+                    String query = step.optString("text", "");
+                    if (query.isEmpty()) throw new IllegalArgumentException("ocrTap.text 为空");
+                    String mode = step.optString("match", "contains");
+                    String granularity = step.optString("granularity", "line");
+                    boolean caseSensitive = step.optBoolean("caseSensitive", false);
+                    boolean optional = step.optBoolean("optional", false);
+                    boolean doTap = step.optBoolean("tap", true);
+                    int wantedIndex = step.optInt("index", 0);
+                    int maxWidth = Math.max(240, step.optInt("maxWidth", 540));
+                    int offsetX = step.optInt("offsetX", 0);
+                    int offsetY = step.optInt("offsetY", 0);
+                    long timeoutMs = Math.max(200, Math.min(30000, step.optInt("timeoutMs", 3000)));
+                    long intervalMs = Math.max(100, Math.min(5000, step.optInt("intervalMs", 300)));
+                    JSONObject rawRegion = step.optJSONObject("region");
+                    JSObject region = rawRegion == null ? null : new JSObject(rawRegion.toString());
+                    long deadline = System.currentTimeMillis() + timeoutMs;
+                    List<OcrCandidate> matches = new ArrayList<>();
+                    int polls = 0;
+                    while (true) {
+                        if (!ensureRunning()) throw new StoppedException();
+                        OcrData data = recognizeOcr(null, maxWidth, region);
+                        polls++;
+                        matches = collectOcrCandidates(data, query, mode, caseSensitive, granularity);
+                        if (!matches.isEmpty()) break;
+                        long left = deadline - System.currentTimeMillis();
+                        if (left <= 0) break;
+                        sleepInterruptible(Math.min(intervalMs, left));
+                    }
+                    if (matches.isEmpty()) {
+                        String detail = "ocrTap 未找到「" + query + "」（" + matches.size() + " 个候选，" + polls + " 次 OCR）";
+                        if (optional) {
+                            log(detail + "，optional 跳过");
+                            return;
+                        }
+                        throw new IllegalStateException(detail);
+                    }
+                    int selected = wantedIndex < 0 ? matches.size() + wantedIndex : wantedIndex;
+                    if (selected < 0 || selected >= matches.size()) {
+                        String detail = "ocrTap 候选越界：index=" + wantedIndex + "，共 " + matches.size() + " 个";
+                        if (optional) {
+                            log(detail + "，optional 跳过");
+                            return;
+                        }
+                        throw new IllegalStateException(detail);
+                    }
+                    OcrCandidate candidate = matches.get(selected);
+                    int tapX = candidate.bounds.centerX() + offsetX;
+                    int tapY = candidate.bounds.centerY() + offsetY;
+                    log("ocrTap「" + candidate.text + "」候选 " + matches.size() + "，选 #" + selected
+                        + " @" + tapX + "," + tapY + "（" + polls + " 次 OCR）");
+                    if (!doTap) return;
+                    boolean ok = withService(service -> service.tap(tapX, tapY), 5000);
+                    if (!ok) ok = privilegedTap(tapX, tapY);
+                    if (!ok) throw new IllegalStateException("ocrTap 点击失败：" + tapX + "," + tapY);
                     if (!ensureRunning()) throw new StoppedException();
                     return;
                 }

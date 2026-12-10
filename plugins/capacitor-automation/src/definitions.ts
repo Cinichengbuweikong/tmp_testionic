@@ -201,6 +201,32 @@ export type ScenarioStep =
   | { type: 'shell'; command: string; timeoutMs?: number; optional?: boolean }
   | { type: 'tap'; x: number; y: number }
   | { type: 'findTap'; text?: string; id?: string; description?: string; className?: string; index?: number; exact?: boolean }
+  | {
+      type: 'ocrTap';
+      /** 要查找的文字。 */
+      text: string;
+      /** 匹配模式，默认 contains。 */
+      match?: 'contains' | 'exact' | 'regex';
+      /** 候选粒度：line 默认（列表行），block 整块，element 元素（同一行多个相同字）。 */
+      granularity?: 'line' | 'block' | 'element';
+      /** 匹配候选的序号，0 开始；负数从末尾选。 */
+      index?: number;
+      caseSensitive?: boolean;
+      /** 只 OCR 这个屏幕区域，减少耗时。 */
+      region?: AutomationBounds;
+      maxWidth?: number;
+      /** 等待文字出现的最长时间，默认 3000ms。 */
+      timeoutMs?: number;
+      /** OCR 轮询间隔，默认 300ms。 */
+      intervalMs?: number;
+      /** 点击相对候选中心的偏移，适合点文字右侧的按钮。 */
+      offsetX?: number;
+      offsetY?: number;
+      /** 找不到时是否跳过而不是失败。 */
+      optional?: boolean;
+      /** false 时只做匹配/日志，不点击。 */
+      tap?: boolean;
+    }
   | { type: 'swipe'; fromX: number; fromY: number; toX: number; toY: number; durationMs?: number }
   | { type: 'key'; name: string }
   | { type: 'text'; text: string }

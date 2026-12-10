@@ -239,6 +239,7 @@ await Automation.runScenario({
     { type: 'wait', ms: 1000 },
     { type: 'tap', x: 540, y: 1200 },
     { type: 'findTap', text: '登录', exact: true },
+    { type: 'ocrTap', text: '赞', match: 'exact', index: 0 },
     { type: 'text', text: 'hello' },
     { type: 'swipe', fromX: 540, fromY: 1900, toX: 540, toY: 600 },
     { type: 'key', name: 'home' },
@@ -250,6 +251,39 @@ const s = await Automation.getScenarioStatus();
 // {running,name,status,index,total,type,stopReason,elapsedMs}
 await Automation.stopScenario();
 ```
+
+### `ocrTap` 多候选设计
+
+同一页面经常有多个「赞」「关注」「播放」等相同文字。`ocrTap` 会收集**所有**匹配候选，
+按阅读顺序（从上到下、同一行从左到右）排序，再用 `index` 选择：
+
+```ts
+{ type: 'ocrTap', text: '赞', match: 'exact', index: 1 } // 第二个「赞」
+{ type: 'ocrTap', text: '赞', index: -1 }                // 最后一个
+```
+
+| 参数 | 作用 |
+|---|---|
+| `text` | 要匹配的文字 |
+| `match` | `contains`（默认）/ `exact` / `regex` |
+| `granularity` | `line`（默认，按 OCR 行）/ `block`（整块）/ `element`（同一行内多个元素） |
+| `index` | 候选择一，`0` 开始；负数从末尾选 |
+| `caseSensitive` | 默认 `false` |
+| `region` | 只识别屏幕某区域，减少耗时 |
+| `maxWidth` | OCR 缩放宽度，默认 540 |
+| `timeoutMs` / `intervalMs` | 等待出现并轮询，默认 3s / 300ms |
+| `offsetX` / `offsetY` | 相对候选中心的点击偏移 |
+| `optional` | 找不到时跳过而不是让场景失败 |
+| `tap` | `false` 时只匹配并写日志，不点击 |
+
+每个 `ocrTap` 都会在 `scenarioProgress.message` 中写：
+
+```text
+ocrTap「赞」候选 3，选 #1 @742,1586（2 次 OCR）
+```
+
+这样能直接看到 OCR 找到几个同名候选、最终选了哪一个；`tap:false` 可用于先探测布局。
+如果所有候选都来自同一行且 OCR 把它们合成一个 line，用 `granularity:'element'` 再试。
 
 事件：`scenarioStarted` / `scenarioProgress` / `scenarioFinished`。每一步开始前都会检查
 急停标记；按音量上+下 1.5s 后场景立即变成 `status:'stopped', stopReason:'emergency'`，
