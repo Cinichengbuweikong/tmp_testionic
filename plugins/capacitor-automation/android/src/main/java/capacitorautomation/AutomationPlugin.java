@@ -104,6 +104,12 @@ public class AutomationPlugin extends Plugin {
                 out.put("root", root);
                 out.put("shizuku", shizuku);
                 out.put("shizukuAuthorized", shizukuAuthorized);
+                out.put("appShell", true);
+                JSArray shellBackends = new JSArray();
+                if (root) shellBackends.put("root");
+                if (shizukuAuthorized) shellBackends.put("shizuku");
+                shellBackends.put("app");
+                out.put("shellBackends", shellBackends);
                 out.put("keyInjection", root ? "root" : shizukuAuthorized ? "shizuku" : "accessibility");
                 out.put("emergencyStop", true);
                 out.put("sdkInt", Build.VERSION.SDK_INT);
@@ -445,6 +451,11 @@ public class AutomationPlugin extends Plugin {
                     resolveShell(call, "shizuku", r.code, r.stdout, r.stderr, r.timedOut);
                     return;
                 }
+                if ("app".equals(backend) || "local".equals(backend)) {
+                    LocalShell.Result r = LocalShell.exec(command, timeoutMs);
+                    resolveShell(call, "app", r.code, r.stdout, r.stderr, r.timedOut);
+                    return;
+                }
                 if (RootShell.isAvailable()) {
                     RootShell.Result r = RootShell.exec(command, timeoutMs);
                     resolveShell(call, "root", r.code, r.stdout, r.stderr, r.timedOut);
@@ -452,7 +463,9 @@ public class AutomationPlugin extends Plugin {
                     ShizukuShell.Result r = ShizukuShell.exec(command, timeoutMs);
                     resolveShell(call, "shizuku", r.code, r.stdout, r.stderr, r.timedOut);
                 } else {
-                    call.reject("SHELL_UNAVAILABLE: 需要 root 或已授权的 Shizuku", "SHELL_UNAVAILABLE");
+                    // 没有 root/Shizuku 时回退到 App 本地 shell（权限受限，但 shell 永远可用）。
+                    LocalShell.Result r = LocalShell.exec(command, timeoutMs);
+                    resolveShell(call, "app", r.code, r.stdout, r.stderr, r.timedOut);
                 }
             } catch (Throwable error) {
                 call.reject("SHELL_FAILED: " + error.getMessage(), String.valueOf(error.getMessage()));
@@ -859,12 +872,14 @@ public class AutomationPlugin extends Plugin {
                 case "shell": {
                     String command = step.optString("command", "");
                     if (command.isEmpty()) throw new IllegalArgumentException("shell.command 为空");
-                    int code = runPrivileged(command, Math.max(1000, Math.min(120000, step.optInt("timeoutMs", 15000))));
+                    String backend = step.optString("backend", "auto");
+                    long timeout = Math.max(1000, Math.min(120000, step.optInt("timeoutMs", 15000)));
+                    int code = runShellCommand(command, backend, timeout);
                     if (!ensureRunning()) throw new StoppedException();
                     if (code != 0 && !step.optBoolean("optional", false)) {
                         throw new IllegalStateException("shell 返回 " + code + "：" + command);
                     }
-                    log("shell code=" + code + " " + command);
+                    log("shell[" + backend + "] code=" + code + " " + command);
                     return;
                 }
                 case "findTap": {
@@ -1115,6 +1130,27 @@ public class AutomationPlugin extends Plugin {
             "input swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " " + Math.max(50, duration),
             8000
         ) == 0;
+    }
+
+    private int runShellCommand(String command, String backend, long timeoutMs) throws Exception {
+        if ("root".equals(backend)) {
+            if (!RootShell.isAvailable()) throw new IllegalStateException("root 不可用");
+            return RootShell.exec(command, timeoutMs).code;
+        }
+        if ("shizuku".equals(backend)) {
+            if (!ShizukuShell.isAuthorized()) throw new IllegalStateException("Shizuku 未授权");
+            return ShizukuShell.exec(command, timeoutMs).code;
+        }
+        if ("app".equals(backend) || "local".equals(backend)) {
+            return LocalShell.exec(command, timeoutMs).code;
+        }
+        if (RootShell.isAvailable()) {
+            return RootShell.exec(command, timeoutMs).code;
+        }
+        if (ShizukuShell.isAuthorized()) {
+            return ShizukuShell.exec(command, timeoutMs).code;
+        }
+        return LocalShell.exec(command, timeoutMs).code;
     }
 
     private int runPrivileged(String command, long timeoutMs) {

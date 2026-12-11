@@ -180,13 +180,47 @@ OCR 使用 ML Kit 中文模型，首次识别可能需要下载模型；之后�
 ```ts
 const r = await Automation.shell({
   command: 'id; getprop ro.product.model',
-  backend: 'auto', // auto | root | shizuku
+  backend: 'auto', // auto | root | shizuku | app | local
   timeoutMs: 20000,
 });
-// {code, stdout, stderr, backend:'root'|'shizuku', timedOut}
+// {code, stdout, stderr, backend:'root'|'shizuku'|'app', timedOut}
 ```
 
-`auto` 优先 root，root 不可用时才用 Shizuku。
+`auto` 按 **root → Shizuku → app** 依次回退；前一个不可用才尝试下一个，不会因为
+root 命令失败而静默降级。
+
+| backend | 身份 / 前提 | 能做什么 | 主要限制 |
+|---|---|---|---|
+| `root` | UID 0（Magisk `su`） | 完整 root shell；`input`、`screencap`、`settings`、`appops`、访问 `/data` 等 | 仍受 SELinux/Magisk 策略限制；不要在系统分区做破坏性操作 |
+| `shizuku` | Shizuku 服务已启动且 App 已授权；身份取决于 Shizuku 的启动方式（shell UID 或 root） | adb/shell 级命令；通常可 `input`、`screencap`、`pm`、`settings`（具体看 server 权限） | 不是每个设备都能 root 启动；不能保证访问其他 App 私有数据；server 没授权时不可用 |
+| `app` / `local` | **不需要 root 或 Shizuku**；直接以本 App UID 启动 `/system/bin/sh` | sh 内建命令、`id`/`getprop`、App 自己有权访问的文件/外部存储、部分普通命令 | 不能 `su`；不能 `input`（INJECT_EVENTS）；不能 `screencap`；不能 `settings put`；不能读写其他 App 私有目录/系统目录；`pm`/`am` 的很多特权操作会被拒绝 |
+| `auto` | 按 root → Shizuku → app 尝试 | 总是尽量给出一个可用后端 | 返回的 `backend` 告诉你实际用了哪个；`app` 的结果权限最低 |
+
+`app` 模式示例：
+
+```ts
+const r = await Automation.shell({
+  command: 'id; echo APP_SHELL_OK; getprop ro.product.model',
+  backend: 'app',
+});
+// code=0，stdout 中的 uid 是 App 的 UID（例如 u0_a203），不是 0
+```
+
+能力探测会返回：
+
+```ts
+const caps = await Automation.getCapabilities();
+// caps.shellBackends = ['root','shizuku','app']
+// caps.appShell = true
+```
+
+注意：
+
+- **`app` shell 不能替代 root/Shizuku**：它只能做 App 权限内的命令；
+- 有些命令（例如 `input`）可能返回 `code=0` 但实际没有注入效果；以 `stderr` 和实际屏幕变化为准；
+- `screenshot`/`ocr` 仍然需要 root 或已授权的 Shizuku（本机 API 29）；`app` shell 不能截屏；
+- 急停会同时终止 root、Shizuku 和 app shell 子进程；
+- native runner 的 `shell` step 也支持 `backend:'app'`。
 
 > **安全警告**：shell 是任意命令执行能力。不要在 UI 里直接暴露给不可信输入；不要执行会清数据/改系统分区的命令。插件只负责执行，不负责审计命令。
 

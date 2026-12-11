@@ -50,7 +50,7 @@
           <span class="meta">节点数：{{ treeCount }}</span>
           <span class="meta">{{ treeSummary }}</span>
           <span class="spacer" />
-          <button class="btn" @click="tapCenter">点击屏幕中心</button>
+          <button class="btn" @click="tapCenter">点击空白处</button>
           <button class="btn" @click="swipeUp">上滑</button>
           <button class="btn" @click="swipeDown">下滑</button>
         </div>
@@ -75,12 +75,13 @@
       </section>
 
       <section class="card">
-        <h2>Shell（root / Shizuku）</h2>
+        <h2>Shell（root / Shizuku / app）</h2>
         <div class="row">
           <select v-model="shellBackend" class="input small">
             <option value="auto">auto</option>
             <option value="root">root</option>
             <option value="shizuku">shizuku</option>
+            <option value="app">app（本地受限）</option>
           </select>
           <input v-model="shellCmd" class="input" placeholder="例如 id; getprop ro.product.model" @keyup.enter="runShell" />
           <button class="btn primary" :disabled="!shellCmd" @click="runShell">执行</button>
@@ -95,7 +96,7 @@
       <button class="btn" @click="stopNativeScenario">停止场景</button>
       <span class="meta">状态：{{ scenarioStatus }}</span>
     </div>
-    <p class="hint">示例：等待 2s → 点击页面中心 → 再等待 3s。运行中按音量上+下 1.5s 会立即中止。</p>
+    <p class="hint">示例：等待 2s → 点击页面左上空白 → 再等待 3s。运行中按音量上+下 1.5s 会立即中止。</p>
     <pre v-if="scenarioLog" class="output">{{ scenarioLog }}</pre>
   </section>
 
@@ -242,7 +243,8 @@ export default {
           steps: [
             { type: 'log', text: '原生场景开始' },
             { type: 'wait', ms: 2000 },
-            { type: 'tap', x: 540, y: 1200 },
+            // 不能点页面中心：中心可能正好是“点击空白处”按钮，按钮再调用 tap 会递归自点。
+            { type: 'tap', x: 24, y: 600 },
             { type: 'wait', ms: 3000 },
             { type: 'log', text: '原生场景结束' },
           ],
@@ -299,10 +301,14 @@ export default {
     },
     async tapCenter() {
       const s = await Automation.getScreenInfo();
-      await Automation.tap({ x: Math.round(s.width / 2), y: Math.round(s.height / 2) }).catch((e) =>
+      // 固定点屏幕中心会点中这个按钮自身，按钮再调用 tap 会形成无限递归；
+      // 改为点击上方空白区域，仍能验证点击 API。
+      const x = Math.round(s.width / 2);
+      const y = Math.round(s.height * 0.25);
+      await Automation.tap({ x, y }).catch((e) =>
         this.toast(this.errText(e)),
       );
-      this.toast('已点击屏幕中心');
+      this.toast('已点击屏幕上方空白处');
     },
     async swipeUp() {
       const s = await Automation.getScreenInfo();

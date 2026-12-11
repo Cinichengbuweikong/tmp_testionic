@@ -59,6 +59,7 @@ public final class EmergencyStop {
         cancelPending();
         RootShell.killAll();
         ShizukuShell.killAll();
+        LocalShell.killAll();
         MAIN.post(() -> {
             Context context = appContext;
             if (context != null) {

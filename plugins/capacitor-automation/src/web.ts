@@ -43,6 +43,8 @@ export class AutomationWeb extends WebPlugin implements AutomationPlugin {
       root: false,
       shizuku: false,
       shizukuAuthorized: false,
+      appShell: false,
+      shellBackends: [],
       keyInjection: 'none',
       emergencyStop: false,
     };

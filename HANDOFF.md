@@ -64,6 +64,16 @@ text/screenshot/log 步骤，在插件 native 线程执行。实测 ACFun 场景
 `intervalMs`、`offsetX/Y`、`optional`、`tap:false`；实测同页两个「OCR」候选可分别选 #0/#1，
 日志会输出候选数和最终坐标。
 
+**示例场景无限点击修复**：原示例 `tap(540,1200)` 正好点到「点击屏幕中心」按钮，按钮又调用
+`Automation.tap(屏幕中心)`，形成递归自点。现在示例点左上空白 `(24,600)`，按钮改为
+「点击空白处」并点上移空白区域；实测场景只点一次并 completed。
+
+**无 root/Shizuku app shell**：新增 `LocalShell`（`/system/bin/sh` + App UID），
+`shell({backend:'app'|'local'})`；`auto` 回退 root→Shizuku→app。实测 app 模式
+`uid=10368(u0_a368)`，root 模式仍 `uid=0`；`input` 等受限命令可能返回 0 但无实际注入。
+`getCapabilities()` 新增 `appShell:true` 和 `shellBackends:['root','shizuku','app']`；
+native runner `shell` step 也支持 `backend:'app'`。
+
 **注意/限制**：API 29 截屏依赖 root/Shizuku；`FLAG_SECURE` 黑屏；游戏/Canvas 树可能为空；
 Google Play 对无障碍自动化审核严格（建议企业/侧载）；Android 13+ 侧载需允许“受限设置”。
 

@@ -27,6 +27,10 @@ export interface AutomationCapabilities {
   shizuku: boolean;
   /** 当前 App 是否已获得 Shizuku 授权。 */
   shizukuAuthorized: boolean;
+  /** 是否支持 App 本地 shell（无 root/Shizuku，权限受限）。 */
+  appShell: boolean;
+  /** 当前实际可用的 shell 后端。 */
+  shellBackends: Array<'root' | 'shizuku' | 'app'>;
   /** 特殊按键首选后端。 */
   keyInjection: KeyInjectionBackend;
   /** 是否支持实体键急停（无障碍按键过滤）。 */
@@ -176,8 +180,8 @@ export interface ShellOptions {
   command: string;
   /** 默认 15000ms，范围 1000..120000。 */
   timeoutMs?: number;
-  /** auto：优先 root，其次 Shizuku；也可以强制指定。 */
-  backend?: 'auto' | 'root' | 'shizuku';
+  /** auto：优先 root，其次 Shizuku，最后回退到 App 本地 shell；也可强制指定。 */
+  backend?: 'auto' | 'root' | 'shizuku' | 'app' | 'local';
 }
 
 /** shell 命令结果。 */
@@ -185,7 +189,7 @@ export interface ShellResult {
   code: number;
   stdout: string;
   stderr: string;
-  backend: 'root' | 'shizuku';
+  backend: 'root' | 'shizuku' | 'app';
   timedOut: boolean;
 }
 
@@ -198,7 +202,7 @@ export interface EmergencyStopEvent {
 /** 原生场景步骤；在插件 native 线程执行，不依赖 WebView JS。 */
 export type ScenarioStep =
   | { type: 'wait'; ms: number }
-  | { type: 'shell'; command: string; timeoutMs?: number; optional?: boolean }
+  | { type: 'shell'; command: string; timeoutMs?: number; backend?: 'auto' | 'root' | 'shizuku' | 'app' | 'local'; optional?: boolean }
   | { type: 'tap'; x: number; y: number }
   | { type: 'findTap'; text?: string; id?: string; description?: string; className?: string; index?: number; exact?: boolean }
   | {
