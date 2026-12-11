@@ -503,6 +503,10 @@ export default {
 <style scoped>
 .auto-page {
   min-height: 100vh;
+  height: 100vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
   background: #0f1115;
   color: #d7dae0;
   font-size: 13px;

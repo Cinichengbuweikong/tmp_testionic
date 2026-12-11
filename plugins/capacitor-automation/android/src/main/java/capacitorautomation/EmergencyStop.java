@@ -1,8 +1,11 @@
 package capacitorautomation;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.view.KeyEvent;
 import android.widget.Toast;
 
@@ -67,6 +70,21 @@ public final class EmergencyStop {
                     Toast.makeText(context, "急停已触发：自动化已全部停止", Toast.LENGTH_LONG).show();
                 } catch (Throwable ignored) {
                     // Toast 失败不能影响急停
+                }
+                try {
+                    Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
+                    if (vibrator != null && vibrator.hasVibrator()) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            vibrator.vibrate(VibrationEffect.createOneShot(
+                                500,
+                                VibrationEffect.DEFAULT_AMPLITUDE
+                            ));
+                        } else {
+                            vibrator.vibrate(500);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // 没有震动权限/硬件时不能影响急停
                 }
             }
             for (Runnable listener : LISTENERS) {

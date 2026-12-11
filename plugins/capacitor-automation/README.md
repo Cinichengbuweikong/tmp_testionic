@@ -73,7 +73,7 @@ await Automation.requestShizukuPermission(); // 弹 Shizuku 授权
 授权后 `getCapabilities()` 里 `shizukuAuthorized: true`。
 
 ## 4. 急停（重要）
-**实体键：同时按住音量上 + 音量下 1.5 秒。** 触发时会弹出 Toast「急停已触发：自动化已全部停止」，并设置全局急停标记。
+**实体键：同时按住音量上 + 音量下 1.5 秒。** 触发时会弹出 Toast「急停已触发：自动化已全部停止」并震动 500ms，同时设置全局急停标记。
 
 - 由无障碍服务的 `canRequestFilterKeyEvents` 接收；
 - 触发后 `EmergencyStop` 置位，所有自动化 API 立即返回 `EMERGENCY_STOPPED`；
