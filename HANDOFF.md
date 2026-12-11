@@ -74,6 +74,13 @@ text/screenshot/log 步骤，在插件 native 线程执行。实测 ACFun 场景
 `getCapabilities()` 新增 `appShell:true` 和 `shellBackends:['root','shizuku','app']`；
 native runner `shell` step 也支持 `backend:'app'`。
 
+**ACFun 页面示例**：Automation 页新增「ACFun 完整示例」，native runner 共 45 步，实测
+37.9s 完成；包含启动、搜索「美食」、视频 tab、滚动、OCR 进入第三个视频、播放 5s、
+发弹幕「赞」、暂停、Home、最近任务删除。MIUI 最近任务用短距离左滑无法移除，改为
+`input swipe 100 1100 1000 1100 400` 长距离右滑后成功，并加 `am force-stop` 兜底。
+页面在后台时 `scenarioFinished` 事件可能丢，`visibilitychange` 后主动
+`getScenarioStatus()` 刷新显示。
+
 **注意/限制**：API 29 截屏依赖 root/Shizuku；`FLAG_SECURE` 黑屏；游戏/Canvas 树可能为空；
 Google Play 对无障碍自动化审核严格（建议企业/侧载）；Android 13+ 侧载需允许“受限设置”。
 

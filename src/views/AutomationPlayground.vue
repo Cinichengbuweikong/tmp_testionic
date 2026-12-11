@@ -91,12 +91,14 @@
 
       <section class="card">
     <h2>原生场景（WebView 后台也继续）</h2>
-    <div class="actions">
-      <button class="btn primary" @click="runNativeScenario">运行示例场景</button>
-      <button class="btn" @click="stopNativeScenario">停止场景</button>
-      <span class="meta">状态：{{ scenarioStatus }}</span>
-    </div>
-    <p class="hint">示例：等待 2s → 点击页面左上空白 → 再等待 3s。运行中按音量上+下 1.5s 会立即中止。</p>
+        <div class="actions">
+          <button class="btn primary" @click="runNativeScenario">运行示例场景</button>
+          <button class="btn primary" @click="runAcfunScenario">ACFun 完整示例</button>
+          <button class="btn" @click="stopNativeScenario">停止场景</button>
+          <span class="meta">状态：{{ scenarioStatus }}</span>
+        </div>
+        <p class="hint">示例：等待 2s → 点击页面左上空白 → 再等待 3s。运行中按音量上+下 1.5s 会立即中止。</p>
+        <p class="hint">ACFun 示例：启动 ACFun → 搜索「美食」→ 视频 tab → 第二页第三个视频 → 播放 5s → 发弹幕「赞」→ 暂停 → 最近任务删除。需要已安装 ACFun。</p>
     <pre v-if="scenarioLog" class="output">{{ scenarioLog }}</pre>
   </section>
 
@@ -154,6 +156,7 @@ export default {
       scenarioFinishListener: null,
       scenarioStatus: 'idle',
       scenarioLog: '',
+      visibilityHandler: null,
     };
   },
   async mounted() {
@@ -172,8 +175,17 @@ export default {
       this.scenarioLog = `${this.scenarioLog}\n${event.message || ''}`.trim();
       this.toast(event.status === 'completed' ? '原生场景完成' : `原生场景：${event.status || ''}`);
     });
+    this.visibilityHandler = () => {
+      if (!document.hidden) this.refreshScenarioStatus();
+    };
+    document.addEventListener('visibilitychange', this.visibilityHandler);
+    await this.refreshScenarioStatus();
   },
   beforeDestroy() {
+    if (this.visibilityHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
     if (this.listener) {
       this.listener.remove();
       this.listener = null;
@@ -253,6 +265,91 @@ export default {
         this.toast('原生场景已启动');
       } catch (err) {
         this.toast('场景启动失败：' + this.errText(err));
+      }
+    },
+    async runAcfunScenario() {
+      try {
+        this.scenarioLog = '';
+        const r = await Automation.runScenario({
+          name: 'acfun-demo',
+          steps: [
+            { type: 'log', text: '启动 ACFun' },
+            {
+              type: 'shell',
+              command: 'monkey -p tv.acfundanmaku.video -c android.intent.category.LAUNCHER 1',
+              timeoutMs: 15000,
+            },
+            { type: 'wait', ms: 4000 },
+
+            // 如果出现版本升级弹窗，尽量关闭；没有弹窗时 optional 跳过。
+            { type: 'ocrTap', text: '(X)', match: 'exact', timeoutMs: 1200, optional: true },
+            { type: 'wait', ms: 500 },
+
+            { type: 'log', text: '打开搜索' },
+            { type: 'tap', x: 543, y: 157 },
+            { type: 'wait', ms: 1500 },
+            { type: 'text', text: '美食' },
+            { type: 'wait', ms: 500 },
+            { type: 'tap', x: 997, y: 2156 },
+            { type: 'wait', ms: 2500 },
+
+            { type: 'log', text: '切到视频并滚动' },
+            { type: 'tap', x: 317, y: 267 },
+            { type: 'wait', ms: 1800 },
+            { type: 'swipe', fromX: 540, fromY: 1900, toX: 540, toY: 600, durationMs: 350 },
+            { type: 'wait', ms: 1500 },
+
+            { type: 'log', text: '进入第三个视频' },
+            { type: 'ocrTap', text: '比烧烤', match: 'contains', index: 0, timeoutMs: 3000 },
+            { type: 'wait', ms: 3500 },
+
+            { type: 'log', text: '播放 5 秒' },
+            { type: 'tap', x: 388, y: 940 },
+            { type: 'wait', ms: 5000 },
+
+            { type: 'log', text: '发送弹幕 赞' },
+            { type: 'ocrTap', text: '戳我发弹幕', match: 'contains', timeoutMs: 2500 },
+            { type: 'wait', ms: 800 },
+            { type: 'text', text: '赞' },
+            { type: 'wait', ms: 500 },
+            { type: 'tap', x: 1001, y: 1411 },
+            { type: 'wait', ms: 1500 },
+
+            { type: 'log', text: '暂停视频' },
+            { type: 'tap', x: 540, y: 700 },
+            { type: 'wait', ms: 1000 },
+            { type: 'tap', x: 70, y: 1440 },
+            { type: 'wait', ms: 1500 },
+
+            { type: 'log', text: '退出并删除最近任务' },
+            { type: 'key', name: 'home' },
+            { type: 'wait', ms: 1000 },
+            { type: 'key', name: 'recents' },
+            { type: 'wait', ms: 2500 },
+            // MIUI 需要足够长的横向滑动；从卡片内一直滑到屏幕右侧。
+            { type: 'shell', command: 'input swipe 100 1100 1000 1100 400', backend: 'auto', optional: true },
+            { type: 'wait', ms: 1500 },
+            // 双保险：滑动后仍残留时强制结束 ACFun，避免 demo 留下任务。
+            { type: 'shell', command: 'am force-stop tv.acfundanmaku.video', backend: 'auto', optional: true },
+            { type: 'wait', ms: 1500 },
+            { type: 'log', text: 'ACFun 示例完成' },
+          ],
+        });
+        this.scenarioStatus = `running ${r.name}`;
+        this.toast('ACFun 示例已启动');
+      } catch (err) {
+        this.toast('ACFun 场景启动失败：' + this.errText(err));
+      }
+    },
+    async refreshScenarioStatus() {
+      try {
+        const s = await Automation.getScenarioStatus();
+        if (s.status && s.status !== 'idle') {
+          this.scenarioStatus = `${s.status} ${s.index ?? ''}/${s.total ?? ''}`.trim();
+          if (s.message) this.scenarioLog = `${this.scenarioLog}\n${s.message}`.trim();
+        }
+      } catch (err) {
+        // 页面恢复时状态探测失败不打扰用户
       }
     },
     async stopNativeScenario() {

@@ -505,6 +505,25 @@ if (target) {
 }
 ```
 
+## 6.1 页面内的 ACFun 示例
+
+自动化页的「ACFun 完整示例」按钮会通过 native runner 执行：
+
+```text
+启动 ACFun → 搜索「美食」→ 视频 tab → 滚动一屏
+→ OCR 进入第三个视频 → 播放 5s → 发弹幕「赞」
+→ 暂停 → Home → 最近任务 → 长距离向右滑动删除 ACFun
+```
+
+说明：
+
+- 需要设备已安装 ACFun（`tv.acfundanmaku.video`）；
+- 示例使用当前 K30S 的固定坐标，换分辨率/系统版本可能需要调整；
+- 搜索、视频标题、发弹幕入口使用 `ocrTap`/`text`，不是纯坐标；
+- 最近任务删除使用一条足够长的 `input swipe`（MIUI 短距离滑动不会移除任务），
+  之后还用 `am force-stop` 做兜底；
+- 运行中同样可以按音量上+下急停。
+
 ## 7. 已知限制
 
 - **截屏**：本机 API 29 使用 root/Shizuku `screencap`；`FLAG_SECURE` 窗口会黑屏/失败；
