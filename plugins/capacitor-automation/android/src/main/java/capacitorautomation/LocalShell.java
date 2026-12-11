@@ -16,6 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public final class LocalShell {
 
     private static final List<Process> PROCESSES = new CopyOnWriteArrayList<>();
+    private static final int MAX_OUTPUT_BYTES = 1024 * 1024;
 
     private LocalShell() {}
 
@@ -99,6 +100,10 @@ public final class LocalShell {
             try (InputStream in = input) {
                 int read;
                 while ((read = in.read(buffer)) != -1) {
+                    if (output instanceof ByteArrayOutputStream
+                        && ((ByteArrayOutputStream) output).size() >= MAX_OUTPUT_BYTES) {
+                        continue;
+                    }
                     output.write(buffer, 0, read);
                 }
             } catch (Throwable ignored) {

@@ -273,6 +273,8 @@ export default {
         const r = await Automation.runScenario({
           name: 'acfun-demo',
           steps: [
+            { type: 'log', text: '检查 ACFun 是否安装' },
+            { type: 'shell', command: 'pm list packages | grep -q tv.acfundanmaku.video', backend: 'auto' },
             { type: 'log', text: '启动 ACFun' },
             {
               type: 'shell',
@@ -343,6 +345,8 @@ export default {
     },
     async refreshScenarioStatus() {
       try {
+        const e = await Automation.isEmergencyStopped();
+        this.stopped = !!e.stopped;
         const s = await Automation.getScenarioStatus();
         if (s.status && s.status !== 'idle') {
           this.scenarioStatus = `${s.status} ${s.index ?? ''}/${s.total ?? ''}`.trim();

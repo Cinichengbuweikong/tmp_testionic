@@ -74,10 +74,17 @@ text/screenshot/log 步骤，在插件 native 线程执行。实测 ACFun 场景
 `getCapabilities()` 新增 `appShell:true` 和 `shellBackends:['root','shizuku','app']`；
 native runner `shell` step 也支持 `backend:'app'`。
 
-**ACFun 页面示例**：Automation 页新增「ACFun 完整示例」，native runner 共 45 步，实测
-37.9s 完成；包含启动、搜索「美食」、视频 tab、滚动、OCR 进入第三个视频、播放 5s、
+**ACFun 页面示例**：Automation 页新增「ACFun 完整示例」，native runner 共 47 步，实测
+37.8s 完成；包含安装检查、启动、搜索「美食」、视频 tab、滚动、OCR 进入第三个视频、播放 5s、
 发弹幕「赞」、暂停、Home、最近任务删除。MIUI 最近任务用短距离左滑无法移除，改为
 `input swipe 100 1100 1000 1100 400` 长距离右滑后成功，并加 `am force-stop` 兜底。
+
+**测试修复**：`stopScenario()` 现在也会杀 app/LocalShell 子进程；被手动 stop interrupt 的
+shell 场景归类为 `stopped` 而不是 `failed`；旧场景线程结束时只清自己的 active 引用，
+避免清掉刚启动的新场景；`findTap` 支持 `optional`；OCR region 越界会夹紧；OCR 行/element
+为空时回退 block/line；页面在 visibilitychange 时同时刷新急停状态，修复外部 reset 后
+页面仍显示「已急停」的问题。实测 app shell 长 sleep 手动停止约 0.9s 返回 stopped，
+急停约 0.55s 返回 stopped/emergency。
 页面在后台时 `scenarioFinished` 事件可能丢，`visibilitychange` 后主动
 `getScenarioStatus()` 刷新显示。
 

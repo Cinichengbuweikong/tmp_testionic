@@ -586,8 +586,8 @@ public class AutomationPlugin extends Plugin {
         int offsetX = 0;
         int offsetY = 0;
         if (region != null) {
-            int x = Math.max(0, region.getInteger("x", 0));
-            int y = Math.max(0, region.getInteger("y", 0));
+            int x = Math.max(0, Math.min(bitmap.getWidth() - 1, region.getInteger("x", 0)));
+            int y = Math.max(0, Math.min(bitmap.getHeight() - 1, region.getInteger("y", 0)));
             int w = Math.max(1, Math.min(bitmap.getWidth() - x, region.getInteger("width", bitmap.getWidth())));
             int h = Math.max(1, Math.min(bitmap.getHeight() - y, region.getInteger("height", bitmap.getHeight())));
             bitmap = Bitmap.createBitmap(bitmap, x, y, w, h);
@@ -641,8 +641,14 @@ public class AutomationPlugin extends Plugin {
                 addOcrCandidate(out, seen, data, block.getText(), block.getBoundingBox(), query, mode, caseSensitive);
                 continue;
             }
+            if (block.getLines().isEmpty()) {
+                addOcrCandidate(out, seen, data, block.getText(), block.getBoundingBox(), query, mode, caseSensitive);
+                continue;
+            }
             for (Text.Line line : block.getLines()) {
                 if (!"element".equals(granularity)) {
+                    addOcrCandidate(out, seen, data, line.getText(), line.getBoundingBox(), query, mode, caseSensitive);
+                } else if (line.getElements().isEmpty()) {
                     addOcrCandidate(out, seen, data, line.getText(), line.getBoundingBox(), query, mode, caseSensitive);
                 } else {
                     for (Text.Element element : line.getElements()) {
@@ -779,6 +785,7 @@ public class AutomationPlugin extends Plugin {
             if (t != null) t.interrupt();
             RootShell.killAll();
             ShizukuShell.killAll();
+            LocalShell.killAll();
         }
 
         JSObject status() {
@@ -847,8 +854,17 @@ public class AutomationPlugin extends Plugin {
                 state = "stopped";
                 message = "已停止：" + (stopReason == null ? "api" : stopReason);
             } catch (Throwable e) {
-                state = "failed";
-                message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                if (stopped || EmergencyStop.isStopped()) {
+                    // 手动 stop 会 interrupt 正在等待的 shell/IO 线程，不能算 failed。
+                    state = "stopped";
+                    if (stopReason == null) {
+                        stopReason = EmergencyStop.isStopped() ? "emergency" : "api";
+                    }
+                    message = "已停止：" + stopReason;
+                } else {
+                    state = "failed";
+                    message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                }
             } finally {
                 if (EmergencyStop.isStopped() && !"completed".equals(state)) {
                     state = "stopped";
@@ -857,7 +873,10 @@ public class AutomationPlugin extends Plugin {
                 JSObject finished = status();
                 finished.put("message", message);
                 lastScenarioStatus = finished;
-                activeScenario = null;
+                // 旧场景线程结束时不能清掉刚刚启动的新场景。
+                if (activeScenario == this) {
+                    activeScenario = null;
+                }
                 emit("scenarioFinished", finished);
             }
         }
@@ -903,7 +922,13 @@ public class AutomationPlugin extends Plugin {
                     if (!attempt.tapped && attempt.info != null) {
                         attempt.tapped = privilegedTap(attempt.info.bounds.centerX(), attempt.info.bounds.centerY());
                     }
-                    if (!attempt.tapped) throw new IllegalStateException("findTap 没找到可点击节点");
+                    if (!attempt.tapped) {
+                        if (step.optBoolean("optional", false)) {
+                            log("findTap 未找到可点击节点，optional 跳过");
+                            return;
+                        }
+                        throw new IllegalStateException("findTap 没找到可点击节点");
+                    }
                     if (!ensureRunning()) throw new StoppedException();
                     return;
                 }
