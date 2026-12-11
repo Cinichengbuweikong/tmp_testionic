@@ -22,7 +22,15 @@ Android 无障碍自动化插件：**控件树 / 点击 / 滑动 / 全局按键 
 
 ## 2. 安装
 
+插件源码包默认不含 `node_modules/`、`dist/`、`android/build/`（现已清理，便于移动保存）。
+第一次使用或移动后先安装依赖并构建 TypeScript：
+
 ```bash
+cd plugins/capacitor-automation
+npm install
+npm run build        # 生成 dist/
+cd ../..
+
 npm install ./plugins/capacitor-automation
 npx cap sync android
 ```

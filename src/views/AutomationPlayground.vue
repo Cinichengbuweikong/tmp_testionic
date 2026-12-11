@@ -33,6 +33,7 @@
           </button>
           <button class="btn" @click="checkRoot">检测 root</button>
           <button class="btn" @click="toggleKeepalive">{{ keepalive ? '停止后台保活' : '后台保活' }}</button>
+          <button class="btn" @click="resetStop">清除急停标志</button>
         </div>
         <p class="hint">急停：同时按住 <b>音量上 + 音量下</b> 1.5 秒；急停后所有 API 返回 EMERGENCY_STOPPED。</p>
       </section>
