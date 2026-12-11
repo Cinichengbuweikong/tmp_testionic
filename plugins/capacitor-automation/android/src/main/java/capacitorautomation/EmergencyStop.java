@@ -76,11 +76,11 @@ public final class EmergencyStop {
                     if (vibrator != null && vibrator.hasVibrator()) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             vibrator.vibrate(VibrationEffect.createOneShot(
-                                500,
+                                100,
                                 VibrationEffect.DEFAULT_AMPLITUDE
                             ));
                         } else {
-                            vibrator.vibrate(500);
+                            vibrator.vibrate(100);
                         }
                     }
                 } catch (Throwable ignored) {

@@ -88,7 +88,7 @@ shell 场景归类为 `stopped` 而不是 `failed`；旧场景线程结束时只
 页面在后台时 `scenarioFinished` 事件可能丢，`visibilitychange` 后主动
 `getScenarioStatus()` 刷新显示。
 
-**UI/急停补充**：急停触发时除 Toast 外增加 500ms 震动（`VIBRATE` 权限）；
+**UI/急停补充**：急停触发时除 Toast 外增加 100ms 短促震动（`VIBRATE` 权限）；
 Automation 页 `.auto-page` 增加 `height:100vh; overflow-y:auto`，修复页面无法滚动；
 实测实际 swipe 后 scrollTop 从 0 变为 193，底部急停卡片可见。能力卡新增
 「清除急停标志」按钮，实测急停 true → 点击 → false。
