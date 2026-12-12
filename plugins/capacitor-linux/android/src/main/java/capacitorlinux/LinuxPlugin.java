@@ -520,9 +520,10 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         final int hostPort = call.getInt("hostPort", 0);
         vm.ioWorker().execute(() -> {
             try {
-                vm.removePortForward(hostPort);
+                boolean removed = vm.removePortForward(hostPort);
                 JSObject ret = new JSObject();
-                ret.put("removed", hostPort);
+                // 1 = 确实删了一条；0 = 本来就没有（不再谎报成功）
+                ret.put("removed", removed ? 1 : 0);
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "PORT_FORWARD_FAILED");

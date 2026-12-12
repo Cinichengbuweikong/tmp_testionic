@@ -2,8 +2,21 @@ import Vue from 'vue'
 
 import App from './App.vue'
 import router from './router'
+import { LN_DEMO, setupLinuxNativeDemo, readLinuxNativeGuestAck } from './lib/linux-native-demo'
 
 import './assets/main.css'
+
+/**
+ * 调试/演示钩子：不改变任何插件 API。
+ * 用法（WebView 控制台 / adb webview-eval）：
+ *   await __LN_DEMO__.setup()
+ *   await __LN_DEMO__.readAck()
+ */
+window.__LN_DEMO__ = {
+  info: LN_DEMO,
+  setup: setupLinuxNativeDemo,
+  readAck: readLinuxNativeGuestAck
+}
 
 new Vue({
   router,

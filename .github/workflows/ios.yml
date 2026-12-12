@@ -123,6 +123,8 @@ jobs:
           VITE_AUTOTEST: '1'
           # 只跑 Linux 探针：其它插件的用例先跳过（它们在这个环境里有失败，会中断整个 autotest）
           VITE_AUTOTEST_ONLY: 'linux'
+          # 打开 Linux <-> 原生 双向通信示例的客机侧装配（src/lib/linux-native-demo.js）
+          VITE_LN_NATIVE_DEMO: '1'
         run: npm run build
 
       - name: Sync iOS project
@@ -246,7 +248,8 @@ jobs:
           fi
 
           # --console-pty 会接管 App 的 stdout，Capacitor 把 JS console.log 转发到原生 print
-          xcrun simctl launch --console-pty "$UDID" com.myapp.testionic > sim-console.log 2>&1 &
+          export SIMCTL_CHILD_LN_DEMO=1
+          xcrun simctl launch --console-pty "$UDID" com.myapp.testionic --ln-demo > sim-console.log 2>&1 &
           LAUNCH_PID=$!
           set -e
           # 轮询等待 autotest 结果（最长 300s）：Python 用例要编译 ~13MB wasm，慢机器上更久
@@ -394,6 +397,24 @@ jobs:
           else
             echo "::notice::XTERM|(not found in simulator console)"
           fi
+
+          # ---- Linux <-> 原生 双向通信示例 ----
+          # 原生侧由 `--ln-demo` 启动（AppDelegate），客机侧由 Linux 探针里的
+          # VITE_LN_NATIVE_DEMO=1 分支启动；两边都必须拿到对方的结果。
+          ln_result=$(grep -o 'LN_DEMO_RESULT .*' sim-console.log | tail -n 1 || true)
+          ln_probe=$(grep -o 'PLUGIN_LN .*' sim-console.log | tail -n 1 || true)
+          echo "LN_DEMO_RESULT: ${ln_result:-none}"
+          echo "PLUGIN_LN: ${ln_probe:-none}"
+          if ! printf '%s' "$ln_result" | grep -q '"ok":true'; then
+            echo "::error::LN_DEMO|原生 <-> 客机示例没有报告 ok:true"
+            grep -aE 'LN_DEMO|PLUGIN_LN' sim-console.log | tail -n 20 || true
+            exit 1
+          fi
+          if ! printf '%s' "$ln_probe" | grep -q 'NATIVE_ACK hello-from-guest'; then
+            echo "::error::LN_DEMO|客机没有收到原生 ACK（检查 PLUGIN_LN）"
+            exit 1
+          fi
+          echo "LN_DEMO ok: native <-> linux both directions"
 
       - name: Upload simulator artifacts
         if: always()

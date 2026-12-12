@@ -477,11 +477,14 @@ const share = await Linux.getShareDir();
 
 把客户机里的 TCP 服务暴露到**宿主 loopback**：
 
-```
-宿主 127.0.0.1:<hostPort>  ->  客户机 127.0.0.1:<guestPort>
-```
+- **Android（QEMU hostfwd）**：宿主 `127.0.0.1:<hostPort>` → 客机 **`10.0.2.15:<guestPort>`**（客机 eth0 的 IP）。
+  所以客机里的服务必须监听 `10.0.2.15` 或**所有地址**（`0.0.0.0` / 双栈 `::`；busybox `nc -l` 默认就是 `::`）。
+  **只监听 `127.0.0.1` 会连不上**：QEMU 的 hostfwd 连的是客机 IP，不是客机 loopback。
+- **iOS（宿主侧 TCP 代理）**：宿主 `127.0.0.1:<hostPort>` → 客机 `127.0.0.1:<guestPort>`。
+  iOS 的客机 socket 就是宿主 socket，所以客机服务监听 `127.0.0.1` 或所有地址都可以。
 
-> 只支持 TCP，只绑定 `127.0.0.1`，不会暴露到局域网；UDP 暂不支持。
+> 只支持 TCP，只绑定**宿主** `127.0.0.1`，不会暴露到局域网；UDP 暂不支持。
+> 每条规则的方向都是「宿主 → 客机」；多条规则可以同时存在（见下）。
 
 #### API
 
@@ -505,15 +508,34 @@ await Linux.removePortForward({ hostPort: 28080 });
 |---|---|---|
 | `setPortForward` | `{ hostPort, guestPort, enabled? }` | `{ hostPort, guestPort, enabled, active }` |
 | `setPortForwardEnabled` | `{ hostPort, enabled }` | `{ hostPort, guestPort, enabled, active }` |
-| `removePortForward` | `{ hostPort }` | `{ removed }` |
+| `removePortForward` | `{ hostPort }` | `{ removed: 1 \| 0 }`（1=删掉了，0=本来没有） |
 | `listPortForwards` | — | `{ forwards: [...] }` |
 
 规则可以在 `start()` **之前**设置，start 成功后会自动启用；`stop()` 会停止监听但保留规则，
-下次 `start()` 恢复；`reset()` 会清空所有规则。最多 **64** 条规则；`hostPort` 不能等于
-`guestPort`；同一 `hostPort` 重复设置会覆盖旧规则。iOS 侧如果 host/guest 都没变，
-重复 `setPortForward` 只更新 enabled、复用现有 listener，不会 stop/start（避免
-`NWListener.cancel()` 异步释放端口导致紧接 bind 报 `EADDRINUSE`）；只有 guestPort
-变化才重建，并等旧 listener 真正 cancelled 后再绑定。
+下次 `start()` 恢复；`reset()` 会清空所有规则。`hostPort` 不能等于 `guestPort`；同一
+`hostPort` 重复设置会覆盖旧规则。iOS 侧如果 host/guest 都没变，重复 `setPortForward`
+只更新 enabled、复用现有 listener，不会 stop/start（避免 `NWListener.cancel()` 异步释放
+端口导致紧接 bind 报 `EADDRINUSE`）；只有 guestPort 变化才重建，并等旧 listener 真正
+cancelled 后再绑定。
+
+#### 多个端口
+
+```ts
+// Android：启动时用逗号分隔的字符串一次配置多条（规则进入同一张表，可 list/remove）
+await Linux.start({ forwardPorts: '28991:19991,28992:19992' });
+
+// 双端：运行时逐条加（可以一直加）
+await Linux.setPortForward({ hostPort: 28993, guestPort: 19993 });
+await Linux.setPortForward({ hostPort: 28994, guestPort: 19994 });
+
+const { forwards } = await Linux.listPortForwards(); // 包含启动参数和运行时规则
+```
+
+- 上限：iOS 硬性 **64** 条；Android 没有显式条数上限（按 64 条设计即可）。
+- `forwardPorts` 只支持 **Android**（iOS 忽略它，请用 `setPortForward`）。
+- 启动参数里的规则也会出现在 `listPortForwards()` / `getStatus().portForwards` 里，
+  可以用 `setPortForwardEnabled()` 开关、`removePortForward()` 删除（返回 `removed: 1`；
+  本来不存在则返回 `removed: 0`，不会“假成功”）。
 
 `enabled` 是**期望状态**，`active` 是**当前是否真的在监听**：`stop()` 后规则仍在，
 `enabled` 仍为 true，但 `active` 为 false。`getStatus().portForwards` 也带这两个字段。

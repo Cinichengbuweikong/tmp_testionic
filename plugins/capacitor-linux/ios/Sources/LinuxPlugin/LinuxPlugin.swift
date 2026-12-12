@@ -1018,9 +1018,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         forwardQueue.async { [weak self] in
             guard let self = self else { return }
+            let existed = self.withRules { self.forwardRules.removeValue(forKey: host) != nil }
             self.stopForwarder(host)
-            self.withRules { self.forwardRules.removeValue(forKey: host) }
-            resolveOnMain(call, ["removed": host])
+            // 1 = 确实删了一条；0 = 本来就没有（和 Android 对齐，避免“假成功”）
+            resolveOnMain(call, ["removed": existed ? 1 : 0])
         }
     }
 

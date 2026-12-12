@@ -193,6 +193,12 @@ public class LinuxVm {
     private volatile String rootfsMode = "ram";
     /** 端口转发规则（"8080:80,2222:22"），null/空表示不转发。 */
     private volatile String forwardPorts = null;
+    /**
+     * 上一次 `start({ forwardPorts })` 字符串解析出来的 hostPort 集合。
+     * 下一次 start() 要先移除这些规则，再按新字符串重建；运行时 setPortForward()
+     * 加的规则不受影响。
+     */
+    private final java.util.Set<Integer> staticForwardHosts = new java.util.HashSet<>();
     /** 运行时端口转发规则：hostPort -> guestPort。 */
     public static final class PortForward {
         public final int hostPort;
@@ -429,56 +435,79 @@ public class LinuxVm {
 
 
     /**
-     * `-netdev` 的取值：user-mode（SLIRP）+ 可选的 hostfwd 端口转发。
+     * `-netdev` 的取值：user-mode（SLIRP）+ 端口转发规则。
      *
-     * <p>格式 `宿主端口:客户机端口`，多个用逗号分隔；只绑 127.0.0.1，避免暴露到局域网。
-     * 例如 `8080:80` → `user,id=net0,hostfwd=tcp:127.0.0.1:8080-:80`。
+     * <p>所有规则统一存在 {@link #portForwards} 里（`start({forwardPorts})` 的字符串在
+     * {@link #start} 里被解析进同一张表）。这里只遍历规则表：唯一数据源，
+     * `listPortForwards()` / `removePortForward()` 和 QEMU 实际参数才不会脱节。
      */
     private String netDevSpec() {
         StringBuilder sb = new StringBuilder("user,id=net0");
-        java.util.Set<Integer> seenHostPorts = new java.util.HashSet<>();
-        String raw = forwardPorts;
-        if (raw == null) {
-            raw = "";
-        }
-        for (String part : raw.split(",")) {
-            String rule = part.trim();
-            if (rule.isEmpty()) {
-                continue;
-            }
-            String[] pair = rule.split(":");
-            if (pair.length != 2) {
-                Log.w(TAG, "ignoring bad forwardPorts entry: " + rule);
-                continue;
-            }
-            try {
-                int hostPort = Integer.parseInt(pair[0].trim());
-                int guestPort = Integer.parseInt(pair[1].trim());
-                if (hostPort < 1 || hostPort > 65535 || guestPort < 1 || guestPort > 65535) {
-                    Log.w(TAG, "ignoring out-of-range forwardPorts entry: " + rule);
-                    continue;
-                }
-                // 同一个宿主端口出现两次时 QEMU 的第二条 hostfwd 会绑不上（甚至会
-                // 让启动失败），这里保留第一条、后面的忽略并记日志。
-                if (!seenHostPorts.add(hostPort)) {
-                    Log.w(TAG, "ignoring duplicate forwardPorts host port: " + rule);
-                    continue;
-                }
-                sb.append(",hostfwd=tcp:127.0.0.1:").append(hostPort).append("-:").append(guestPort);
-            } catch (NumberFormatException e) {
-                Log.w(TAG, "ignoring non-numeric forwardPorts entry: " + rule);
-            }
-        }
-        // 运行时 API 设置的规则也要在 QEMU 启动时带进 netdev（重启/stop 后 start 生效）。
         synchronized (portForwardLock) {
             for (PortForward pf : portForwards.values()) {
-                if (pf.enabled && !seenHostPorts.contains(pf.hostPort)) {
+                if (pf.enabled) {
                     sb.append(",hostfwd=tcp:127.0.0.1:").append(pf.hostPort)
                             .append("-:").append(pf.guestPort);
                 }
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * 把 `start({ forwardPorts })` 的字符串解析进 {@link #portForwards}。
+     *
+     * <p>以前这串只存在 {@link #forwardPorts} 字段里、直接拼进 QEMU 的 -netdev，而
+     * `setPortForward()` 的规则存在另一张表。结果：`listPortForwards()` 看不到启动参数里的
+     * 规则，`removePortForward()` 对它们“假成功”。现在两种规则同一张表：
+     *
+     * <ul>
+     *   <li>上一次 start 字符串解析出来的规则先移除；运行时 setPortForward 的规则保留；</li>
+     *   <li>新字符串和运行时规则撞同一个 hostPort 时，**启动参数优先**（和以前 -netdev 的
+     *       拼接顺序一致）；</li>
+     *   <li>非法/重复条目按老样子记日志后忽略，不会让 start 失败。</li>
+     * </ul>
+     */
+    private void applyStartForwardPorts(String raw) {
+        synchronized (portForwardLock) {
+            for (Integer host : staticForwardHosts) {
+                portForwards.remove(host);
+            }
+            staticForwardHosts.clear();
+            if (raw == null) {
+                return;
+            }
+            for (String part : raw.split(",")) {
+                String rule = part.trim();
+                if (rule.isEmpty()) {
+                    continue;
+                }
+                String[] pair = rule.split(":");
+                if (pair.length != 2) {
+                    Log.w(TAG, "ignoring bad forwardPorts entry: " + rule);
+                    continue;
+                }
+                try {
+                    int hostPort = Integer.parseInt(pair[0].trim());
+                    int guestPort = Integer.parseInt(pair[1].trim());
+                    if (hostPort < 1 || hostPort > 65535 || guestPort < 1 || guestPort > 65535) {
+                        Log.w(TAG, "ignoring out-of-range forwardPorts entry: " + rule);
+                        continue;
+                    }
+                    if (hostPort == guestPort) {
+                        Log.w(TAG, "ignoring forwardPorts entry with hostPort == guestPort: " + rule);
+                        continue;
+                    }
+                    if (!staticForwardHosts.add(hostPort)) {
+                        Log.w(TAG, "ignoring duplicate forwardPorts host port: " + rule);
+                        continue;
+                    }
+                    portForwards.put(hostPort, new PortForward(hostPort, guestPort, true));
+                } catch (NumberFormatException e) {
+                    Log.w(TAG, "ignoring non-numeric forwardPorts entry: " + rule);
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------- port forwarding
@@ -521,6 +550,8 @@ public class LinuxVm {
             }
             PortForward pf = new PortForward(hostPort, guestPort, enabled);
             portForwards.put(hostPort, pf);
+            // 运行时设置后这条规则归运行时管，不再被下一次 start 的字符串清掉。
+            staticForwardHosts.remove(hostPort);
             return portForwardObject(pf);
         }
     }
@@ -552,17 +583,28 @@ public class LinuxVm {
 
     /**
      * 删除规则：运行中先移除 hostfwd，再从 map 删除。
+     *
+     * @return true = 确实删掉了一条规则；false = 本来就没有这条规则（不再“假成功”）
      */
-    public void removePortForward(int hostPort) throws Exception {
+    public boolean removePortForward(int hostPort) throws Exception {
         synchronized (portForwardLock) {
             PortForward old = portForwards.get(hostPort);
             if (old == null) {
-                return;
+                staticForwardHosts.remove(hostPort);
+                return false;
             }
             if (isRunning() && old.enabled) {
-                monitorForwardRemove(hostPort);
+                try {
+                    monitorForwardRemove(hostPort);
+                } catch (Exception e) {
+                    // hostfwd_remove 失败通常表示 QEMU 里本来就没有这条（例如启动时
+                    // hostfwd 绑端口失败）。规则表还是要清掉，避免留下“幽灵规则”。
+                    Log.w(TAG, "hostfwd_remove failed for " + hostPort + ": " + e.getMessage());
+                }
             }
             portForwards.remove(hostPort);
+            staticForwardHosts.remove(hostPort);
+            return true;
         }
     }
 
@@ -594,6 +636,7 @@ public class LinuxVm {
                 }
             }
             portForwards.clear();
+            staticForwardHosts.clear();
         }
     }
 
@@ -845,6 +888,9 @@ public class LinuxVm {
         this.persistent = persistent;
         this.rootfsMode = "disk".equalsIgnoreCase(rootfsMode) ? "disk" : "ram";
         this.forwardPorts = forwardPorts;
+        // 启动参数里的端口转发也进规则表（否则 list/remove 看不到它们）。
+        // 必须在 netDevSpec() 之前执行。
+        applyStartForwardPorts(forwardPorts);
         this.diskSizeMb = diskSizeMb;
         this.stopRequested = false;
         this.exitCode = Integer.MIN_VALUE;

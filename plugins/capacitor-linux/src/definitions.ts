@@ -536,7 +536,12 @@ export interface LinuxPlugin {
   /** 开启/关闭一条已存在的端口转发规则。 */
   setPortForwardEnabled(options: LinuxSetPortForwardEnabledOptions): Promise<LinuxPortForwardRule>;
 
-  /** 删除一条规则（同时停止监听）。 */
+  /**
+   * 删除一条规则（同时停止监听）。
+   *
+   * 返回 `removed`：`1` = 确实删掉了一条；`0` = 本来就没有这条规则
+   *（不会像旧版那样“返回成功但端口仍在”）。
+   */
   removePortForward(options: { hostPort: number }): Promise<{ removed: number }>;
 
   /** 列出当前规则（按 hostPort 排序）。 */

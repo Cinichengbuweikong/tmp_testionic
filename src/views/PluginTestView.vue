@@ -466,6 +466,7 @@ import { destroyEditor, getEditorValue, initEditor } from 'capacitor-python/edit
 import { Linux } from 'capacitor-linux';
 import { ansiStrip, AnsiStreamFilter } from 'capacitor-linux/utils';
 import { Xterm } from 'capacitor-xterm';
+import { setupLinuxNativeDemo, readLinuxNativeGuestAck } from '../lib/linux-native-demo';
 import { LIVE_UPDATE_FIXTURE } from '../plugin-test-fixtures';
 
 /**
@@ -685,6 +686,24 @@ async function runLinuxOnlyProbe() {
   }
   step('start-done');
   out.bootMs = Date.now() - t0;
+
+  // ---- Linux <-> 原生 双向通信示例 ----
+  // 只有 VITE_LN_NATIVE_DEMO=1（iOS CI）才跑：原生侧由启动参数 --ln-demo 拉起，
+  // 这里负责在客机里启动小服务并设置端口转发；两边用同一个协议（见 src/lib/linux-native-demo.js）。
+  // 普通 Android autotest 不设置这个环境变量，避免多花 30s。
+  if (import.meta.env.VITE_LN_NATIVE_DEMO === '1') {
+    step('native-bridge-begin');
+    try {
+      await setupLinuxNativeDemo();
+      const guestAck = await readLinuxNativeGuestAck(30000);
+      out.nativeBridge = { guestAck };
+      console.log('PLUGIN_LN ' + JSON.stringify(out.nativeBridge));
+    } catch (err) {
+      out.nativeBridge = { error: String((err && err.message) || err).slice(0, 200) };
+      console.log('PLUGIN_LN ' + JSON.stringify(out.nativeBridge));
+    }
+    step('native-bridge-done');
+  }
 
   const chunks = [];
   step('listener-begin');
@@ -976,6 +995,12 @@ async function runLinuxOnlyProbe() {
         && out.writeResult.written > 0),
       xterm: !!(out.xterm && out.xterm.ok === true),
     };
+    if (import.meta.env.VITE_LN_NATIVE_DEMO === '1') {
+      // 客机收到了原生回的 ACK 才算双向都拿到结果
+      checks.nativeBridge = !!(out.nativeBridge
+        && out.nativeBridge.guestAck
+        && out.nativeBridge.guestAck.indexOf('NATIVE_ACK hello-from-guest') >= 0);
+    }
     out.checks = checks;
     out.ok = Object.keys(checks).every((k) => checks[k] === true);
     console.log('PLUGIN_CHECKS ' + JSON.stringify(checks));
