@@ -28,6 +28,7 @@ import type {
   PythonInstallOptions,
   PythonInstallResult,
   PythonNativeInfo,
+  PythonNativeDemoResult,
   PythonOutputEvent,
   PythonPlugin,
   PythonRunResult,
@@ -110,6 +111,23 @@ class PythonFacade {
   async getInfo(): Promise<PythonNativeInfo> {
     if (!this.isNative) return { platform: 'web', engine: 'pyodide', supported: true };
     return PythonNative.getInfo();
+  }
+
+  /**
+   * Python <-> App 原生双向桥自测。
+   *
+   * 原生插件内部完成：Python 调原生 handler（`app.info`）→ 原生调 Python
+   * （`py.info` / `py.add`）→ 返回两个方向的结果。Web/Pyodide 不支持。
+   */
+  async nativeDemo(): Promise<PythonNativeDemoResult> {
+    if (!this.isNative) {
+      return {
+        ok: false,
+        type: 'UNSUPPORTED_PLATFORM',
+        message: 'nativeDemo is only available on Android/iOS native Python',
+      };
+    }
+    return PythonNative.nativeDemo();
   }
 
   /**

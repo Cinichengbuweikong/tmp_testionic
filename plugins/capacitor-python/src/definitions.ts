@@ -237,6 +237,22 @@ export interface PythonNativeInfo {
 }
 
 /**
+ * `nativeDemo()` 的返回值（Python <-> 原生双向桥自测）。
+ */
+export interface PythonNativeDemoResult {
+  ok: boolean;
+  result?: {
+    ok: boolean;
+    pythonToNative?: unknown;
+    nativeToPython?: unknown;
+    type?: string;
+    message?: string;
+  };
+  type?: string;
+  message?: string;
+}
+
+/**
  * 原生插件（Android = Chaquopy；iOS = Python-Apple-support）暴露的方法。
  *
  * TS 门面（`src/index.ts`）在原生平台上把调用转发到这里；web 平台走 Pyodide 引擎。
@@ -246,6 +262,8 @@ export interface PythonPlugin {
   addListener(eventName: string, listener: (data: never) => void): Promise<{ remove: () => void }>;
   initialize(): Promise<PythonRuntimeInfo>;
   getInfo(): Promise<PythonNativeInfo>;
+  /** Python <-> App 原生双向桥自测：Python 调原生 + 原生调 Python。 */
+  nativeDemo(): Promise<PythonNativeDemoResult>;
   createSession(options: PythonCreateSessionOptions): Promise<PythonSessionInfo>;
   exec(options: { sessionId: string; code: string; timeoutMs?: number }): Promise<{ executionId: string; result: string | null }>;
   run(options: { sessionId: string; code: string; executionId?: string }): Promise<{ executionId: string }>;
