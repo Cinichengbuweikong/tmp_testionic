@@ -164,6 +164,8 @@ await session.terminate();
 - **Python → 原生**：`native.call("app.info", {...})` 同步拿原生返回值；`native.emit(...)` 发事件。
 - **原生 → Python**：`PythonNative.call(session, "py.add", argsJson)` 调 Python 注册的函数并拿结果。
 - 两端统一 JSON；Python handler 返回值会以 `{ok:true,result:...}` envelope 回传。
+- **多会话兼容**：`native.register()` 的 handler 按会话隔离（A/B 注册同名 `who` 不会互相覆盖）；
+  同一会话的 `exec` 和原生 `call` 串行化，不同会话仍可并发；stdout/stdin 仍按线程/会话归属。
 
 ### Python 侧
 
@@ -240,7 +242,8 @@ PythonNative.shared.addEventListener { topic, payload in
   "result": {
     "ok": true,
     "pythonToNative": { "message": "hello-from-native" },
-    "nativeToPython": { "sum": 5 }
+    "nativeToPython": { "sum": 5 },
+    "multiSession": { "a": "A", "b": "B" }
   }
 }
 ```
@@ -258,7 +261,45 @@ logcat 里看 `PY_NATIVE_RESULT {"ok":true,...}`。
 - Android：`--es pyNative 1`，logcat `PY_NATIVE_RESULT {"ok":true,...}`；
 - iOS/Android 通用：JS 调 `Python.nativeDemo()`，CI 的 Linux 探针会打印
   `PLUGIN_PY_NATIVE` 并把 `pythonNative:true` 纳入 `CHECKS`；
+- `multiSession` 验证 A/B 两个会话的同名 handler 不会串；
 - 结果都包含两个方向：`pythonToNative` 和 `nativeToPython`。
+
+### 通过原生桥给 iOS Python 提供网络
+
+iOS 原生 CPython 没有 `lib-dynload`，`socket`/`ssl`/`ctypes` 不可用（见“已知限制”）。
+插件在 `PythonPlugin.load()` 里预注册了一个 **`http.request` 原生 handler**：
+Python 调它，原生用 iOS `URLSession` / Android `HttpURLConnection` 发请求，再把结果返回给 Python。
+这不是新的 JS 插件 API，只是桥上的一个内置 handler。
+
+```python
+import json
+import capython.native as native
+
+r = native.call(
+    "http.request",
+    {"url": "https://example.com", "method": "GET"},
+    timeout=30,
+)
+print(r["status"], r["url"])
+print(r["body"][:80])
+```
+
+返回值：
+
+```json
+{
+  "status": 200,
+  "url": "https://example.com",
+  "headers": { "content-type": "text/html; charset=UTF-8" },
+  "body": "<!doctype html>...",
+  "bodyBase64": "..."
+}
+```
+
+- Python 侧不需要 socket；请求/响应都走同进程原生桥；
+- 只允许 `http`/`https`；响应上限 **2MB**；超时最长 **60s**；支持 `headers`、`body`/`bodyBase64`；
+- 测试页：**Python 实验台 → “原生 HTTP（iOS 测试）”** 按钮会填入并运行上面的示例；
+- CI 的 Linux 探针会跑同一段代码并断言 `PLUGIN_PY_HTTP` / `CHECKS.pythonHttp`。
 
 ### 限制（重要）
 
@@ -267,7 +308,9 @@ logcat 里看 `PY_NATIVE_RESULT {"ok":true,...}`。
 - **阻塞**：`PythonNative.initialize/exec/call` 都是阻塞的，Android 不要在主线程调用；
   iOS 用后台队列。`native.call` 的 timeout 目前是协议参数，原生 handler 应自己保证不长时间阻塞。
 - **iOS 无 `lib-dynload`**：不要在 Python handler 里依赖 `socket`/`ctypes`/`ssl`；
-  网络请走原生（`URLSession`）或将来的 native HTTP 方法。
+  网络请走内置 `http.request`（URLSession），不要试图在 Python 里 `import socket`。
+- **多会话**：handler 按会话隔离；同一会话的 exec/native call 串行。不要在原生 handler 里
+  同步回调同一会话的 `PythonNative.call`（会等待自己）。
 - **handler 返回值**：建议返回 JSON 可序列化对象；原生 handler 必须返回 JSON 字符串。
 - **会话生命周期**：Android `setKeepSessionsOnBridgeDestroy(true)` 可避免 Activity 销毁时清空；
   插件销毁仍由 `PythonPlugin.handleOnDestroy` 管理。

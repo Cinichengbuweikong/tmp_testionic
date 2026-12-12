@@ -147,6 +147,7 @@ final class PythonEngine {
         if (session.terminated) {
             throw new IllegalStateException("SESSION_TERMINATED: " + sessionId);
         }
+        session.execLock.lock();
         session.state = PythonSession.State.RUNNING;
         try {
             String json = runtimeModule.callAttr("run", sessionId, code == null ? "" : code).toString();
@@ -159,6 +160,7 @@ final class PythonEngine {
             if (!session.terminated) {
                 session.state = PythonSession.State.IDLE;
             }
+            session.execLock.unlock();
         }
     }
 
@@ -172,6 +174,7 @@ final class PythonEngine {
         if (session.terminated) {
             throw new IllegalStateException("SESSION_TERMINATED: " + sessionId);
         }
+        session.execLock.lock();
         session.state = PythonSession.State.RUNNING;
         try {
             return runtimeModule.callAttr(
@@ -184,6 +187,7 @@ final class PythonEngine {
             if (!session.terminated) {
                 session.state = PythonSession.State.IDLE;
             }
+            session.execLock.unlock();
         }
     }
 

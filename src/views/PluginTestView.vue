@@ -315,6 +315,7 @@
       <div id="python-editor-autotest" style="display: none"></div>
       <div class="actions">
         <button @click="pyRun">运行（Ctrl/Cmd+Enter）</button>
+        <button @click="pyNativeHttp">原生 HTTP（iOS 测试）</button>
         <button @click="pyClear">清空输出</button>
         <button @click="pyStop">停止</button>
         <button @click="pyRestart">重启会话</button>
@@ -1039,6 +1040,39 @@ async function runLinuxOnlyProbe() {
   }
   step('python-native-done');
 
+  // ---- iOS Python 网络：没有 socket，通过 native http.request 走 URLSession ----
+  step('python-http-begin');
+  try {
+    const P = window.Capacitor.Plugins.Python;
+    const session = await P.createSession({ name: 'py-http-probe' });
+    let stdout = '';
+    const listener = await P.addListener('sessionOutput', (ev) => {
+      if (ev.sessionId === session.sessionId) stdout += ev.data;
+    });
+    try {
+      const code = [
+        'import json',
+        'import capython.native as native',
+        'r = native.call("http.request", {"url": "https://example.com", "method": "GET"}, timeout=30)',
+        'print("PYHTTP:" + json.dumps({"status": r.get("status"), "url": r.get("url")}))',
+      ].join('\n');
+      await P.exec({ sessionId: session.sessionId, code, timeoutMs: 60000 });
+      await new Promise((r) => setTimeout(r, 300));
+    } finally {
+      try { await listener.remove(); } catch (e) { /* ignore */ }
+      try { await P.terminateSession({ sessionId: session.sessionId }); } catch (e) { /* ignore */ }
+    }
+    const match = stdout.match(/PYHTTP:(\{.*\})/);
+    out.pythonHttp = match
+      ? JSON.parse(match[1])
+      : { error: 'no PYHTTP output', stdout: stdout.slice(-500) };
+    console.log('PLUGIN_PY_HTTP ' + JSON.stringify(out.pythonHttp));
+  } catch (err) {
+    out.pythonHttp = { error: String((err && err.message) || err).slice(0, 200) };
+    console.log('PLUGIN_PY_HTTP ' + JSON.stringify(out.pythonHttp));
+  }
+  step('python-http-done');
+
   // ---- 汇总：CI 用 out.ok 判定通过与否 ----
   try {
     const checks = {
@@ -1061,6 +1095,7 @@ async function runLinuxOnlyProbe() {
       xterm: !!(out.xterm && out.xterm.ok === true),
       pythonNative: !!(out.pythonNative && out.pythonNative.ok === true
         && out.pythonNative.result && out.pythonNative.result.ok === true),
+      pythonHttp: !!(out.pythonHttp && out.pythonHttp.status === 200),
     };
     if (import.meta.env.VITE_LN_NATIVE_DEMO === '1') {
       // 客机收到了原生回的 ACK 才算双向都拿到结果
@@ -3207,6 +3242,18 @@ export default {
       } catch (error) {
         this.pyOutput += `\n[stdin 失败] ${String((error && error.message) || error)}\n`;
       }
+    },
+
+    /** iOS/Android 原生 CPython 没有 socket：通过 Python<->原生桥调 URLSession/HttpURLConnection。 */
+    async pyNativeHttp() {
+      const code = [
+        'import json',
+        'import capython.native as native',
+        'r = native.call("http.request", {"url": "https://example.com", "method": "GET"}, timeout=30)',
+        'print("PYHTTP:" + json.dumps({"status": r.get("status"), "url": r.get("url")}))',
+      ].join('\n');
+      this.pyEnsureEditor().setValue(code);
+      await this.pyRun();
     },
 
     async pyStop() {

@@ -41,6 +41,8 @@ public class PythonPlugin extends Plugin {
         };
         // 多监听：PythonNative 的原生监听者可以同时存在，不会互相顶掉。
         PythonBridge.addSink(bridgeSink);
+        // 默认原生 handler（http.request）；Python 侧通过 native.call 使用。
+        PythonNative.installDefaultHandlers();
     }
 
     @Override

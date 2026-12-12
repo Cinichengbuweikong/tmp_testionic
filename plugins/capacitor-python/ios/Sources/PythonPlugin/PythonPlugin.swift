@@ -35,6 +35,8 @@ public class PythonPlugin: CAPPlugin, CAPBridgedPlugin, PythonEngineDelegate {
 
     override public func load() {
         engine.delegate = self
+        // 默认原生 handler（http.request）；Python 侧通过 native.call 使用。
+        PythonNative.shared.installDefaultHandlers()
     }
 
 

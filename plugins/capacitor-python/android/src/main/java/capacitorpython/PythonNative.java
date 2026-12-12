@@ -1,9 +1,20 @@
 package capacitorpython;
 
 import android.content.Context;
+import android.util.Base64;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -129,14 +140,16 @@ public final class PythonNative {
     }
 
     /**
-     * 双向桥自测：注册 app.info，Python 调原生；再让原生调 Python 的 py.info / py.add。
-     * 返回 {ok, pythonToNative, nativeToPython} 的 JSON；插件 nativeDemo 与 App 示例共用。
+     * 双向桥自测：注册原生 handler，Python 调原生；再让原生调 Python 的 py.info / py.add；
+     * 另开第二个会话验证 handler 的会话隔离。返回 JSON；插件 nativeDemo 使用。
      */
     public static String selfTest(Context context) {
+        String sessionId = null;
+        String secondSessionId = null;
         try {
             initialize(context);
-            registerHandler("app.info", payload -> "{\"message\":\"hello-from-native\"}");
-            String sessionId = createSession(context, "py-native-demo");
+            registerHandler(SELF_TEST_TOPIC, payload -> "{\"message\":\"hello-from-native\"}");
+            sessionId = createSession(context, "py-native-demo");
             JSONObject exec = new JSONObject(execBlocking(sessionId, SELF_TEST_SCRIPT, 120_000));
             if (!exec.optBoolean("ok", false)) {
                 throw new IllegalStateException("exec failed: " + exec);
@@ -146,10 +159,26 @@ public final class PythonNative {
             if (!info.optBoolean("ok", false) || !add.optBoolean("ok", false)) {
                 throw new IllegalStateException("call failed: info=" + info + " add=" + add);
             }
+
+            // 多会话隔离：A/B 注册同名 who，原生分别调，必须得到 A/B 而不是互相覆盖。
+            secondSessionId = createSession(context, "py-native-demo-b");
+            JSONObject secondExec = new JSONObject(execBlocking(secondSessionId, SELF_TEST_SECOND_SCRIPT, 60_000));
+            if (!secondExec.optBoolean("ok", false)) {
+                throw new IllegalStateException("second session exec failed: " + secondExec);
+            }
+            String whoA = call(sessionId, "who", "{}", 30_000);
+            String whoB = call(secondSessionId, "who", "{}", 30_000);
+            String a = new JSONObject(whoA).optString("result", "");
+            String b = new JSONObject(whoB).optString("result", "");
+            if (!"A".equals(a) || !"B".equals(b)) {
+                throw new IllegalStateException("session isolation failed: A=" + whoA + " B=" + whoB);
+            }
+
             JSONObject result = new JSONObject();
             result.put("ok", true);
             result.put("pythonToNative", info.getJSONObject("result").opt("pythonToNative"));
             result.put("nativeToPython", add.getJSONObject("result"));
+            result.put("multiSession", new JSONObject().put("a", a).put("b", b));
             return result.toString();
         } catch (Throwable error) {
             try {
@@ -161,8 +190,18 @@ public final class PythonNative {
             } catch (Exception ignored) {
                 return "{\"ok\":false,\"type\":\"Error\",\"message\":\"self-test failed\"}";
             }
+        } finally {
+            unregisterHandler(SELF_TEST_TOPIC);
+            if (sessionId != null) {
+                PythonEngine.terminateSession(sessionId);
+            }
+            if (secondSessionId != null) {
+                PythonEngine.terminateSession(secondSessionId);
+            }
         }
     }
+
+    private static final String SELF_TEST_TOPIC = "__capython_self_test__";
 
     private static final String SELF_TEST_SCRIPT = String.join("\n",
             "import json",
@@ -174,9 +213,126 @@ public final class PythonNative {
             "    return {'pythonToNative': _call_result}",
             "native.register('py.add', _add)",
             "native.register('py.info', _info)",
-            "_call_result = native.call('app.info', {'from': 'python'})",
+            "native.register('who', lambda args: 'A')",
+            "_call_result = native.call('" + SELF_TEST_TOPIC + "', {'from': 'python'})",
             "print('PY_NATIVE_READY ' + json.dumps(_call_result))",
             "");
+
+    private static final String SELF_TEST_SECOND_SCRIPT = String.join("\n",
+            "import capython.native as native",
+            "native.register('who', lambda args: 'B')",
+            "");
+
+    // ---------------------------------------------------------------- 默认原生 handler
+
+    private static volatile boolean defaultHandlersInstalled;
+
+    /**
+     * 安装默认原生 handler（目前是 http.request）。插件 load 时调用；幂等。
+     *
+     * <p>Python 侧：`native.call("http.request", {"url": "...", "method": "GET"})`。
+     * 这是桥的内置能力，不是新的 JS 插件 API。
+     */
+    public static void installDefaultHandlers() {
+        if (defaultHandlersInstalled) {
+            return;
+        }
+        synchronized (PythonNative.class) {
+            if (defaultHandlersInstalled) {
+                return;
+            }
+            registerHandler("http.request", PythonNative::httpRequest);
+            defaultHandlersInstalled = true;
+        }
+    }
+
+    /** 阻塞式原生 HTTP（Python 线程调用；只支持 http/https，响应上限 2MB）。 */
+    private static String httpRequest(String payloadJson) throws Exception {
+        JSONObject args = new JSONObject(
+                payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
+        String urlText = args.optString("url", "");
+        if (urlText.isEmpty()) {
+            throw new IllegalArgumentException("http.request: url is required");
+        }
+        URL url = new URL(urlText);
+        String scheme = url.getProtocol() == null ? "" : url.getProtocol().toLowerCase(Locale.ROOT);
+        if (!scheme.equals("http") && !scheme.equals("https")) {
+            throw new IllegalArgumentException("http.request: only http/https is allowed");
+        }
+        String method = args.optString("method", "GET").toUpperCase(Locale.ROOT);
+        int timeoutMs = Math.max(1_000, Math.min(args.optInt("timeoutMs", 30_000), 60_000));
+
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        try {
+            connection.setRequestMethod(method);
+            connection.setConnectTimeout(timeoutMs);
+            connection.setReadTimeout(timeoutMs);
+            connection.setInstanceFollowRedirects(true);
+
+            JSONObject headers = args.optJSONObject("headers");
+            if (headers != null) {
+                java.util.Iterator<String> keys = headers.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    connection.setRequestProperty(key, headers.optString(key, ""));
+                }
+            }
+
+            byte[] body = null;
+            if (args.has("body")) {
+                body = args.optString("body", "").getBytes(StandardCharsets.UTF_8);
+            } else if (args.has("bodyBase64")) {
+                body = Base64.decode(args.optString("bodyBase64", ""), Base64.DEFAULT);
+            }
+            if (body != null) {
+                connection.setDoOutput(true);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(body);
+                }
+            }
+
+            int status = connection.getResponseCode();
+            InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            byte[] data = readLimited(input, 2 * 1024 * 1024);
+
+            JSONObject result = new JSONObject();
+            result.put("status", status);
+            result.put("url", url.toString());
+            JSONObject responseHeaders = new JSONObject();
+            for (Map.Entry<String, List<String>> entry : connection.getHeaderFields().entrySet()) {
+                if (entry.getKey() == null) {
+                    continue; // 第一项是状态行
+                }
+                responseHeaders.put(entry.getKey(), String.join(", ", entry.getValue()));
+            }
+            result.put("headers", responseHeaders);
+            // 文本与 base64 都返回：调用方自己决定怎么解释二进制
+            result.put("body", new String(data, StandardCharsets.UTF_8));
+            result.put("bodyBase64", Base64.encodeToString(data, Base64.NO_WRAP));
+            return result.toString();
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static byte[] readLimited(InputStream input, int limit) throws IOException {
+        if (input == null) {
+            return new byte[0];
+        }
+        try (InputStream stream = input; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16 * 1024];
+            int total = 0;
+            int read;
+            while ((read = stream.read(buffer)) > 0) {
+                total += read;
+                if (total > limit) {
+                    throw new IOException("http.request: response exceeds " + limit + " bytes");
+                }
+                output.write(buffer, 0, read);
+            }
+            return output.toByteArray();
+        }
+    }
 
     // ---------------------------------------------------------------- Python -> native
 

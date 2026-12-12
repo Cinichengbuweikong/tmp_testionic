@@ -245,6 +245,7 @@ export interface PythonNativeDemoResult {
     ok: boolean;
     pythonToNative?: unknown;
     nativeToPython?: unknown;
+    multiSession?: { a: string; b: string };
     type?: string;
     message?: string;
   };

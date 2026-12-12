@@ -38,6 +38,8 @@ public final class PythonEngineIOS {
         let condition = NSCondition()
         var pendingLines: [String] = []
         var closed = false
+        /// 同一会话的 exec / native call 串行化（JS 侧的 execChains 只覆盖 JS 调用）。
+        let execLock = NSRecursiveLock()
 
         init(id: String, name: String) {
             self.id = id
@@ -202,6 +204,9 @@ public final class PythonEngineIOS {
 
     /// 执行代码，返回 Python 侧给的 JSON 字符串（在调用线程上阻塞）。
     func runSync(sessionId: String, source: String) -> String {
+        let session = session(id: sessionId)
+        session?.execLock.lock()
+        defer { session?.execLock.unlock() }
         let json: UnsafeMutablePointer<CChar>? = source.withCString { src in
             sessionId.withCString { sid in
                 cp_run(sid, src)
@@ -216,6 +221,9 @@ public final class PythonEngineIOS {
 
     /// 原生 -> Python：调用 capython.native 注册的 handler，返回 JSON 字符串（在调用线程上阻塞）。
     func runNativeSync(sessionId: String, name: String, argsJson: String) -> String {
+        let session = session(id: sessionId)
+        session?.execLock.lock()
+        defer { session?.execLock.unlock() }
         let json: UnsafeMutablePointer<CChar>? = sessionId.withCString { sid in
             name.withCString { fn in
                 argsJson.withCString { args in

@@ -24,6 +24,7 @@ Python 侧公开 API:
 import json
 
 _HANDLERS = {}
+_CURRENT_SESSION = "__default__"
 _PLATFORM = "unknown"
 
 try:
@@ -63,21 +64,28 @@ except Exception:  # noqa: BLE001 - iOS 没有 java 模块，正常走下一分�
 
 
 def register(name, handler):
-    """注册一个供原生调用的 Python 函数。handler 接收 dict，返回 JSON 可序列化值。"""
+    """注册一个供原生调用的 Python 函数（只属于当前会话）。handler 接收 dict，返回 JSON 可序列化值。"""
     if not name:
         raise ValueError("native.register: name is required")
     if not callable(handler):
         raise TypeError("native.register: handler must be callable")
-    _HANDLERS[str(name)] = handler
+    session = _CURRENT_SESSION or "__default__"
+    _HANDLERS.setdefault(session, {})[str(name)] = handler
     return handler
 
 
 def unregister(name):
-    _HANDLERS.pop(str(name), None)
+    session = _CURRENT_SESSION or "__default__"
+    _HANDLERS.get(session, {}).pop(str(name), None)
 
 
-def _dispatch(name, payload):
-    handler = _HANDLERS.get(str(name))
+def _dispatch(session_id, name, payload):
+    session = session_id or "__default__"
+    bucket = _HANDLERS.get(session)
+    if bucket is None:
+        # 兼容在会话外注册的全局 handler
+        bucket = _HANDLERS.get("__default__", {})
+    handler = bucket.get(str(name))
     if handler is None:
         raise KeyError("PY_NATIVE_NO_HANDLER: " + str(name))
     return handler(payload)

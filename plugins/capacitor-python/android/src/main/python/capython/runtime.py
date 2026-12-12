@@ -97,6 +97,13 @@ def _globals_for(session_id):
 def reset_session(session_id):
     with _lock:
         _sessions.pop(session_id, None)
+    # 会话结束：清掉该会话注册的 native handler，避免长期运行后累积
+    try:
+        import capython.native as native
+
+        native._HANDLERS.pop(session_id, None)
+    except Exception:
+        pass
 
 
 def close():
@@ -112,10 +119,21 @@ def _describe(exc):
     }
 
 
+def _mark_native_session(session_id):
+    """让 capython.native.register() 知道当前会话（多会话 handler 隔离用）。"""
+    try:
+        import capython.native as native
+
+        native._CURRENT_SESSION = session_id
+    except Exception:
+        pass
+
+
 def run(session_id, source):
     """执行一段代码；返回 dict：{ok, result?, type?, message?, traceback?}。"""
     install()
     _local.session_id = session_id
+    _mark_native_session(session_id)
     g = _globals_for(session_id)
     try:
         tree = ast.parse(source, "<python>", "exec")
@@ -151,11 +169,12 @@ def run_native(session_id, name, args_json):
     """原生 -> Python 调用：执行 capython.native 里注册的 handler，返回 JSON 字符串。"""
     install()
     _local.session_id = session_id
+    _mark_native_session(session_id)
     try:
         import capython.native as native
 
         args = json.loads(args_json if args_json else "{}")
-        value = native._dispatch(name, args)
+        value = native._dispatch(session_id, name, args)
         return json.dumps({"ok": True, "result": value}, ensure_ascii=False, default=str)
     except BaseException as exc:  # noqa: BLE001 - handler 什么都可能抛
         info = _describe(exc)
