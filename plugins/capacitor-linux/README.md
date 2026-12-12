@@ -1810,6 +1810,34 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 > `--components qemu` 负责 `jniLibs/`。iOS rootfs 是脚本生成的 tar（含 `/init`、`/etc/capinux`、
 > e2fsprogs），**不要用 raw minirootfs 覆盖**；CI 只校验提交的这份（不再按固定版本下载）。
 
+### 11.8 本次升级实测（2026-12-12）
+
+从 **3.23.8 / 6.18.65 / QEMU 1:11.1.3** 升到 **3.25.0 / 7.3.8 / QEMU 1:11.1.4**，按本文方法完整走过一遍：
+
+| 项 | 结果 |
+|---|---|
+| 版本发现 | `latest-stable` = 3.25.0；`linux-virt` = 7.3.8-r0（release 7.3.8-0-virt）；minirootfs 3.25.0；Termux QEMU 1:11.1.4 |
+| `--components qemu` | ✅ 只重写 `jniLibs/` + manifest 的 qemu 段；kernel/rootfs/iOS rootfs 字节不变 |
+| `--components alpine` | ✅ 只重建 kernel/rootfs/iOS rootfs；jniLibs/QEMU 字节不变 |
+| `--components all`（默认） | ✅ 全量重新生成；runtime 91.8 MB |
+| Android 真机 ram | ✅ `getInfo` = 3.25.0 / 7.3.8-0-virt / 1:11.1.4；启动 15.3s；`apk-tools 3.0.11`、DNS、`/mnt/host` 正常 |
+| Android 真机 disk（新盘） | ✅ 首次 mkfs+解包 41.7s；`/dev/vda` 973.4M；eth0 10.0.2.15；9p；exec-agent；模块 148271 字节 |
+| disk 热修（改 stamp 重启） | ✅ 30.4s；模块/网络/9p 正常 |
+| disk 持久化 | ✅ 优雅 `stop()` + `sync` 后文件保留；`force:true` 硬杀可能丢未 flush 写（见 11.2 注意） |
+| iOS CI | ✅ run `48968515895` 全绿；`CHECKS` 里 `network/persistence/modes/nativeBridge...` 全 true；使用提交的生成 rootfs（`..._LinuxPlugin.bundle/rootfs.tar`） |
+
+**这次更新方法本身发现并修复的问题**：
+
+1. `fetch-linux-runtime.py` 里 persist 包的仓库分支写死 `v3.23`，只改 lock 会 404 → 改为从
+   `releaseBase` 推导；
+2. `rootfs.tar` 里的内核模块在 Alpine 3.25 的 BusyBox tar 下被解成 0 字节，且会连带后面的
+   `/sbin`、`/usr` 缺失 → 磁盘 tar 不再带模块，`init-bootstrap.sh` 从 initramfs 同步
+   （单一数据源）；
+3. iOS CI 写死下载 3.23.8 的 raw minirootfs 覆盖提交的 rootfs → 改为校验提交的生成 rootfs；
+4. README 原步骤让人手动 `curl` raw minirootfs 到 iOS → 已改为“脚本自动生成/拷贝，
+   不要用 raw 覆盖”；
+5. 组件化：`--components alpine|qemu|all`，未选中的产物原样保留；第一次必须 all。
+
 ## 12. 与原生代码互相通信
 
 > 目标：App 原生层（Android Java/Kotlin、iOS Swift/ObjC）和 Linux 客机**双向**收发数据，
@@ -2057,7 +2085,7 @@ let fd = socket(AF_INET, SOCK_STREAM, 0)
 | 客机只监听 `127.0.0.1` | ❌ hostfwd 连上后收不到数据（QEMU 连的是 `10.0.2.15`） |
 | 宿主 Wi-Fi IP 连转发端口 | ❌ Connection refused（只绑 `127.0.0.1`，未暴露到局域网） |
 | Android x86_64 模拟器 | ❌ 不适用：QEMU 引擎只有 arm64；插件按设计报 `UNSUPPORTED_DEVICE` |
-| iOS CI（模拟器，GitHub Actions run `48962440773`） | ✅ 步骤 `Run app in simulator...` 全绿；`PLUGIN_CHECKS` 里 `nativeBridge:true`；`LN_DEMO_RESULT` 断言 `ok:true`（两个方向都拿到对方回复） |
+| iOS CI（模拟器，Alpine 3.25，GitHub Actions run `48968515895`） | ✅ 步骤 `Run app in simulator...` 全绿；`PLUGIN_CHECKS` 里 `nativeBridge:true`；`LN_DEMO_RESULT` 断言 `ok:true`（两个方向都拿到对方回复） |
 
 ## 13. 许可证
 
