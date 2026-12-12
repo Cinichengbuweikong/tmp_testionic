@@ -1695,6 +1695,12 @@ python3 scripts/fetch-linux-runtime.py --components qemu   # 只更新 Android Q
    > 所以升级插件**不需要**让用户重装或 `reset()`；ram 模式本来就每次全新。
 
    > **disk 模式注意（2026-12 更新）**：
+   > - 首次启动/修复时，rootfs 的 tar（5.5MB gz / 12.8MB 解压）先解到 initramfs 的 RAM
+   >   暂存，校验 `/usr/lib/libapk.so.3.0.0` 完整后再拷到 ext4，最后 `rm -rf`；峰值约
+   >   **13MB**，不是把 1–2GB 的磁盘镜像读进内存。这样做是因为 QEMU 11.1.4 + TCG 下
+   >   直接 `gzip | tar` 到 ext4 实测会偶发只解一半（apk 的 libapk 变 0 字节）。
+   > - 旧版留下的半成品盘（`/init` 存在但 libapk 0 字节）启动时会被检测到并自动修复：
+   >   不 mkfs、保留用户数据，用 RAM 暂存完整覆盖一遍。
    > - 内核模块由 `init-bootstrap.sh` 在 `switch_root` 前从 **initramfs** 同步到磁盘的
    >   `opt/capinux/modules`，不再依赖 `rootfs.tar` 解包（某些 BusyBox tar 会把模块解成
    >   0 字节，且会连带后面的 `/sbin`、`/usr` 缺失；实测 Alpine 3.25）。所以
@@ -1821,10 +1827,16 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 | `--components alpine` | ✅ 只重建 kernel/rootfs/iOS rootfs；jniLibs/QEMU 字节不变 |
 | `--components all`（默认） | ✅ 全量重新生成；runtime 91.8 MB |
 | Android 真机 ram | ✅ `getInfo` = 3.25.0 / 7.3.8-0-virt / 1:11.1.4；启动 15.3s；`apk-tools 3.0.11`、DNS、`/mnt/host` 正常 |
-| Android 真机 disk（新盘） | ✅ 首次 mkfs+解包 41.7s；`/dev/vda` 973.4M；eth0 10.0.2.15；9p；exec-agent；模块 148271 字节 |
-| disk 热修（改 stamp 重启） | ✅ 30.4s；模块/网络/9p 正常 |
+| Android 真机 disk（新盘） | ✅ 首次 mkfs + RAM 暂存 + 拷盘 52.5s；`/dev/vda` 973.4M/16.4M used；eth0 10.0.2.15；9p；exec-agent；`apk add`/`httpd` 正常 |
+| disk 旧半成品盘修复 | ✅ 56.4s；检测到 libapk 0 字节后自动 RAM 暂存覆盖；`apk`/`httpd` 恢复；用户数据保留 |
+| disk 热修（改 stamp 重启） | ✅ 30–35s；模块/网络/9p 正常 |
 | disk 持久化 | ✅ 优雅 `stop()` + `sync` 后文件保留；`force:true` 硬杀可能丢未 flush 写（见 11.2 注意） |
-| iOS CI | ✅ run `48968515895` 全绿；`CHECKS` 里 `network/persistence/modes/nativeBridge...` 全 true；使用提交的生成 rootfs（`..._LinuxPlugin.bundle/rootfs.tar`） |
+| `VITE_AUTOTEST_ONLY=final`（真机） | ✅ 17 条全过；start/UTF-8/ANSI/keys/apk add/port forward/ctrl-c/big output(8MiB 截断)/stop during exec |
+| `VITE_AUTOTEST_ONLY=stress`（真机） | ✅ A–H 全过；20 次 exec、exit 0/1/42、stdout/stderr 分离、108KB/20001 行、5/5 中断、并发、timeout 后恢复 |
+| `VITE_AUTOTEST_ONLY=disk`（真机） | ✅ 全过；含 `httpd=/usr/sbin/httpd`、`wget=PORT_FWD_OK`、mirror set/reset、重启后 stamp/状态 |
+| `VITE_AUTOTEST_ONLY=linux`（真机） | ✅ `PLUGIN_CHECKS` 12 项全 true；`PLUGIN_AUTOTEST_RESULT.ok:true`；nativeBridge、CI 转发 28090 宿主 curl `PORT_FWD_OK` |
+| x86_64 模拟器 | ✅ `supported:false`（reasons: 无 arm64-v8a）；`start/restart` → `UNSUPPORTED_DEVICE`；`exec/write/sendKey` → `VM_NOT_RUNNING`；端口转发可建但 `active:false` |
+| iOS CI | ✅ run `48968515895`（本次升级）全绿；新提交后再跑一次（见 12.8） |
 
 **这次更新方法本身发现并修复的问题**：
 
@@ -1833,10 +1845,15 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 2. `rootfs.tar` 里的内核模块在 Alpine 3.25 的 BusyBox tar 下被解成 0 字节，且会连带后面的
    `/sbin`、`/usr` 缺失 → 磁盘 tar 不再带模块，`init-bootstrap.sh` 从 initramfs 同步
    （单一数据源）；
-3. iOS CI 写死下载 3.23.8 的 raw minirootfs 覆盖提交的 rootfs → 改为校验提交的生成 rootfs；
-4. README 原步骤让人手动 `curl` raw minirootfs 到 iOS → 已改为“脚本自动生成/拷贝，
+3. QEMU 11.1.4 + TCG 下把 tar 直接解到 ext4 会偶发只解一半（libapk 0 字节）→ 先解到 RAM
+   暂存、校验哨兵、再拷盘；已坏盘自动修复（11.2 注意）；
+4. iOS CI 写死下载 3.23.8 的 raw minirootfs 覆盖提交的 rootfs → 改为校验提交的生成 rootfs；
+5. README 原步骤让人手动 `curl` raw minirootfs 到 iOS → 已改为“脚本自动生成/拷贝，
    不要用 raw 覆盖”；
-5. 组件化：`--components alpine|qemu|all`，未选中的产物原样保留；第一次必须 all。
+6. 组件化：`--components alpine|qemu|all`，未选中的产物原样保留；第一次必须 all；
+7. Linux 探针在 Android 上的 3 个假失败（ram 持久化、Ctrl-C 在 256KB 写之后、apk 90s
+   超时）→ 探针改为 Android 持久化先切 disk、Ctrl-C/mirror 放到 bulk 之前、apk 超时
+   240s；iOS CI 同步覆盖。
 
 ## 12. 与原生代码互相通信
 

@@ -765,7 +765,9 @@ async function runLinuxOnlyProbe() {
       try {
         const upd = await Linux.exec({
           command: 'apk update 2>&1 | tail -4',
-          timeoutMs: 90000,
+          // TCG 下 apk update 可能接近/超过 90s（Alpine 3.25 + apk-tools 3.0），
+          // 之前 90s 会误判成 network:false；给足余量。
+          timeoutMs: 240000,
         });
         out.apkDns.update = (upd.stdout || '').slice(-400);
         out.apkDns.updateCode = upd.code;
@@ -775,7 +777,8 @@ async function runLinuxOnlyProbe() {
       try {
         const inst = await Linux.exec({
           command: 'apk add --no-cache file 2>&1 | tail -4; echo "=== file -v ==="; file --version 2>&1 | head -2',
-          timeoutMs: 90000,
+          // final 探针里同一条 apk add 在 TCG 上实测 ~92s，90s 会偶发超时。
+          timeoutMs: 240000,
         });
         out.apkDns.install = (inst.stdout || '').slice(-400);
         out.apkDns.installCode = inst.code;
@@ -823,28 +826,9 @@ async function runLinuxOnlyProbe() {
   } finally {
     try { await handle.remove(); } catch (e) { /* ignore */ }
   }
-  // ---- 大段写入必须有界（不能像 Android 旧实现那样把调用线程卡死） ----
-  step('bulk-begin');
-  try {
-    const big = 'y'.repeat(256 * 1024);
-    const t0 = Date.now();
-    let res;
-    try {
-      res = await Promise.race([
-        Linux.write({ data: big }).then(() => ({ ok: true })),
-        new Promise((r) => setTimeout(() => r({ timedOut: true }), 8000)),
-      ]);
-    } catch (err) {
-      res = { partial: String((err && err.message) || err).slice(0, 120) };
-    }
-    out.bulkWrite = { ...res, ms: Date.now() - t0 };
-    console.log('PLUGIN_BULK_WRITE ' + JSON.stringify(out.bulkWrite));
-  } catch (err) {
-    out.bulkWrite = { error: String((err && err.message) || err).slice(0, 160) };
-  }
-  step('bulk-done');
-
   // ---- 中断后立刻 exec（回归保护：Android 修过的同类问题，iOS 也要稳） ----
+  // 必须放在 256KB bulkWrite 之前：bulkWrite 会灌满 tty 输入队列，之后
+  // sendKey('ctrl+c') 可能排在大量数据后面，慢设备上无法及时打断 exec。
   step('interrupt-begin');
   try {
     // 慢设备上 exec 可能还没真正开始就收到 ^C（那次 ^C 落在提示符上，命令照跑 30s）。
@@ -881,6 +865,8 @@ async function runLinuxOnlyProbe() {
   step('interrupt-done');
 
   // ---- apk 源 API（两个平台语义一致） ----
+  // 必须放在 256KB bulkWrite 之前：bulkWrite 只保证“有界”，会留下后台 tty 写入；
+  // 之后 setApkMirror/exec 可能被 backlog 影响，出现 mirror:false 的假失败。
   step('mirror-begin');
   try {
     out.mirror = {};
@@ -894,19 +880,51 @@ async function runLinuxOnlyProbe() {
     console.log('PLUGIN_MIRROR_E2E ' + JSON.stringify(out.mirror).slice(0, 700));
   } catch (err) {
     out.mirror = { error: String((err && err.message) || err).slice(0, 200) };
+    console.log('PLUGIN_MIRROR_ERR ' + out.mirror.error);
   }
   step('mirror-done');
+
+  // ---- 大段写入必须有界（不能像 Android 旧实现那样把调用线程卡死） ----
+  step('bulk-begin');
+  try {
+    const big = 'y'.repeat(256 * 1024);
+    const t0 = Date.now();
+    let res;
+    try {
+      res = await Promise.race([
+        Linux.write({ data: big }).then(() => ({ ok: true })),
+        new Promise((r) => setTimeout(() => r({ timedOut: true }), 8000)),
+      ]);
+    } catch (err) {
+      res = { partial: String((err && err.message) || err).slice(0, 120) };
+    }
+    out.bulkWrite = { ...res, ms: Date.now() - t0 };
+    console.log('PLUGIN_BULK_WRITE ' + JSON.stringify(out.bulkWrite));
+  } catch (err) {
+    out.bulkWrite = { error: String((err && err.message) || err).slice(0, 160) };
+  }
+  step('bulk-done');
 
   // ---- 重启后持久化（iOS 只有 disk/realfs，Android 由 rootfsMode 决定） ----
   step('persist-begin');
   try {
     out.persistence = {};
+    // Android 的默认启动是 ram，/root 在内存里；持久化测试必须先切到 disk。
+    // iOS 是 realfs，rootfsMode 被忽略；保持原语义（不额外 start）。
+    const persistPlatform = (window.Capacitor && window.Capacitor.getPlatform)
+      ? window.Capacitor.getPlatform() : '';
+    if (persistPlatform === 'android') {
+      await Linux.stop();
+      await Linux.start({ rootfsMode: 'disk', bootTimeoutMs: 180000 });
+    }
     const write = await Linux.exec({
       command: 'mkdir -p /root/capinux-test && echo PERSIST-$((7+7)) > /root/capinux-test/marker && cat /root/capinux-test/marker',
       timeoutMs: 30000,
     });
     out.persistence.before = (write.stdout || '').trim();
-    await Linux.restart({ bootTimeoutMs: 180000 });
+    const restartOpts = { bootTimeoutMs: 180000 };
+    if (persistPlatform === 'android') restartOpts.rootfsMode = 'disk';
+    await Linux.restart(restartOpts);
     const read = await Linux.exec({ command: 'cat /root/capinux-test/marker 2>/dev/null', timeoutMs: 60000 });
     out.persistence.afterRestart = (read.stdout || '').trim();
     out.persistence.ok = out.persistence.afterRestart.indexOf('PERSIST-14') >= 0;
