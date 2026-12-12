@@ -2,6 +2,8 @@ package capacitorpython;
 
 import android.content.Context;
 
+import org.json.JSONObject;
+
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -125,6 +127,56 @@ public final class PythonNative {
             }
         });
     }
+
+    /**
+     * 双向桥自测：注册 app.info，Python 调原生；再让原生调 Python 的 py.info / py.add。
+     * 返回 {ok, pythonToNative, nativeToPython} 的 JSON；插件 nativeDemo 与 App 示例共用。
+     */
+    public static String selfTest(Context context) {
+        try {
+            initialize(context);
+            registerHandler("app.info", payload -> "{\"message\":\"hello-from-native\"}");
+            String sessionId = createSession(context, "py-native-demo");
+            JSONObject exec = new JSONObject(execBlocking(sessionId, SELF_TEST_SCRIPT, 120_000));
+            if (!exec.optBoolean("ok", false)) {
+                throw new IllegalStateException("exec failed: " + exec);
+            }
+            JSONObject info = new JSONObject(call(sessionId, "py.info", "{}", 30_000));
+            JSONObject add = new JSONObject(call(sessionId, "py.add", "{\"a\":2,\"b\":3}", 30_000));
+            if (!info.optBoolean("ok", false) || !add.optBoolean("ok", false)) {
+                throw new IllegalStateException("call failed: info=" + info + " add=" + add);
+            }
+            JSONObject result = new JSONObject();
+            result.put("ok", true);
+            result.put("pythonToNative", info.getJSONObject("result").opt("pythonToNative"));
+            result.put("nativeToPython", add.getJSONObject("result"));
+            return result.toString();
+        } catch (Throwable error) {
+            try {
+                JSONObject result = new JSONObject();
+                result.put("ok", false);
+                result.put("type", error.getClass().getSimpleName());
+                result.put("message", String.valueOf(error.getMessage()));
+                return result.toString();
+            } catch (Exception ignored) {
+                return "{\"ok\":false,\"type\":\"Error\",\"message\":\"self-test failed\"}";
+            }
+        }
+    }
+
+    private static final String SELF_TEST_SCRIPT = String.join("\n",
+            "import json",
+            "import capython.native as native",
+            "_call_result = None",
+            "def _add(args):",
+            "    return {'sum': args.get('a', 0) + args.get('b', 0)}",
+            "def _info(args):",
+            "    return {'pythonToNative': _call_result}",
+            "native.register('py.add', _add)",
+            "native.register('py.info', _info)",
+            "_call_result = native.call('app.info', {'from': 'python'})",
+            "print('PY_NATIVE_READY ' + json.dumps(_call_result))",
+            "");
 
     // ---------------------------------------------------------------- Python -> native
 

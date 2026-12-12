@@ -101,6 +101,67 @@ public final class PythonNative {
         _ = PythonEngineIOS.shared.runNativeSync(sessionId: session, name: function, argsJson: argsJson)
     }
 
+    /// 双向桥自测：注册 app.info，Python 调原生；再让原生调 Python 的 py.info / py.add。
+    public func selfTest() -> String {
+        do {
+            try initialize()
+            registerHandler("app.info") { _ in
+                "{\"message\":\"hello-from-native\"}"
+            }
+            let session = try createSession(name: "py-native-demo")
+            let execJson = exec(session: session, code: Self.selfTestScript)
+            guard let exec = Self.jsonObject(execJson), exec["ok"] as? Bool == true else {
+                throw NSError(domain: "capacitor-python", code: 20, userInfo: [
+                    NSLocalizedDescriptionKey: "exec failed: \(execJson)"
+                ])
+            }
+            let infoJson = call(session: session, function: "py.info")
+            let addJson = call(session: session, function: "py.add", argsJson: "{\"a\":2,\"b\":3}")
+            guard let info = Self.jsonObject(infoJson), info["ok"] as? Bool == true,
+                  let add = Self.jsonObject(addJson), add["ok"] as? Bool == true else {
+                throw NSError(domain: "capacitor-python", code: 21, userInfo: [
+                    NSLocalizedDescriptionKey: "call failed: info=\(infoJson) add=\(addJson)"
+                ])
+            }
+            let infoResult = info["result"] as? [String: Any] ?? [:]
+            let payload: [String: Any] = [
+                "ok": true,
+                "pythonToNative": infoResult["pythonToNative"] ?? NSNull(),
+                "nativeToPython": add["result"] ?? NSNull()
+            ]
+            return jsonString(payload)
+        } catch {
+            var payload: [String: Any] = [
+                "ok": false,
+                "type": String(describing: type(of: error))
+            ]
+            payload["message"] = String(describing: error)
+            return jsonString(payload)
+        }
+    }
+
+    private static let selfTestScript = """
+    import json
+    import capython.native as native
+    _call_result = None
+    def _add(args):
+        return {'sum': args.get('a', 0) + args.get('b', 0)}
+    def _info(args):
+        return {'pythonToNative': _call_result}
+    native.register('py.add', _add)
+    native.register('py.info', _info)
+    _call_result = native.call('app.info', {'from': 'python'})
+    print('PY_NATIVE_READY ' + json.dumps(_call_result))
+    """
+
+    private static func jsonObject(_ text: String) -> [String: Any]? {
+        guard let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return object
+    }
+
     // MARK: - Python -> native
 
     /// 注册 Python 侧 `native.call(topic, ...)` 的 handler；返回值必须是 JSON 字符串。

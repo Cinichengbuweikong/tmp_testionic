@@ -1022,6 +1022,23 @@ async function runLinuxOnlyProbe() {
   }
   console.log('PLUGIN_VM_EVENTS ' + JSON.stringify(out.vmEvents));
 
+  // ---- Python <-> 原生双向调用（插件 nativeDemo 自测） ----
+  step('python-native-begin');
+  try {
+    const Python = window.Capacitor.Plugins.Python;
+    if (Python && typeof Python.nativeDemo === 'function') {
+      out.pythonNative = await Python.nativeDemo();
+      console.log('PLUGIN_PY_NATIVE ' + JSON.stringify(out.pythonNative));
+    } else {
+      out.pythonNative = { skipped: true, reason: 'Python.nativeDemo unavailable' };
+      console.log('PLUGIN_PY_NATIVE ' + JSON.stringify(out.pythonNative));
+    }
+  } catch (err) {
+    out.pythonNative = { error: String((err && err.message) || err).slice(0, 200) };
+    console.log('PLUGIN_PY_NATIVE ' + JSON.stringify(out.pythonNative));
+  }
+  step('python-native-done');
+
   // ---- 汇总：CI 用 out.ok 判定通过与否 ----
   try {
     const checks = {
@@ -1042,6 +1059,8 @@ async function runLinuxOnlyProbe() {
       writeWritten: !!(out.writeResult && typeof out.writeResult.written === 'number'
         && out.writeResult.written > 0),
       xterm: !!(out.xterm && out.xterm.ok === true),
+      pythonNative: !!(out.pythonNative && out.pythonNative.ok === true
+        && out.pythonNative.result && out.pythonNative.result.ok === true),
     };
     if (import.meta.env.VITE_LN_NATIVE_DEMO === '1') {
       // 客机收到了原生回的 ACK 才算双向都拿到结果

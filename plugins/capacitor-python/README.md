@@ -224,12 +224,41 @@ PythonNative.shared.addEventListener { topic, payload in
 }
 ```
 
+> **App target 需要直接链接 `CapacitorPython` product**（只让 `CapApp-SPM` target 依赖它还不够）；
+> 把该 product 加到 App target 的 Frameworks，或在直接链接它的模块里包一层。
+> 如果不想改 App target，可以用插件的 `Python.nativeDemo()` 自测方法（下面），
+> 或在 JS 侧调用；`PythonNative` 的完整原生 API 仍然保留给显式链接 product 的 App。
+
+### 自测方法 `nativeDemo`
+
+插件暴露了一个 `nativeDemo()` 方法，内部完成“Python 调原生 → 原生调 Python”的闭环，
+返回：
+
+```json
+{
+  "ok": true,
+  "result": {
+    "ok": true,
+    "pythonToNative": { "message": "hello-from-native" },
+    "nativeToPython": { "sum": 5 }
+  }
+}
+```
+
+```js
+const r = await window.Capacitor.Plugins.Python.nativeDemo();
+```
+
+Android 对应的原生 App 示例仍可用：
+`adb shell am start -n com.myapp.testionic/.MainActivity --es pyNative 1`，
+logcat 里看 `PY_NATIVE_RESULT {"ok":true,...}`。
+
 ### 示例与验证
 
-- Android：`adb shell am start -n com.myapp.testionic/.MainActivity --es pyNative 1`，
-  logcat `PY_NATIVE_RESULT {"ok":true,...}`；
-- iOS：`xcrun simctl launch ... com.myapp.testionic --py-native`，stdout 同一行；
-- CI 的 `ios.yml` 会同时触发 `--ln-demo --py-native` 并断言 `PY_NATIVE_RESULT`。
+- Android：`--es pyNative 1`，logcat `PY_NATIVE_RESULT {"ok":true,...}`；
+- iOS/Android 通用：JS 调 `Python.nativeDemo()`，CI 的 Linux 探针会打印
+  `PLUGIN_PY_NATIVE` 并把 `pythonNative:true` 纳入 `CHECKS`；
+- 结果都包含两个方向：`pythonToNative` 和 `nativeToPython`。
 
 ### 限制（重要）
 

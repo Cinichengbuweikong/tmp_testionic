@@ -9,6 +9,8 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONObject;
+
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -49,6 +51,22 @@ public class PythonPlugin extends Plugin {
         if (!PythonNative.shouldKeepSessionsOnBridgeDestroy()) {
             PythonEngine.terminateAll();
         }
+    }
+
+    /** 双向桥自测（JS/CI 用）：Python -> 原生 -> Python，两个方向都拿结果。 */
+    @PluginMethod
+    public void nativeDemo(PluginCall call) {
+        PythonEngine.EXECUTOR.execute(() -> {
+            try {
+                JSONObject result = new JSONObject(PythonNative.selfTest(getContext()));
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("result", result);
+                call.resolve(ret);
+            } catch (Exception error) {
+                call.reject("NATIVE_DEMO_FAILED: " + error.getMessage(), "NATIVE_DEMO_FAILED", error);
+            }
+        });
     }
 
     // ------------------------------------------------------------------ 基础信息

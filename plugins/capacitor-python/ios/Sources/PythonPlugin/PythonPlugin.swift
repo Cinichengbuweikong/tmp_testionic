@@ -18,6 +18,7 @@ public class PythonPlugin: CAPPlugin, CAPBridgedPlugin, PythonEngineDelegate {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "initialize", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getInfo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "nativeDemo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "createSession", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exec", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "run", returnType: CAPPluginReturnPromise),
@@ -65,6 +66,20 @@ public class PythonPlugin: CAPPlugin, CAPBridgedPlugin, PythonEngineDelegate {
             result["pythonVersion"] = engine.pythonVersion
         }
         call.resolve(result)
+    }
+
+    /** 双向桥自测（JS/CI 用）：Python -> 原生 -> Python，两个方向都拿结果。 */
+    @objc public func nativeDemo(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let json = PythonNative.shared.selfTest()
+            guard let data = json.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data),
+                  let result = object as? [String: Any] else {
+                call.reject("NATIVE_DEMO_FAILED: invalid result", "NATIVE_DEMO_FAILED")
+                return
+            }
+            call.resolve(["ok": true, "result": result])
+        }
     }
 
     @objc public func initialize(_ call: CAPPluginCall) {
