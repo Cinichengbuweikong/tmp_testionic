@@ -380,6 +380,15 @@ def main():
     #     disk, so the same kernel cmdline works for both modes.
     if args.tar_out:
         disk_tree = t.clone()
+        # 磁盘 tar **不带**内核模块：它们由 initramfs 在 switch_root 前直接复制到
+        # /mnt/opt/capinux/modules（见 init-bootstrap.sh）。
+        # 原因：部分 BusyBox tar 会把 rootfs.tar 里的 .ko 解成 0 字节；在 Alpine 3.25
+        # 上实测模块条目解包异常，而模块在 tar 中间，失败还会连带后面的 /sbin、/usr
+        # 缺失。模块只保留在 initramfs 的 cpio 里，磁盘从那里复制，单一数据源。
+        disk_tree.nodes = {
+            name: node for name, node in disk_tree.nodes.items()
+            if not name.startswith(MODULE_DIR + "/")
+        }
         disk_tree.add_file("etc/capinux/rootfs-mode", 0o644, FIXED_MTIME, b"disk\n")
         tariff = io.BytesIO()
         with gzip.GzipFile(fileobj=tariff, mode="wb", compresslevel=6, mtime=0, filename="") as gz:

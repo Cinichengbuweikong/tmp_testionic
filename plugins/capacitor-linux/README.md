@@ -1630,48 +1630,80 @@ QEMU 依赖 Termux 的库闭包，iOS 的 rootfs/引擎必须和 iSH 的 ABI 对
 
 | 组件 | 当前 | 锁定位置 |
 |---|---|---|
-| Alpine | 3.23.8 | `runtime.lock.json → alpine.version` |
-| Linux kernel | 6.18.65-r0（release `6.18.65-0-virt`） | `runtime.lock.json → alpine.kernel` |
-| Alpine minirootfs | 3.23.8 aarch64 | `runtime.lock.json → alpine.artifacts.minirootfs`；iOS 是单独下载的 `Resources/rootfs.tar` |
-| Android QEMU | 1:11.1.3（Termux `qemu-system-aarch64-headless`） | `runtime.lock.json → qemu` |
+| Alpine | 3.25.0 | `runtime.lock.json → alpine.version` |
+| Linux kernel | 7.3.8-r0（release `7.3.8-0-virt`） | `runtime.lock.json → alpine.kernel` |
+| Alpine minirootfs | 3.25.0 aarch64 | `runtime.lock.json → alpine.artifacts.minirootfs`；iOS 用的是脚本生成的 `Resources/rootfs.tar` |
+| Android QEMU | 1:11.1.4（Termux `qemu-system-aarch64-headless`） | `runtime.lock.json → qemu` |
 | iOS 引擎 | `OpenMinis/ish-arm64` 当前 HEAD（本地 vendor 实测 c5c264d） | `scripts/fetch-ish-ios-runtime.sh` 的 `ISH_COMMIT` 默认 `HEAD` |
 
 ### 11.2 升级 Alpine / Linux kernel（Android + iOS rootfs）
 
 Alpine 的 `linux-virt` 包一升级，旧版本包会从 main 仓库消失，所以 `sha256` 校验失败通常就是
-在提醒你更新 lock。步骤：
+在提醒你更新 lock。**内核模块被嵌在 initramfs 里**，所以 kernel 和 rootfs 必须一起重建，
+这也是 `--components alpine` 同时包含两者的原因。
+
+**组件化更新（2026-12 起）**：
+
+```bash
+python3 scripts/fetch-linux-runtime.py                    # 默认 all：Alpine + QEMU
+python3 scripts/fetch-linux-runtime.py --components alpine # 只更新 Alpine（kernel+rootfs+iOS rootfs）
+python3 scripts/fetch-linux-runtime.py --components qemu   # 只更新 Android QEMU（不碰 Alpine）
+```
+
+- 第一次生成必须跑 `all`；之后只更新某个组件时，未选中的产物（assets / jniLibs / manifest 段）
+  原样保留；
+- `--components alpine` 会重新生成 `rootfs.cpio`/`rootfs.tar`、更新 iOS `Resources/rootfs.tar`、
+  更新 manifest 的 Alpine/kernel/rootfs 段；不会动 `jniLibs/`；
+- `--components qemu` 只重写 `jniLibs/` 和 manifest 的 `qemu` 段；不会下载 Alpine 产物。
+
+步骤：
 
 1. 打开 `runtime.lock.json`，更新：
-   - `alpine.version` / `alpine.releaseBase`（例如 `v3.23` → `v3.24`）；
+   - `alpine.version` / `alpine.releaseBase`（例如 `v3.24` → `v3.25`）；
    - `alpine.kernel.package/version/url/bytes/sha256/image/release`；
    - `alpine.artifacts.minirootfs.path/bytes/sha256`；
-   - `alpine.persist.packages` 里 e2fsprogs 及其依赖的版本/sha（只有 Android disk 模式用）；
-   - `alpine.modules` 的条目是相对 `lib/modules/<release>/` 的路径；只要新内核的模块布局不变就不用改，变了要同步。
-2. 下载新包并算 sha256：
+   - `alpine.persist.packages` 里 e2fsprogs 及其依赖的版本/sha（只有 Android disk 模式用；
+     仓库分支由脚本从 `releaseBase` 推导，**不要**在脚本里写死分支）；
+   - `alpine.modules` 的条目是相对 `lib/modules/<release>/` 的路径；只要新内核的模块布局不变就
+     不用改，变了要同步（脚本会逐个校验，缺一个直接失败）。
+2. 下载新包并算 sha256（版本从 APKINDEX/目录页取）：
    ```bash
-   curl -fLO https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/linux-virt-<ver>.apk
+   curl -fLO https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-virt-<ver>.apk
    shasum -a 256 linux-virt-<ver>.apk
    ```
-3. 重新生成 Android 运行时：
+3. 重新生成运行时：
    ```bash
-   python3 scripts/fetch-linux-runtime.py
+   python3 scripts/fetch-linux-runtime.py --components alpine
    ```
    脚本会校验 kernel/modules 来自同一个包；不一致时客户机会表现为“没网卡 / `/mnt/host` 空”，
    所以不要只替换 kernel 不换 modules。
-4. 更新 iOS 的 rootfs（独立于 lock）：
-   ```bash
-   curl -fL -o ios/Sources/LinuxPlugin/Resources/rootfs.tar \
-     https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.x-aarch64.tar.gz
-   npx cap sync ios
-   ```
-   iOS 不需要 Alpine 内核/模块（iSH 自己模拟内核），但 minirootfs 的 musl/ABI 要能跑在
-   iSH 的 arm64 上；先小版本升级，别跨太多。
+4. iOS 的 rootfs **由脚本生成并自动拷贝**，不是单独下载 raw minirootfs：
+   - `fetch-linux-runtime.py --components alpine` 会把同一份生成的
+     `runtime/android/assets/linux/rootfs.tar` 拷到
+     `ios/Sources/LinuxPlugin/Resources/rootfs.tar`；这份 tar 里包含 `/init`、`/etc/capinux/*`、
+     e2fsprogs 等，**不要用 raw `alpine-minirootfs-*.tar.gz` 覆盖**（会丢这些文件）；
+   - 该文件要提交；CI 只校验仓库里的这份（见 `.github/workflows/ios.yml`），不再按固定版本下载；
+   - 只更新 iOS rootfs：跑 `--components alpine` 即可；`npx cap sync ios` 只在
+     Package.swift/插件接线变化时才需要，单纯换 rootfs 文件不需要；
+   - iOS 不需要 Alpine 内核/模块（iSH 自己模拟内核），但 minirootfs 的 musl/ABI 要能跑在 iSH 的
+     arm64 上；先小版本升级，别跨太多。
 
    > **rootfs 变了怎么让老用户也生效？**
    > 构建脚本会把 `scripts/vm/*` 的内容哈希写成客户机里的 `/etc/capinux/rootfs-version`。
    > 磁盘模式启动时 `init-bootstrap.sh` 会拿它和磁盘上的比对：不一致就**只覆盖**
    > `/init` 和 `/etc/capinux/*`（用户 `apk add` 的包和数据不动），然后 `switch_root`。
    > 所以升级插件**不需要**让用户重装或 `reset()`；ram 模式本来就每次全新。
+
+   > **disk 模式注意（2026-12 更新）**：
+   > - 内核模块由 `init-bootstrap.sh` 在 `switch_root` 前从 **initramfs** 同步到磁盘的
+   >   `opt/capinux/modules`，不再依赖 `rootfs.tar` 解包（某些 BusyBox tar 会把模块解成
+   >   0 字节，且会连带后面的 `/sbin`、`/usr` 缺失；实测 Alpine 3.25）。所以
+   >   `rootfs.tar` 里**不再带** `.ko`，模块只有 initramfs 这一份。
+   > - `stop()` 是优雅停机，会 flush；`stop({force:true})` 是硬杀，可能丢未 flush 的写入。
+   >   持久化验证/生产请用 `stop()`，或先 `exec('sync')` 再 force。
+   > - 跨**大版本**（如 3.23 → 3.25）的旧 `disk.img` 的 **userland 不会自动升级**：
+   >   热修只覆盖 `/init`、`/etc/capinux` 和内核模块。要新 userland 请
+   >   `reset({deleteDisk:true})`（会清数据）或先在客机里 `apk upgrade`。
 5. 构建 + 回归：
    - Android：`apk` 可用、`uname -r` 与 `manifest.kernelRelease` 一致、9p `/mnt/host`、
      `rootfsMode:'disk'` 首次 mkfs 成功；
@@ -1687,12 +1719,12 @@ QEMU 来自 Termux 的 bionic 构建（不是官方 QEMU Android 包），版本
      | gzip -dc | awk '/^Package: qemu-system-aarch64-headless$/{f=1} f&&/^Version:/{print;exit}'
    ```
 2. 更新 `runtime.lock.json → qemu.version`（包含 `1:` 前缀）；
-3. 重新跑：
+3. 只重新生成 QEMU 组件（不会下载/重建 Alpine）：
    ```bash
-   python3 scripts/fetch-linux-runtime.py
+   python3 scripts/fetch-linux-runtime.py --components qemu
    ```
-   脚本会重新解析 Termux index、解包 binary + `usr/lib/*.so*` 闭包，并写
-   `runtime/android/assets/linux/manifest.json`。如果 Termux 的版本和 lock 不一致，脚本会警告，
+   脚本会重新解析 Termux index、解包 binary + `usr/lib/*.so*` 闭包，重写 `jniLibs/` 并只更新
+   `manifest.json` 的 `qemu` 段。如果 Termux 的版本和 lock 不一致，脚本会警告，
    按提示更新 lock 后再跑，避免 manifest 里的版本和实际产物不一致。
 4. 回归：
    - APK 的 `lib/arm64-v8a/` 里有 QEMU 和所有依赖库；
@@ -1735,8 +1767,8 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 
 - `npm run verify:ios` / `npm run audit:plugins` 通过；`npx tsc --noEmit`（插件目录）通过；
 - **iOS**：push 触发 CI，`.github/workflows/ios.yml` 里 `PLUGIN_CHECKS` 必须全 `true`
-  （`exec/bulkWrite/vmState/interrupt/mirror/persistence/modes/network/share/writeWritten`），
-  端口转发还要过"宿主侧 curl"那一步；
+  （`exec/bulkWrite/vmState/interrupt/mirror/persistence/modes/network/share/writeWritten/nativeBridge`），
+  端口转发还要过"宿主侧 curl"那一步；`LN_DEMO_RESULT`/`PLUGIN_LN` 校验原生↔客机双向示例；
 - **Android 真机**（约 5 分钟）：
   ```bash
   VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=final npm run build
@@ -1773,6 +1805,10 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 
 > 只改 `scripts/vm/*`（客户机脚本）时：重跑 `fetch-linux-runtime.py` 即可，`runtime.lock.json`
 > 不用动；版本戳会自动变，老磁盘用户下次启动时被热修。
+>
+> **组件化产物**：`--components alpine` 负责 kernel / rootfs / iOS rootfs；
+> `--components qemu` 负责 `jniLibs/`。iOS rootfs 是脚本生成的 tar（含 `/init`、`/etc/capinux`、
+> e2fsprogs），**不要用 raw minirootfs 覆盖**；CI 只校验提交的这份（不再按固定版本下载）。
 
 ## 12. 与原生代码互相通信
 

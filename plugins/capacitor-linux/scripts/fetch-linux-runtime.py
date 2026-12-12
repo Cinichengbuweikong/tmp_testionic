@@ -410,7 +410,7 @@ def extract_kernel_package(apk_bytes: bytes, kern: dict, modules: list[str]) -> 
     return image, found
 
 
-def install_alpine_packages(pkgs: list[dict], dest: str) -> int:
+def install_alpine_packages(pkgs: list[dict], dest: str, main_base: str) -> int:
     """Unpack Alpine .apk packages into `dest` (an extra-rootfs staging tree).
 
     Used to bake tools the guest needs but the minirootfs lacks: e2fsprogs, so
@@ -431,7 +431,7 @@ def install_alpine_packages(pkgs: list[dict], dest: str) -> int:
     # build-initramfs.py restore it (otherwise /sbin/mkfs.ext4 lands as 0666).
     modes: dict[str, int] = {}
     for pkg in pkgs:
-        url = "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/" + pkg["file"]
+        url = main_base + "/" + pkg["file"]
         blob = fetch(url, cache_name=pkg["file"], expect_sha256=pkg["sha256"],
                      expect_bytes=pkg["bytes"])
         flat = gzip.decompress(blob)
@@ -527,177 +527,248 @@ def closure(libs: dict[str, bytes], binary: bytes) -> list[str]:
 
 
 # --------------------------------------------------------------------- main
+COMPONENTS = ("alpine", "qemu")
+
+
+def parse_components(raw: str) -> set[str]:
+    text = (raw or "").strip().lower()
+    if text in ("", "all", "*"):
+        return set(COMPONENTS)
+    picked: set[str] = set()
+    for item in text.split(","):
+        name = item.strip()
+        if not name:
+            continue
+        if name == "all":
+            return set(COMPONENTS)
+        if name not in COMPONENTS:
+            raise SystemExit(
+                f"unknown component {name!r}; choose from {', '.join(COMPONENTS)} (or all)")
+        picked.add(name)
+    if not picked:
+        raise SystemExit("no components selected")
+    return picked
+
+
+def load_manifest(path: str):
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(f"existing manifest is not valid JSON: {path}: {exc}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--python", default=sys.executable, help="python used for build-initramfs.py")
     ap.add_argument("--no-cache", action="store_true", help="ignore cached downloads")
+    ap.add_argument(
+        "--components",
+        default="all",
+        help="comma-separated components to update: alpine (kernel+rootfs+iOS rootfs), qemu; default all",
+    )
     args = ap.parse_args()
+    components = parse_components(args.components)
+    do_alpine = "alpine" in components
+    do_qemu = "qemu" in components
 
     lock = json.load(open(LOCK, encoding="utf-8"))
     al = lock["alpine"]
     base = al["releaseBase"]
     log(f"== capinux runtime: Alpine {al['version']} "
         f"(kernel {al['kernel']['release']}) + QEMU {lock['qemu']['version']}")
+    log(f"== components: {', '.join(sorted(components))}")
 
     if args.no_cache and os.path.isdir(CACHE):
         shutil.rmtree(CACHE)
     os.makedirs(CACHE, exist_ok=True)
     for d in (OUT_ASSETS, OUT_JNI):
         os.makedirs(d, exist_ok=True)
-    # Start from a clean output: a stale library with an old name would still be
-    # packaged and could shadow the patched one at runtime.
-    for d in (OUT_ASSETS, OUT_JNI):
-        for name in os.listdir(d):
-            path = os.path.join(d, name)
-            if os.path.isfile(path):
-                os.remove(path)
 
-    # 1. Kernel image + kernel modules, both out of the same Alpine package.
-    log("== kernel package (alpine " + al["kernel"]["package"] + " " + al["kernel"]["version"] + ")")
-    kern = al["kernel"]
-    apk = fetch(kern["url"], cache_name=os.path.basename(kern["url"]),
-                expect_sha256=kern["sha256"], expect_bytes=kern["bytes"])
-    kernel_image, found = extract_kernel_package(apk, kern, al["modules"])
-    log(f"  kernel image {len(kernel_image) / 1e6:.2f} MB ({kern['image']})")
-    log("  " + ", ".join(f"{k} ({len(v) / 1024:.0f} KB)" for k, v in sorted(found.items())))
-    moddir = os.path.join(CACHE, "modules")
-    os.makedirs(moddir, exist_ok=True)
-    for name, payload in found.items():
-        with open(os.path.join(moddir, name), "wb") as fh:
-            fh.write(payload)
-
-    # 2. Alpine minirootfs (the userland that becomes the rootfs).
-    log("== alpine artifacts")
-    blobs = {}
-    for key, meta in al["artifacts"].items():
-        blobs[key] = fetch(f"{base}/{meta['path']}", cache_name=os.path.basename(meta["path"]),
-                           expect_sha256=meta["sha256"], expect_bytes=meta["bytes"])
-        log(f"  {key:12s} {meta['bytes'] / 1e6:7.2f} MB  ok")
-
-    # 3. Offline rootfs (initramfs) built from the Alpine minirootfs.
-    # 注意：AAPT 会把 assets 里以 .gz 结尾的文件改名（去掉 .gz），所以这里就
-    # 用 rootfs.cpio 这个名字；内容仍然是 gzip，内核按 magic 字节识别。
-    log("== rootfs (offline initramfs)")
-    # Extra packages the guest needs at runtime (e2fsprogs -> mkfs.ext4 for the
-    # persistent data disk). Baked in at build time, so still fully offline.
-    extra_root = os.path.join(CACHE, "extra-rootfs")
-    installed = install_alpine_packages(al.get("persist", {}).get("packages", []), extra_root)
-    log(f"  extra files: {installed}")
-
-    # iOS 侧要同一份 rootfs：把 tar 版本拷进 SPM target 的 Resources/，
-    # 这样 Package.swift 会把它声明成资源，App 里的 Bundle.module 就能读到。
-    ios_res = os.path.join(HERE, "..", "ios", "Sources", "LinuxPlugin", "Resources")
-    os.makedirs(ios_res, exist_ok=True)
-    rootfs_out = os.path.join(OUT_ASSETS, "rootfs.cpio")
-    # 同样避开 AAPT 去掉 .gz 的坑：文件叫 rootfs.tar，内容仍是 gzip
-    # （内核/客户机里的 busybox tar 都按 magic 识别，不看扩展名）。
-    rootfs_tar = os.path.join(OUT_ASSETS, "rootfs.tar")
-    mini = os.path.join(CACHE, os.path.basename(al["artifacts"]["minirootfs"]["path"]))
-    cmd = [args.python, os.path.join(HERE, "build-initramfs.py"),
-           "--rootfs", mini, "--out", rootfs_out,
-           "--init", os.path.join(HERE, "vm", "init.sh"),
-           # 磁盘启动时 initramfs 里的 /init 换成 bootstrap（mkfs + 解包 + switch_root）
-           "--bootstrap-init", os.path.join(HERE, "vm", "init-bootstrap.sh"),
-           # 同一棵树再导出一份 tar.gz：持久化磁盘镜像的初始内容
-           "--tar-out", rootfs_tar,
-           "--udhcpc", os.path.join(HERE, "vm", "udhcpc.sh"),
-           "--apply-mirror", os.path.join(HERE, "vm", "apply-mirror.sh"),
-           "--extra-rootfs", extra_root,
-           "--modules-dir", moddir,
-           # build-initramfs copies modules by file name; the package lists them
-           # by in-tree path (kernel/fs/9p/9p.ko), so pass the basenames.
-           "--modules", " ".join(os.path.basename(m) for m in al["modules"]),
-           # 磁盘栈必须同步加载（mount 之前）；net/9p 放到后台（TCG 下 insmod 很慢）
-           "--disk-modules", " ".join(
-               os.path.basename(m) for m in al["modules"]
-               if any(k in m for k in ("/ext4", "/jbd2", "/mbcache", "/crc16",
-                                       "virtio_mmio", "virtio_blk"))),
-           "--background-modules", " ".join(
-               os.path.basename(m) for m in al["modules"]
-               if any(k in m for k in ("/9p/", "/netfs", "virtio_net", "failover", "virtio_mmio"))),
-           "--version", al["version"], "--kernel", al["kernel"]["release"]]
-    subprocess.run(cmd, check=True)
-    ios_tar = os.path.join(ios_res, "rootfs.tar")
-    shutil.copyfile(rootfs_tar, ios_tar)
-    log(f"  iOS rootfs resource: {ios_tar} ({os.path.getsize(ios_tar) / 1e6:.2f} MB)")
-    lint = subprocess.run([args.python, os.path.join(HERE, "cpio-lint.py"), rootfs_out],
-                          capture_output=True, text=True)
-    log("  " + lint.stdout.strip().replace("\n", "\n  "))
-    if lint.returncode != 0:
-        if lint.stderr.strip():
-            log(lint.stderr.strip())
-        raise SystemExit("initramfs lint failed: the kernel would silently drop entries")
-
-    # 4. QEMU for Android arm64 + its library closure.
-    log("== qemu (Termux " + lock["qemu"]["provider"] + ")")
-    debs = resolve_debs(lock)
-    libs, qemu_bin = unpack_termux(debs, lock)
-    log(f"  qemu binary {len(qemu_bin) / 1e6:.1f} MB, {len(libs)} candidate libs")
-    used = closure(libs, qemu_bin)
-    lib_bytes = sum(len(libs[n]) for n in used)
-    log(f"  closure: {len(used)} libs, {lib_bytes / 1e6:.1f} MB")
-    for name in used:
-        log(f"    {name}")
-
-    # 5. Write assets + jniLibs.
-    log("== write runtime/android")
-    kernel_out = os.path.join(OUT_ASSETS, "kernel")
-    with open(kernel_out, "wb") as fh:
-        fh.write(kernel_image)
-
-    # Rename versioned libraries into jniLibs-compatible `lib*.so` names and
-    # rewrite DT_NEEDED/SONAME in place. Without this AGP drops every
-    # `libz.so.1`-style file from the APK and QEMU cannot even start.
-    mapping = {name: jni_name(name) for name in used if jni_name(name) != name}
-    if mapping:
-        log(f"  renaming {len(mapping)} versioned libs for jniLibs: "
-            + ", ".join(f"{k}->{v}" for k, v in list(mapping.items())[:4]) + (" ..." if len(mapping) > 4 else ""))
-
-    patched_qemu, qemu_changes = elf_rename_deps(qemu_bin, mapping)
-    jni_qemu = os.path.join(OUT_JNI, "libqemu-system-aarch64.so")
-    with open(jni_qemu, "wb") as fh:
-        fh.write(patched_qemu)
-
-    for name in used:
-        patched, _changes = elf_rename_deps(libs[name], mapping)
-        with open(os.path.join(OUT_JNI, mapping.get(name, name)), "wb") as fh:
-            fh.write(patched)
+    manifest_path = os.path.join(OUT_ASSETS, "manifest.json")
+    old_manifest = load_manifest(manifest_path)
+    if old_manifest is None and components != set(COMPONENTS):
+        raise SystemExit(
+            "第一次生成必须跑全部组件（--components all）；之后才能只更新某个组件。")
+    manifest = old_manifest or {
+        "generatedBy": "scripts/fetch-linux-runtime.py",
+        "distribution": "alpine",
+        "console": {"stdout": "/dev/ttyAMA0", "stderr": "/dev/ttyAMA1"},
+        "readyMarker": "capinux: ready",
+    }
 
     def digest(path: str) -> dict:
         data = open(path, "rb").read()
         return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
-    manifest = {
-        "generatedBy": "scripts/fetch-linux-runtime.py",
-        "distribution": "alpine",
-        "distributionVersion": al["version"],
-        "kernelRelease": al["kernel"]["release"],
-        "kernel": {"asset": "linux/kernel", "package": al["kernel"]["package"] + " " + al["kernel"]["version"], **digest(kernel_out)},
-        "rootfs": {"asset": "linux/rootfs.cpio", "compression": "gzip", **digest(rootfs_out)},
-        "rootfsDisk": {"asset": "linux/rootfs.tar", "compression": "gzip",
-                       "note": "persistent disk payload (ext4 image is created by the guest)",
-                       **digest(rootfs_tar)},
-        "qemu": {
+    # 只清除本次要重新生成的文件；未选中的组件保留原产物。
+    if do_alpine:
+        for name in ("kernel", "rootfs.cpio", "rootfs.tar"):
+            path = os.path.join(OUT_ASSETS, name)
+            if os.path.isfile(path):
+                os.remove(path)
+    if do_qemu:
+        for name in os.listdir(OUT_JNI):
+            path = os.path.join(OUT_JNI, name)
+            if os.path.isfile(path):
+                os.remove(path)
+
+    kernel_out = os.path.join(OUT_ASSETS, "kernel")
+    rootfs_out = os.path.join(OUT_ASSETS, "rootfs.cpio")
+    rootfs_tar = os.path.join(OUT_ASSETS, "rootfs.tar")
+    jni_qemu = os.path.join(OUT_JNI, "libqemu-system-aarch64.so")
+
+    if do_alpine:
+        # 1. Kernel image + kernel modules, both out of the same Alpine package.
+        log("== kernel package (alpine " + al["kernel"]["package"] + " " + al["kernel"]["version"] + ")")
+        kern = al["kernel"]
+        apk = fetch(kern["url"], cache_name=os.path.basename(kern["url"]),
+                    expect_sha256=kern["sha256"], expect_bytes=kern["bytes"])
+        kernel_image, found = extract_kernel_package(apk, kern, al["modules"])
+        log(f"  kernel image {len(kernel_image) / 1e6:.2f} MB ({kern['image']})")
+        log("  " + ", ".join(f"{k} ({len(v) / 1024:.0f} KB)" for k, v in sorted(found.items())))
+        moddir = os.path.join(CACHE, "modules")
+        if os.path.isdir(moddir):
+            shutil.rmtree(moddir)
+        os.makedirs(moddir, exist_ok=True)
+        for name, payload in found.items():
+            with open(os.path.join(moddir, name), "wb") as fh:
+                fh.write(payload)
+
+        # 2. Alpine minirootfs (the userland that becomes the rootfs).
+        log("== alpine artifacts")
+        for key, meta in al["artifacts"].items():
+            fetch(f"{base}/{meta['path']}", cache_name=os.path.basename(meta["path"]),
+                  expect_sha256=meta["sha256"], expect_bytes=meta["bytes"])
+            log(f"  {key:12s} {meta['bytes'] / 1e6:7.2f} MB  ok")
+
+        # 3. Offline rootfs (initramfs) built from the Alpine minirootfs.
+        log("== rootfs (offline initramfs)")
+        extra_root = os.path.join(CACHE, "extra-rootfs")
+        # 持久化包的仓库分支必须跟 minirootfs 同一个 Alpine 分支，不能写死 v3.23；
+        # releaseBase 是 .../vX.Y/releases/aarch64，main 仓库是 .../vX.Y/main/aarch64。
+        main_base = base.replace("/releases/", "/main/")
+        installed = install_alpine_packages(
+            al.get("persist", {}).get("packages", []), extra_root, main_base)
+        log(f"  extra files: {installed}")
+
+        # iOS 侧要同一份 rootfs：把 tar 版本拷进 SPM target 的 Resources/，
+        # 这样 Package.swift 会把它声明成资源，App 里的 Bundle.module 就能读到。
+        ios_res = os.path.join(HERE, "..", "ios", "Sources", "LinuxPlugin", "Resources")
+        os.makedirs(ios_res, exist_ok=True)
+        mini = os.path.join(CACHE, os.path.basename(al["artifacts"]["minirootfs"]["path"]))
+        cmd = [args.python, os.path.join(HERE, "build-initramfs.py"),
+               "--rootfs", mini, "--out", rootfs_out,
+               "--init", os.path.join(HERE, "vm", "init.sh"),
+               # 磁盘启动时 initramfs 里的 /init 换成 bootstrap（mkfs + 解包 + switch_root）
+               "--bootstrap-init", os.path.join(HERE, "vm", "init-bootstrap.sh"),
+               # 同一棵树再导出一份 tar.gz：持久化磁盘镜像的初始内容
+               "--tar-out", rootfs_tar,
+               "--udhcpc", os.path.join(HERE, "vm", "udhcpc.sh"),
+               "--apply-mirror", os.path.join(HERE, "vm", "apply-mirror.sh"),
+               "--extra-rootfs", extra_root,
+               "--modules-dir", moddir,
+               # build-initramfs copies modules by file name; the package lists them
+               # by in-tree path (kernel/fs/9p/9p.ko), so pass the basenames.
+               "--modules", " ".join(os.path.basename(m) for m in al["modules"]),
+               # 磁盘栈必须同步加载（mount 之前）；net/9p 放到后台（TCG 下 insmod 很慢）
+               "--disk-modules", " ".join(
+                   os.path.basename(m) for m in al["modules"]
+                   if any(k in m for k in ("/ext4", "/jbd2", "/mbcache", "/crc16",
+                                           "virtio_mmio", "virtio_blk"))),
+               "--background-modules", " ".join(
+                   os.path.basename(m) for m in al["modules"]
+                   if any(k in m for k in ("/9p/", "/netfs", "virtio_net", "failover", "virtio_mmio"))),
+               "--version", al["version"], "--kernel", al["kernel"]["release"]]
+        subprocess.run(cmd, check=True)
+        ios_tar = os.path.join(ios_res, "rootfs.tar")
+        shutil.copyfile(rootfs_tar, ios_tar)
+        log(f"  iOS rootfs resource: {ios_tar} ({os.path.getsize(ios_tar) / 1e6:.2f} MB)")
+        lint = subprocess.run([args.python, os.path.join(HERE, "cpio-lint.py"), rootfs_out],
+                              capture_output=True, text=True)
+        log("  " + lint.stdout.strip().replace("\n", "\n  "))
+        if lint.returncode != 0:
+            if lint.stderr.strip():
+                log(lint.stderr.strip())
+            raise SystemExit("initramfs lint failed: the kernel would silently drop entries")
+
+        with open(kernel_out, "wb") as fh:
+            fh.write(kernel_image)
+
+        manifest.update({
+            "distributionVersion": al["version"],
+            "kernelRelease": al["kernel"]["release"],
+            "kernel": {"asset": "linux/kernel",
+                       "package": al["kernel"]["package"] + " " + al["kernel"]["version"],
+                       **digest(kernel_out)},
+            "rootfs": {"asset": "linux/rootfs.cpio", "compression": "gzip",
+                       **digest(rootfs_out)},
+            "rootfsDisk": {"asset": "linux/rootfs.tar", "compression": "gzip",
+                           "note": "persistent disk payload (ext4 image is created by the guest)",
+                           **digest(rootfs_tar)},
+            "modules": sorted(os.path.basename(m) for m in al["modules"]),
+        })
+    else:
+        if not os.path.isfile(kernel_out) or not os.path.isfile(rootfs_out):
+            raise SystemExit("--components qemu 需要已有的 kernel/rootfs；先跑一次 all")
+
+    if do_qemu:
+        # 4. QEMU for Android arm64 + its library closure.
+        log("== qemu (Termux " + lock["qemu"]["provider"] + ")")
+        debs = resolve_debs(lock)
+        libs, qemu_bin = unpack_termux(debs, lock)
+        log(f"  qemu binary {len(qemu_bin) / 1e6:.1f} MB, {len(libs)} candidate libs")
+        used = closure(libs, qemu_bin)
+        lib_bytes = sum(len(libs[n]) for n in used)
+        log(f"  closure: {len(used)} libs, {lib_bytes / 1e6:.1f} MB")
+        for name in used:
+            log(f"    {name}")
+
+        # Rename versioned libraries into jniLibs-compatible `lib*.so` names and
+        # rewrite DT_NEEDED/SONAME in place. Without this AGP drops every
+        # `libz.so.1`-style file from the APK and QEMU cannot even start.
+        mapping = {name: jni_name(name) for name in used if jni_name(name) != name}
+        if mapping:
+            log(f"  renaming {len(mapping)} versioned libs for jniLibs: "
+                + ", ".join(f"{k}->{v}" for k, v in list(mapping.items())[:4]) + (" ..." if len(mapping) > 4 else ""))
+
+        patched_qemu, _changes = elf_rename_deps(qemu_bin, mapping)
+        with open(jni_qemu, "wb") as fh:
+            fh.write(patched_qemu)
+        for name in used:
+            patched, _changes = elf_rename_deps(libs[name], mapping)
+            with open(os.path.join(OUT_JNI, mapping.get(name, name)), "wb") as fh:
+                fh.write(patched)
+
+        manifest["qemu"] = {
             "provider": lock["qemu"]["provider"],
             "version": lock["qemu"]["version"],
             "binary": "libqemu-system-aarch64.so",
             "libraries": [mapping.get(n, n) for n in used],
             "libraryRename": mapping,
             "bytes": len(qemu_bin) + lib_bytes,
-        },
-        "modules": sorted(os.path.basename(m) for m in al["modules"]),
-        "console": {"stdout": "/dev/ttyAMA0", "stderr": "/dev/ttyAMA1"},
-        "readyMarker": "capinux: ready",
-    }
-    with open(os.path.join(OUT_ASSETS, "manifest.json"), "w", encoding="utf-8") as fh:
+        }
+    else:
+        if not os.path.isfile(jni_qemu):
+            raise SystemExit("--components alpine 需要已有的 QEMU；先跑一次 all")
+
+    manifest["generatedBy"] = "scripts/fetch-linux-runtime.py"
+    manifest["distribution"] = "alpine"
+    manifest.setdefault("console", {"stdout": "/dev/ttyAMA0", "stderr": "/dev/ttyAMA1"})
+    manifest.setdefault("readyMarker", "capinux: ready")
+    with open(manifest_path, "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, ensure_ascii=False, indent=2)
         fh.write("\n")
 
-    total = sum(digest(p)["bytes"] for p in (kernel_out, rootfs_out, jni_qemu))
-    total += lib_bytes
-    log(f"== done: {total / 1e6:.1f} MB total runtime "
-        f"(kernel {len(kernel_image) / 1e6:.1f} + rootfs "
-        f"{os.path.getsize(rootfs_out) / 1e6:.1f} + qemu {(len(qemu_bin) + lib_bytes) / 1e6:.1f})")
+    total = 0
+    for d in (OUT_ASSETS, OUT_JNI):
+        for name in os.listdir(d):
+            path = os.path.join(d, name)
+            if os.path.isfile(path):
+                total += os.path.getsize(path)
+    log(f"== done: {total / 1e6:.1f} MB runtime in {OUT_ASSETS} + {OUT_JNI}")
     log("   next: npm run build:plugins  (the app then picks up assets + jniLibs)")
     return 0
 

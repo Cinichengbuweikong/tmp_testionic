@@ -125,6 +125,17 @@ if [ -z "$mounted" ]; then
     say "rootfs: initialised ($(df -h /mnt 2>/dev/null | tail -1 | awk '{print $2}') on /dev/vda)"
 fi
 
+# --- 内核模块同步（initramfs -> 磁盘） --------------------------------------
+# rootfs.tar 里的 opt/capinux/modules 在部分 BusyBox tar 上会解成 0 字节
+# （Alpine 3.25 实测；模块必须和当前内核 vermagic 匹配，0 字节会 insmod 失败，
+#  表现为磁盘模式下没有网卡 / /mnt/host 不挂载 / exec-agent 不启动）。
+# initramfs 的 cpio 里带着同一套 .ko（构建时按 lock 校验过），直接从 initramfs
+# 复制到磁盘；顺带让老 disk.img 在内核升级后自动换成本内核的模块。
+if [ -d /opt/capinux/modules ] && [ -d /mnt ]; then
+    mkdir -p /mnt/opt/capinux/modules
+    cp -f /opt/capinux/modules/*.ko /mnt/opt/capinux/modules/ 2>/dev/null
+fi
+
 # --- 插件脚本版本检查 -------------------------------------------------------
 # 磁盘上的 rootfs 只在首次启动时解包一次，所以插件更新（/init、/etc/capinux/*，
 # 比如新增的 exec 代理）不会自动出现在老 disk.img 里。这里比较 initramfs（随 APK

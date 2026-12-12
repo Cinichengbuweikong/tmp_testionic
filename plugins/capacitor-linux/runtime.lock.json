@@ -5,8 +5,8 @@
     "所有 sha256 都会在下载后校验；校验失败会直接退出，不会产出半成品。"
   ],
   "alpine": {
-    "version": "3.23.8",
-    "releaseBase": "https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/aarch64",
+    "version": "3.25.0",
+    "releaseBase": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64",
     "$kernelComment": [
       "内核和内核模块必须来自**同一个包**：Alpine 的模块带 vermagic，跨内核版本 insmod 会失败",
       "（表现：客户机没有网卡 / 挂不上共享目录）。所以内核不再用 netboot 的 vmlinuz-virt，",
@@ -15,18 +15,18 @@
     ],
     "kernel": {
       "package": "linux-virt",
-      "version": "6.18.65-r0",
-      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/linux-virt-6.18.65-r0.apk",
-      "bytes": 39425992,
-      "sha256": "859ad147c29bf3c6d84a3ff84280aa5c94d890dc37ada31b072d099a8437f8e0",
+      "version": "7.3.8-r0",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-virt-7.3.8-r0.apk",
+      "bytes": 43258262,
+      "sha256": "367cb89d78bd84e7ac79775344236c7e4721378e799aff425f1b79bb5cb48bad",
       "image": "boot/vmlinuz-virt",
-      "release": "6.18.65-0-virt"
+      "release": "7.3.8-0-virt"
     },
     "artifacts": {
       "minirootfs": {
-        "path": "alpine-minirootfs-3.23.8-aarch64.tar.gz",
-        "bytes": 4027855,
-        "sha256": "3f1bd6811370264cc363bb991ff15ac67621b239ea6e25ff2eb22af3d0641473"
+        "path": "alpine-minirootfs-3.25.0-aarch64.tar.gz",
+        "bytes": 4043683,
+        "sha256": "d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672"
       }
     },
     "$modulesComment": [
@@ -61,45 +61,45 @@
       "packages": [
         {
           "name": "e2fsprogs",
-          "version": "1.47.3-r0",
-          "file": "e2fsprogs-1.47.3-r0.apk",
-          "bytes": 184776,
-          "sha256": "101d03fd57d77d2b27d9c0fa0e9566c68d4a5660680b61cbede193c6c6a23bd7"
+          "version": "1.47.4-r0",
+          "file": "e2fsprogs-1.47.4-r0.apk",
+          "bytes": 184465,
+          "sha256": "42169877705b9cf21d81ac258da3fd95bf11c27a34fb74e3a60fd6f2715e3bf7"
         },
         {
           "name": "e2fsprogs-libs",
-          "version": "1.47.3-r0",
-          "file": "e2fsprogs-libs-1.47.3-r0.apk",
-          "bytes": 216557,
-          "sha256": "ae92909526785fc72515e248d2ab37ff1df08c4d1442ac4ccc40a71604e218f0"
+          "version": "1.47.4-r0",
+          "file": "e2fsprogs-libs-1.47.4-r0.apk",
+          "bytes": 216701,
+          "sha256": "7aa40ef1621ddafceba50b5f2a7c7936629fd302710816b355d8a0471e7098cd"
         },
         {
           "name": "libblkid",
-          "version": "2.41.6-r1",
-          "file": "libblkid-2.41.6-r1.apk",
-          "bytes": 93551,
-          "sha256": "0372923ddcaa28ec8f97992d2a03338ab6dde89686727c6ee54c210725e84724"
+          "version": "2.42.4-r3",
+          "file": "libblkid-2.42.4-r3.apk",
+          "bytes": 97142,
+          "sha256": "6533b671a5eaa5c2ff6403c3ebaf4ee58edfda3ac2dff2273aa201103b89be14"
         },
         {
           "name": "libuuid",
-          "version": "2.41.6-r1",
-          "file": "libuuid-2.41.6-r1.apk",
-          "bytes": 15375,
-          "sha256": "4dd5ed2791104a0043c4f27e433200117a36421a9bcd65906ce4b5c79284e478"
+          "version": "2.42.4-r3",
+          "file": "libuuid-2.42.4-r3.apk",
+          "bytes": 15393,
+          "sha256": "178ff521fb3bce904d3d4f3d6147dc5295379f9938fa82639c98a4605aa936dc"
         },
         {
           "name": "libeconf",
-          "version": "0.8.3-r0",
-          "file": "libeconf-0.8.3-r0.apk",
-          "bytes": 27249,
-          "sha256": "d450d85a7ee3b9940639c0f6ea2f8b7feea821bbc3828256ec784437082aefde"
+          "version": "0.8.8-r0",
+          "file": "libeconf-0.8.8-r0.apk",
+          "bytes": 27622,
+          "sha256": "9fc6f6a163a84104a09cea3bf2b482ccf011dd891ee181d5dba3d0288de50360"
         },
         {
           "name": "libcom_err",
-          "version": "1.47.3-r0",
-          "file": "libcom_err-1.47.3-r0.apk",
-          "bytes": 6583,
-          "sha256": "d47a976ac1c3480b420b2ab48d3cf8585b0283bd7f1fdd0be544c61fbda05713"
+          "version": "1.47.4-r0",
+          "file": "libcom_err-1.47.4-r0.apk",
+          "bytes": 6575,
+          "sha256": "423e33ca0772f9a0b889b3d566e5a4f197518580fe315b99e5d4ea4cd84ae266"
         }
       ]
     }
@@ -109,7 +109,7 @@
     "provider": "termux",
     "index": "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz",
     "package": "qemu-system-aarch64-headless",
-    "version": "1:11.1.3",
+    "version": "1:11.1.4",
     "binary": "usr/bin/qemu-system-aarch64",
     "$jniLibComment": "qemu 可执行文件必须以 lib*.so 的形式进 jniLibs：Android 10+ 的 SELinux 只允许 execve apk_data_file（即 nativeLibraryDir）。"
   }
