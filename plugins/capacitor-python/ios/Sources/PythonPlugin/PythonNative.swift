@@ -217,7 +217,7 @@ public final class PythonNative {
             }
             session = try createSession(name: "py-native-demo")
             let execJson = exec(session: session!, code: Self.selfTestScript)
-            guard let exec = Self.jsonObject(execJson), exec["ok"] as? Bool == true else {
+            guard let execResult = Self.jsonObject(execJson), execResult["ok"] as? Bool == true else {
                 throw NSError(domain: "capacitor-python", code: 20, userInfo: [
                     NSLocalizedDescriptionKey: "exec failed: \(execJson)"
                 ])
