@@ -1836,7 +1836,7 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 | `VITE_AUTOTEST_ONLY=disk`（真机） | ✅ 全过；含 `httpd=/usr/sbin/httpd`、`wget=PORT_FWD_OK`、mirror set/reset、重启后 stamp/状态 |
 | `VITE_AUTOTEST_ONLY=linux`（真机） | ✅ `PLUGIN_CHECKS` 12 项全 true；`PLUGIN_AUTOTEST_RESULT.ok:true`；nativeBridge、CI 转发 28090 宿主 curl `PORT_FWD_OK` |
 | x86_64 模拟器 | ✅ `supported:false`（reasons: 无 arm64-v8a）；`start/restart` → `UNSUPPORTED_DEVICE`；`exec/write/sendKey` → `VM_NOT_RUNNING`；端口转发可建但 `active:false` |
-| iOS CI | ✅ run `48968515895`（本次升级）全绿；新提交后再跑一次（见 12.8） |
+| iOS CI | ✅ run `48978622027` 全绿；`PLUGIN_CHECKS` 12 项全 true（`exec/bulkWrite/vmState/interrupt/mirror/persistence/modes/network/share/writeWritten/xterm/nativeBridge`）；使用提交的生成 rootfs |
 
 **这次更新方法本身发现并修复的问题**：
 
@@ -2102,7 +2102,7 @@ let fd = socket(AF_INET, SOCK_STREAM, 0)
 | 客机只监听 `127.0.0.1` | ❌ hostfwd 连上后收不到数据（QEMU 连的是 `10.0.2.15`） |
 | 宿主 Wi-Fi IP 连转发端口 | ❌ Connection refused（只绑 `127.0.0.1`，未暴露到局域网） |
 | Android x86_64 模拟器 | ❌ 不适用：QEMU 引擎只有 arm64；插件按设计报 `UNSUPPORTED_DEVICE` |
-| iOS CI（模拟器，Alpine 3.25，GitHub Actions run `48968515895`） | ✅ 步骤 `Run app in simulator...` 全绿；`PLUGIN_CHECKS` 里 `nativeBridge:true`；`LN_DEMO_RESULT` 断言 `ok:true`（两个方向都拿到对方回复） |
+| iOS CI（模拟器，Alpine 3.25，GitHub Actions run `48978622027`） | ✅ 步骤 `Run app in simulator...` 全绿；`CHECKS` 12 项全 true（含 `nativeBridge`）；`LN_DEMO_RESULT` 断言 `ok:true`（两个方向都拿到对方回复） |
 
 ## 13. 许可证
 
