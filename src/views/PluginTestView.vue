@@ -826,6 +826,34 @@ async function runLinuxOnlyProbe() {
   } finally {
     try { await handle.remove(); } catch (e) { /* ignore */ }
   }
+  // iOS 的 iSH 控制台在 mirror/interrupt 之后写 256KB 会超过 8s 上限，
+  // 所以 iOS 保持原来的顺序（bulk 先跑）；Android 需要 mirror/interrupt 先跑，
+  // 避免 256KB 写留下的 tty backlog 影响 Ctrl-C / apk 源切换。
+  const probePlatform = (window.Capacitor && window.Capacitor.getPlatform)
+    ? window.Capacitor.getPlatform() : '';
+  if (probePlatform !== 'android') {
+    // ---- 大段写入必须有界（不能像 Android 旧实现那样把调用线程卡死） ----
+    step('bulk-begin');
+    try {
+      const big = 'y'.repeat(256 * 1024);
+      const t0 = Date.now();
+      let res;
+      try {
+        res = await Promise.race([
+          Linux.write({ data: big }).then(() => ({ ok: true })),
+          new Promise((r) => setTimeout(() => r({ timedOut: true }), 8000)),
+        ]);
+      } catch (err) {
+        res = { partial: String((err && err.message) || err).slice(0, 120) };
+      }
+      out.bulkWrite = { ...res, ms: Date.now() - t0 };
+      console.log('PLUGIN_BULK_WRITE ' + JSON.stringify(out.bulkWrite));
+    } catch (err) {
+      out.bulkWrite = { error: String((err && err.message) || err).slice(0, 160) };
+    }
+    step('bulk-done');
+  }
+
   // ---- 中断后立刻 exec（回归保护：Android 修过的同类问题，iOS 也要稳） ----
   // 必须放在 256KB bulkWrite 之前：bulkWrite 会灌满 tty 输入队列，之后
   // sendKey('ctrl+c') 可能排在大量数据后面，慢设备上无法及时打断 exec。
@@ -884,26 +912,28 @@ async function runLinuxOnlyProbe() {
   }
   step('mirror-done');
 
-  // ---- 大段写入必须有界（不能像 Android 旧实现那样把调用线程卡死） ----
-  step('bulk-begin');
-  try {
-    const big = 'y'.repeat(256 * 1024);
-    const t0 = Date.now();
-    let res;
+  if (probePlatform === 'android') {
+    // ---- 大段写入必须有界（不能像 Android 旧实现那样把调用线程卡死） ----
+    step('bulk-begin');
     try {
-      res = await Promise.race([
-        Linux.write({ data: big }).then(() => ({ ok: true })),
-        new Promise((r) => setTimeout(() => r({ timedOut: true }), 8000)),
-      ]);
+      const big = 'y'.repeat(256 * 1024);
+      const t0 = Date.now();
+      let res;
+      try {
+        res = await Promise.race([
+          Linux.write({ data: big }).then(() => ({ ok: true })),
+          new Promise((r) => setTimeout(() => r({ timedOut: true }), 8000)),
+        ]);
+      } catch (err) {
+        res = { partial: String((err && err.message) || err).slice(0, 120) };
+      }
+      out.bulkWrite = { ...res, ms: Date.now() - t0 };
+      console.log('PLUGIN_BULK_WRITE ' + JSON.stringify(out.bulkWrite));
     } catch (err) {
-      res = { partial: String((err && err.message) || err).slice(0, 120) };
+      out.bulkWrite = { error: String((err && err.message) || err).slice(0, 160) };
     }
-    out.bulkWrite = { ...res, ms: Date.now() - t0 };
-    console.log('PLUGIN_BULK_WRITE ' + JSON.stringify(out.bulkWrite));
-  } catch (err) {
-    out.bulkWrite = { error: String((err && err.message) || err).slice(0, 160) };
+    step('bulk-done');
   }
-  step('bulk-done');
 
   // ---- 重启后持久化（iOS 只有 disk/realfs，Android 由 rootfsMode 决定） ----
   step('persist-begin');
