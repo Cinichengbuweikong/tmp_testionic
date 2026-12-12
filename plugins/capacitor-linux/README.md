@@ -16,11 +16,14 @@
 | iOS | iSH-ARM64（**App 进程内**，来自 [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)，OpenMinis 是一个已上线的 已有万级用户的 Agent 软件 其内部就使用这个引擎以在 iOS 上启动 Linux https://zhuanlan.zhihu.com/p/2045570157783807562） | `none`：iSH/内核级崩溃会带走 App | ✅ 模拟器实测（CI 每次跑）；真机未回归 |
 | Web | 无 | — | ❌ `UNSUPPORTED_PLATFORM` |
 
-- Android：Alpine **3.23.8** / kernel **6.18.65-0-virt** / QEMU **11.1.3**，只支持 `arm64-v8a`，
-  最低 **Android 7.0（API 24）**；运行时（kernel/rootfs/QEMU）**构建期生成、不入库**。
-- iOS：Alpine minirootfs **3.23.8**，最低 **iOS 15**；客户机 `/` = 宿主
-  `<App 容器>/Documents/linuxvm/ish-root`（realfs）；引擎与 rootfs **已入库**
-  （`ios/CapISH.xcframework`，GPLv3，见 `ios/PREBUILT.md`）。
+- Android：Alpine **3.25.0**（apk-tools 3.0.11 / BusyBox 1.38）/ kernel **7.3.8-0-virt** /
+  QEMU **1:11.1.4**，只支持 `arm64-v8a`，最低 **Android 7.0（API 24）**；
+  运行时（kernel/rootfs/QEMU）**构建期生成、不入库**。
+- iOS：Alpine minirootfs **3.25.0**（脚本生成的 rootfs，含 `/init`/`/etc/capinux`），最低
+  **iOS 15**；客户机 `/` = 宿主 `<App 容器>/Documents/linuxvm/ish-root`（realfs）；
+  引擎与 rootfs **已入库**（`ios/CapISH.xcframework`，GPLv3，见 `ios/PREBUILT.md`）。
+- **iOS 无需编译 iSH**：仓库已带 CI 构建的 `CapISH.xcframework` + 头文件（iSH `c5c264d`，
+  2026-12-12 刷新，Xcode 16.4）；clone 后 `npx cap sync ios` + Xcode 直接构建。
 - **完全离线**：kernel / rootfs / 引擎都随 App 分发，首次启动不需要网络。
 
 ### 2026-12 变更：原生只发原始字节，过滤交给 `capacitor-linux/utils`
@@ -706,8 +709,8 @@ await Linux.setApkMirror({ url: 'https://mirrors.tuna.tsinghua.edu.cn/alpine' })
 // 或者直接给完整的 repositories 内容（多行）
 await Linux.setApkMirror({
   lines: [
-    'https://mirrors.aliyun.com/alpine/v3.23/main',
-    'https://mirrors.aliyun.com/alpine/v3.23/community',
+    'https://mirrors.aliyun.com/alpine/v3.25/main',
+    'https://mirrors.aliyun.com/alpine/v3.25/community',
   ],
 });
 
@@ -742,7 +745,7 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
 | **APKINDEX 解析** | `apk update` 要解压并解析 main + community 两个索引（~1 万条包），这一步几乎全是 CPU，所以换镜像也快不了（镜像 58.7s vs 默认 50.1s） |
 | **包体积** | `python3` 连依赖 33 个包 / 50 MiB，`file` 18 MiB；下载只占其中一小部分 |
 | **`--no-cache` 每次都重新拉索引** | ram 模式下索引不落盘，每次 `apk add --no-cache` 都要重新 `update` |
-| **首次启动解包 rootfs** | disk 模式第一次启动要 mkfs + 解包（~1 分钟），之后不再重复 |
+| **首次启动解包 rootfs** | disk 模式第一次启动要 mkfs + RAM 暂存 + 拷盘（约 50–60 秒），之后不再重复 |
 
 **怎么变快**
 
@@ -780,7 +783,7 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
       rootfs：
       <select v-model="linRootfsMode">
         <option value="ram">内存（快，重启还原）</option>
-        <option value="disk">磁盘 2GB（整盘持久化，首次启动约 1 分钟）</option>
+        <option value="disk">磁盘 2GB（整盘持久化，首次启动约 50–60 秒）</option>
       </select>
     </label>
     <button @click="linClearOutput">清空输出</button>
@@ -845,7 +848,7 @@ apk add --no-cache file           72.5 s   → OK: 18.3 MiB in 18 packages
   </div>
   <pre class="py-output">{{ linOutput }}</pre>
   <p class="hint">
-    Alpine Linux 3.23 + 内核 6.18（QEMU TCG 模拟，arm64），kernel/rootfs/QEMU 全部随 APK
+    Alpine Linux 3.25 + 内核 7.3.8（QEMU TCG 模拟，arm64），kernel/rootfs/QEMU 全部随 APK
     离线分发，启动不需要网络。客户机是独立进程：Linux 崩溃（kernel panic / OOM）只杀
     QEMU，App 不受影响。`apk add &lt;pkg&gt;` 需要 VM 网络（QEMU SLIRP，走宿主网络）。
   </p>
@@ -961,7 +964,7 @@ async linStart() {
     this.linState = '启动中…';
     this.linFilter.reset();
     this.linAppend(
-      '\n[启动 VM] 首次启动会先把 kernel/rootfs 解压到 App 私有目录（约 15MB），' +
+      '\n[启动 VM] 首次启动会先把 kernel/rootfs 解压到 App 私有目录（约 18MB），' +
       '然后 QEMU 用 TCG 引导 Alpine，真机约 10–20 秒…\n',
     );
     const status = await Linux.start({
@@ -1634,7 +1637,7 @@ QEMU 依赖 Termux 的库闭包，iOS 的 rootfs/引擎必须和 iSH 的 ABI 对
 | Linux kernel | 7.3.8-r0（release `7.3.8-0-virt`） | `runtime.lock.json → alpine.kernel` |
 | Alpine minirootfs | 3.25.0 aarch64 | `runtime.lock.json → alpine.artifacts.minirootfs`；iOS 用的是脚本生成的 `Resources/rootfs.tar` |
 | Android QEMU | 1:11.1.4（Termux `qemu-system-aarch64-headless`） | `runtime.lock.json → qemu` |
-| iOS 引擎 | `OpenMinis/ish-arm64` 当前 HEAD（本地 vendor 实测 c5c264d） | `scripts/fetch-ish-ios-runtime.sh` 的 `ISH_COMMIT` 默认 `HEAD` |
+| iOS 引擎 | 预编译 CI 构建 `OpenMinis/ish-arm64` `c5c264d`（2026-12-12，Xcode 16.4；**已入库**） | `ios/CapISH.xcframework` + `ios/ish-headers`；重建脚本 `scripts/fetch-ish-ios-runtime.sh`，见 `ios/PREBUILT.md` |
 
 ### 11.2 升级 Alpine / Linux kernel（Android + iOS rootfs）
 
@@ -1739,13 +1742,19 @@ QEMU 来自 Termux 的 bionic 构建（不是官方 QEMU Android 包），版本
    - 如果 QEMU 新版需要新的 `.so`，`DT_NEEDED` 闭包会自动带上；缺库会在 logcat 里
      `CANNOT LINK EXECUTABLE`。
 
-### 11.4 升级 iOS iSH 引擎
+### 11.4 升级 iOS iSH 引擎（维护用；日常不需要）
+
+> **仓库已带预编译引擎**：`ios/CapISH.xcframework` + `ios/ish-headers`（iSH `c5c264d`，
+> 2026-12-12，Xcode 16.4）已经入库；clone 后 `npx cap sync ios` + Xcode 直接构建，
+> **不需要编译 iSH**。下面只在升级 iSH/改 C 代码时执行；**先备份旧引擎，不要直接删**。
 
 完整步骤、原理、补丁和裁剪见 **[ISH-IOS.md](ISH-IOS.md)**。最短流程：
 
 ```bash
 cd plugins/capacitor-linux
-rm -rf ios/ish-vendor ios/ish-build ios/CapISH.xcframework
+# 先备份（不要删掉可用的旧引擎；脚本会覆盖）
+cp -a ios/CapISH.xcframework ios/CapISH.xcframework.bak-$(date +%Y%m%d)
+rm -rf ios/ish-vendor ios/ish-build
 ISH_COMMIT=<new-sha> bash scripts/fetch-ish-ios-runtime.sh
 npx cap sync ios
 # xcodebuild + 模拟器 autotest

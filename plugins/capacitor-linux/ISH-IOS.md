@@ -64,7 +64,7 @@ CapISHBridge.m               // __has_include：有引擎走真实现，没有�
 | `ios/Sources/CapISHBridge/include/CapISHBridge.h` | Swift 看到的 C ABI |
 | `ios/Sources/CapISHBridge/CapISHBridge.m` | 有/无引擎两路编译 |
 | `Package.swift` | 检测 `ios/CapISH.xcframework`，决定是否加 `binaryTarget` |
-| `ios/Sources/LinuxPlugin/Resources/rootfs.tar` | SPM 资源（不入库） |
+| `ios/Sources/LinuxPlugin/Resources/rootfs.tar` | SPM 资源（**已入库**，脚本生成） |
 | `scripts/fetch-ish-ios-runtime.sh` | 构建/合并/裁剪/校验 xcframework |
 
 ### 运行时生命周期
@@ -95,7 +95,7 @@ iSH 的 `do_exit` 对 pid 1 会 `halt_system()` → `_exit(0)`，整个 App 会�
 | 项 | 要求 |
 |---|---|
 | 系统 | **macOS**（iOS 静态库无法在 Windows/Linux 交叉构建） |
-| Xcode | Xcode 26 实测；Command Line Tools 可用 |
+| Xcode | Xcode 16.4（CI 构建实测；16+ 可用） |
 | 架构 | Apple Silicon 推荐；**不支持 x86_64 模拟器切片**（见下） |
 | 工具 | `git`、`python3`、`brew`（脚本会自动装 lld、meson、ninja） |
 | 网络 | 首次 clone + 下载依赖；构建后完全离线 |
@@ -116,8 +116,12 @@ x86_64 模拟器不支持的根因：iSH-ARM64 的 gadget 后端只有 aarch64 �
 
 ### 2.1 最短命令
 
+> **日常不要跑**：仓库已带可直接用的 `CapISH.xcframework`。只有升级 iSH/改 C 代码才重建；
+> 下面脚本会覆盖 `ios/CapISH.xcframework`，**先备份旧引擎，不要直接删**。
+
 ```bash
 cd plugins/capacitor-linux
+cp -a ios/CapISH.xcframework ios/CapISH.xcframework.bak-$(date +%Y%m%d)
 bash scripts/fetch-ish-ios-runtime.sh
 ```
 
@@ -149,9 +153,10 @@ ISH_COMMIT=<sha> IOS_MIN=15.0 bash scripts/fetch-ish-ios-runtime.sh
 |---|---|
 | `ios/ish-vendor/` | iSH 源码（gitignore，不提交） |
 | `ios/ish-build/` | meson 目录、交叉文件、合并后的 `.a`、`build.log` |
-| `ios/CapISH.xcframework` | 最终静态库 framework（gitignore） |
-| `ios/ish-headers/ISHShellExecutor.h` | 头文件副本 |
-| `ios/Sources/CapISHBridge/include/ISHShellExecutor.h` | 桥的 `__has_include` 检查用 |
+| `ios/CapISH.xcframework` | 最终静态库 framework（**已入库**；脚本会覆盖，先备份） |
+| `ios/ish-headers/ISHShellExecutor.h` | 头文件副本（**已入库**） |
+| `ios/Sources/CapISHBridge/include/ISHShellExecutor.h` | 桥的 `__has_include` 检查用（**已入库**） |
+| `ios/Sources/LinuxPlugin/Resources/rootfs.tar` | Alpine 3.25 rootfs（**已入库**，脚本生成） |
 
 ### 2.4 校验
 
