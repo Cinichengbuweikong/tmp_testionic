@@ -87,8 +87,8 @@ public final class PythonEngineIOS {
                 NSLocalizedDescriptionKey: "PYTHON_STDLIB_MISSING: \(stdlib)"
             ])
         }
-        // sys.path：stdlib + site-packages + （可选）App.app/app_packages（C 扩展/C 轮子放在这里）
-        var searchPaths = [stdlib, stdlib + "/site-packages"]
+        // sys.path：接口资源根（capython 包）+ stdlib + site-packages + （可选）App.app/app_packages
+        var searchPaths = [resourceURL.path, stdlib, stdlib + "/site-packages"]
         let appPackages = Bundle.main.bundleURL.appendingPathComponent("app_packages", isDirectory: true)
         if fileManager.fileExists(atPath: appPackages.path) {
             searchPaths.append(appPackages.path)
@@ -209,6 +209,22 @@ public final class PythonEngineIOS {
         }
         guard let json else {
             return "{\"ok\":false,\"type\":\"Error\",\"message\":\"cp_run returned null\"}"
+        }
+        defer { free(json) }
+        return String(cString: json)
+    }
+
+    /// 原生 -> Python：调用 capython.native 注册的 handler，返回 JSON 字符串（在调用线程上阻塞）。
+    func runNativeSync(sessionId: String, name: String, argsJson: String) -> String {
+        let json: UnsafeMutablePointer<CChar>? = sessionId.withCString { sid in
+            name.withCString { fn in
+                argsJson.withCString { args in
+                    cp_run_native(sid, fn, args)
+                }
+            }
+        }
+        guard let json else {
+            return "{\"ok\":false,\"type\":\"Error\",\"message\":\"cp_run_native returned null\"}"
         }
         defer { free(json) }
         return String(cString: json)

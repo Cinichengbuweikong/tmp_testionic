@@ -137,6 +137,22 @@ def run(session_id, source):
         return json.dumps(info, ensure_ascii=False)
 
 
+def run_native(session_id, name, args_json):
+    """原生 -> Python 调用：执行 capython.native 里注册的 handler，返回 JSON 字符串。"""
+    install()
+    _local.session_id = session_id
+    try:
+        import capython.native as native
+
+        args = json.loads(args_json if args_json else "{}")
+        value = native._dispatch(name, args)
+        return json.dumps({"ok": True, "result": value}, ensure_ascii=False, default=str)
+    except BaseException as exc:  # noqa: BLE001
+        info = _describe(exc)
+        info["ok"] = False
+        return json.dumps(info, ensure_ascii=False)
+
+
 def _repr(value):
     if value is None:
         return None

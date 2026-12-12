@@ -21,9 +21,17 @@ typedef void (*cp_emit_fn)(const char *session, const char *stream, const char *
 /** 输入回调：返回一行（带换行符，C 字符串由 shim 释放）；返回 NULL 表示 EOF */
 typedef char *(*cp_readline_fn)(const char *session);
 
+/** Python -> 原生：capython_bridge.post(topic, payload) 的 C handler。 */
+typedef void (*cp_message_fn)(const char *topic, const char *payload);
+
+/** Python -> 原生：capython_bridge.call(topic, payload, timeout_ms) 的 C handler；返回 malloc 的 JSON。 */
+typedef char *(*cp_native_call_fn)(const char *topic, const char *payload, int timeout_ms);
+
 /** 设置回调（必须在 cp_init 之前调用）。 */
 void cp_set_output(cp_emit_fn emit);
 void cp_set_input(cp_readline_fn read_line);
+void cp_set_message(cp_message_fn handler);
+void cp_set_native_call(cp_native_call_fn handler);
 
 /**
  * 初始化解释器。
@@ -37,6 +45,9 @@ int cp_init(const char *home, const char *stdlib, const char *runtime_src);
 
 /** 执行代码，返回 JSON（malloc 分配，调用方 free）。 */
 char *cp_run(const char *session, const char *source);
+
+/** 原生 -> Python：调用 capython.native 注册的 handler，返回 JSON（malloc，调用方 free）。 */
+char *cp_run_native(const char *session, const char *name, const char *args_json);
 
 /** 解释器版本（静态字符串，如 "3.11.18"）。 */
 const char *cp_version(void);

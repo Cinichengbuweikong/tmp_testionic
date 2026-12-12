@@ -162,6 +162,31 @@ final class PythonEngine {
         }
     }
 
+    /**
+     * 原生 -> Python：调用 capython.native 注册的 handler，返回 `{ok,result}` JSON。
+     *
+     * <p>必须在 EXECUTOR 上调用；和 run() 一样，同一会话的调用是串行的。
+     */
+    static String runNative(String sessionId, String name, String argsJson) {
+        PythonSession session = require(sessionId);
+        if (session.terminated) {
+            throw new IllegalStateException("SESSION_TERMINATED: " + sessionId);
+        }
+        session.state = PythonSession.State.RUNNING;
+        try {
+            return runtimeModule.callAttr(
+                    "run_native",
+                    sessionId,
+                    name == null ? "" : name,
+                    argsJson == null || argsJson.isEmpty() ? "{}" : argsJson
+            ).toString();
+        } finally {
+            if (!session.terminated) {
+                session.state = PythonSession.State.IDLE;
+            }
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> toMap(PyObject result) {
         Object javaValue = result.toJava(Map.class);

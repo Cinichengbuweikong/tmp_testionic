@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         maybeStartLinuxNativeDemo(getIntent());
+        maybeStartPythonNativeDemo(getIntent());
     }
 
     @Override
@@ -25,11 +26,18 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         maybeStartLinuxNativeDemo(intent);
+        maybeStartPythonNativeDemo(intent);
     }
 
     private void maybeStartLinuxNativeDemo(Intent intent) {
         if (intent != null && intent.hasExtra("lnDemo")) {
             LinuxNativeBridgeDemo.start();
+        }
+    }
+
+    private void maybeStartPythonNativeDemo(Intent intent) {
+        if (intent != null && intent.hasExtra("pyNative")) {
+            PythonNativeDemo.start(getApplicationContext());
         }
     }
 }

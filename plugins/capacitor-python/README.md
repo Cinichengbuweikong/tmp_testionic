@@ -156,6 +156,95 @@ await session.terminate();
 
 ---
 
+## Python ↔ App 原生代码（双向调用）
+
+除了 JS ↔ Python，插件还提供了 **Python ↔ App 自己的 Java/Kotlin/Swift 代码** 的
+同进程双向桥，不经过 WebView、socket 或新的进程：
+
+- **Python → 原生**：`native.call("app.info", {...})` 同步拿原生返回值；`native.emit(...)` 发事件。
+- **原生 → Python**：`PythonNative.call(session, "py.add", argsJson)` 调 Python 注册的函数并拿结果。
+- 两端统一 JSON；Python handler 返回值会以 `{ok:true,result:...}` envelope 回传。
+
+### Python 侧
+
+```python
+import capython.native as native
+
+# 1) 注册供原生调用的函数
+def add(args):
+    return {"sum": args.get("a", 0) + args.get("b", 0)}
+
+native.register("py.add", add)
+
+# 2) 调原生 handler（同步拿结果；原生异常会变成 RuntimeError）
+info = native.call("app.info", {"from": "python"})
+print(info)  # 原生返回的 JSON 值
+
+# 3) 发事件，不等结果
+native.emit("app.event", {"value": 1})
+```
+
+### Android 原生侧
+
+```java
+import capacitorpython.PythonNative;
+
+PythonNative.initialize(context);                 // 后台线程调用
+PythonNative.registerHandler("app.info", payload -> "{\"message\":\"hello\"}");
+
+String sid = PythonNative.createSession(context, "native");
+String exec = PythonNative.execBlocking(sid, pythonCode, 120_000);
+String json = PythonNative.call(sid, "py.add", "{\"a\":2,\"b\":3}", 30_000);
+// {"ok":true,"result":{"sum":5}}
+
+PythonNative.addNativeListener((topic, payload) -> {
+    // Python native.emit("app.event", ...) 到这里
+});
+PythonNative.setKeepSessionsOnBridgeDestroy(true); // 原生长期持有时
+```
+
+### iOS 原生侧
+
+```swift
+import CapacitorPython
+
+try PythonNative.shared.initialize()
+PythonNative.shared.registerHandler("app.info") { _ in
+    "{\"message\":\"hello\"}"
+}
+
+let sid = try PythonNative.shared.createSession(name: "native")
+let exec = PythonNative.shared.exec(session: sid, code: pythonCode)
+let json = PythonNative.shared.call(session: sid, function: "py.add",
+                                    argsJson: "{\"a\":2,\"b\":3}")
+// {"ok":true,"result":{"sum":5}}
+
+PythonNative.shared.addEventListener { topic, payload in
+    // Python native.emit("app.event", ...) 到这里
+}
+```
+
+### 示例与验证
+
+- Android：`adb shell am start -n com.myapp.testionic/.MainActivity --es pyNative 1`，
+  logcat `PY_NATIVE_RESULT {"ok":true,...}`；
+- iOS：`xcrun simctl launch ... com.myapp.testionic --py-native`，stdout 同一行；
+- CI 的 `ios.yml` 会同时触发 `--ln-demo --py-native` 并断言 `PY_NATIVE_RESULT`。
+
+### 限制（重要）
+
+- **同进程**：Python 段错误/C 扩展崩溃会带走 App；本桥不做进程隔离（iOS 也无法 fork）。
+- **GIL**：原生 → Python 会拿 GIL；Python 正在跑 CPU 密集代码时调用会延迟。
+- **阻塞**：`PythonNative.initialize/exec/call` 都是阻塞的，Android 不要在主线程调用；
+  iOS 用后台队列。`native.call` 的 timeout 目前是协议参数，原生 handler 应自己保证不长时间阻塞。
+- **iOS 无 `lib-dynload`**：不要在 Python handler 里依赖 `socket`/`ctypes`/`ssl`；
+  网络请走原生（`URLSession`）或将来的 native HTTP 方法。
+- **handler 返回值**：建议返回 JSON 可序列化对象；原生 handler 必须返回 JSON 字符串。
+- **会话生命周期**：Android `setKeepSessionsOnBridgeDestroy(true)` 可避免 Activity 销毁时清空；
+  插件销毁仍由 `PythonPlugin.handleOnDestroy` 管理。
+
+设计背景和旧方案对比见 [`docs/python-linux-native-bridge-research.md`](../../docs/python-linux-native-bridge-research.md)。
+
 ## API 详解
 
 ### 3.1 `Python`（门面，单例）

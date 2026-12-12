@@ -8,6 +8,8 @@
 
 static cp_emit_fn g_emit = NULL;
 static cp_readline_fn g_read_line = NULL;
+static cp_message_fn g_message = NULL;
+static cp_native_call_fn g_native_call = NULL;
 static PyObject *g_runtime_dict = NULL;
 static char g_last_error[1024] = {0};
 
@@ -17,6 +19,14 @@ void cp_set_output(cp_emit_fn emit) {
 
 void cp_set_input(cp_readline_fn read_line) {
     g_read_line = read_line;
+}
+
+void cp_set_message(cp_message_fn handler) {
+    g_message = handler;
+}
+
+void cp_set_native_call(cp_native_call_fn handler) {
+    g_native_call = handler;
 }
 
 const char *cp_last_error(void) {
@@ -108,9 +118,46 @@ static PyObject *bridge_readline(PyObject *self, PyObject *args) {
     return result;
 }
 
+static PyObject *bridge_post(PyObject *self, PyObject *args) {
+    const char *topic = NULL;
+    const char *payload = NULL;
+    if (!PyArg_ParseTuple(args, "ss", &topic, &payload)) {
+        return NULL;
+    }
+    if (g_message != NULL) {
+        Py_BEGIN_ALLOW_THREADS
+        g_message(topic, payload);
+        Py_END_ALLOW_THREADS
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *bridge_call(PyObject *self, PyObject *args) {
+    const char *topic = NULL;
+    const char *payload = NULL;
+    int timeout_ms = 30000;
+    if (!PyArg_ParseTuple(args, "ss|i", &topic, &payload, &timeout_ms)) {
+        return NULL;
+    }
+    char *json = NULL;
+    if (g_native_call != NULL) {
+        Py_BEGIN_ALLOW_THREADS
+        json = g_native_call(topic, payload != NULL ? payload : "{}", timeout_ms);
+        Py_END_ALLOW_THREADS
+    }
+    if (json == NULL) {
+        json = copy_cstring("{\"ok\":false,\"type\":\"NO_HANDLER\",\"message\":\"native call handler not set\"}");
+    }
+    PyObject *result = PyUnicode_FromString(json != NULL ? json : "");
+    free(json);
+    return result;
+}
+
 static PyMethodDef bridge_methods[] = {
     {"emit", bridge_emit, METH_VARARGS, "emit(session, stream, text)"},
     {"readline", bridge_readline, METH_VARARGS, "readline(session) -> str | None"},
+    {"post", bridge_post, METH_VARARGS, "post(topic, payload)"},
+    {"call", bridge_call, METH_VARARGS, "call(topic, payload, timeout_ms=30000) -> str"},
     {NULL, NULL, 0, NULL}
 };
 
@@ -218,6 +265,51 @@ static char *cp_run_locked(const char *session, const char *source) {
 char *cp_run(const char *session, const char *source) {
     PyGILState_STATE gil = PyGILState_Ensure();
     char *result = cp_run_locked(session, source);
+    PyGILState_Release(gil);
+    return result;
+}
+
+static char *cp_run_native_locked(const char *session, const char *name, const char *args_json) {
+    if (g_runtime_dict == NULL) {
+        return copy_cstring("{\"ok\":false,\"type\":\"RuntimeError\",\"message\":\"python not initialized\"}");
+    }
+    PyObject *run = PyDict_GetItemString(g_runtime_dict, "run_native");
+    if (run == NULL) {
+        return copy_cstring("{\"ok\":false,\"type\":\"RuntimeError\",\"message\":\"runtime.run_native missing\"}");
+    }
+    PyObject *result = PyObject_CallFunction(
+            run, "sss",
+            session ? session : "default",
+            name ? name : "",
+            args_json ? args_json : "{}");
+    if (result == NULL) {
+        PyObject *ptype = NULL, *pvalue = NULL, *ptraceback = NULL;
+        PyErr_Fetch(&ptype, &pvalue, &ptraceback);
+        PyObject *text = pvalue ? PyObject_Str(pvalue) : NULL;
+        const char *message = text ? PyUnicode_AsUTF8(text) : "python error";
+        char escaped[1024];
+        json_escape(message ? message : "python error", escaped, sizeof(escaped));
+        char *json = (char *)malloc(strlen(escaped) + 128);
+        if (json != NULL) {
+            snprintf(json, strlen(escaped) + 128,
+                     "{\"ok\":false,\"type\":\"Error\",\"message\":\"%s\",\"traceback\":null}", escaped);
+        }
+        Py_XDECREF(text);
+        Py_XDECREF(ptype);
+        Py_XDECREF(pvalue);
+        Py_XDECREF(ptraceback);
+        return json;
+    }
+
+    const char *utf8 = PyUnicode_AsUTF8(result);
+    char *json = copy_cstring(utf8 ? utf8 : "{\"ok\":false,\"type\":\"Error\",\"message\":\"no result\"}");
+    Py_DECREF(result);
+    return json;
+}
+
+char *cp_run_native(const char *session, const char *name, const char *args_json) {
+    PyGILState_STATE gil = PyGILState_Ensure();
+    char *result = cp_run_native_locked(session, name, args_json);
     PyGILState_Release(gil);
     return result;
 }

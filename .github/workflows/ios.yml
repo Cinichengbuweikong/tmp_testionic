@@ -242,7 +242,8 @@ jobs:
 
           # --console-pty 会接管 App 的 stdout，Capacitor 把 JS console.log 转发到原生 print
           export SIMCTL_CHILD_LN_DEMO=1
-          xcrun simctl launch --console-pty "$UDID" com.myapp.testionic --ln-demo > sim-console.log 2>&1 &
+          export SIMCTL_CHILD_PY_NATIVE=1
+          xcrun simctl launch --console-pty "$UDID" com.myapp.testionic --ln-demo --py-native > sim-console.log 2>&1 &
           LAUNCH_PID=$!
           set -e
           # 轮询等待 autotest 结果（最长 300s）：Python 用例要编译 ~13MB wasm，慢机器上更久
@@ -408,6 +409,18 @@ jobs:
             exit 1
           fi
           echo "LN_DEMO ok: native <-> linux both directions"
+
+          # ---- Python <-> 原生 双向调用示例 ----
+          # 原生侧由 `--py-native` 启动（AppDelegate），Python 侧 native.py 调原生 handler；
+          # 原生再用 PythonNative.call 调 Python handler，两个方向都必须拿到结果。
+          py_result=$(grep -o 'PY_NATIVE_RESULT .*' sim-console.log | tail -n 1 || true)
+          echo "PY_NATIVE_RESULT: ${py_result:-none}"
+          if ! printf '%s' "$py_result" | grep -q '"ok":true'; then
+            echo "::error::PY_NATIVE|Python <-> 原生示例没有报告 ok:true"
+            grep -aE 'PY_NATIVE|capython|Traceback|Python' sim-console.log | tail -n 30 || true
+            exit 1
+          fi
+          echo "PY_NATIVE ok: python <-> native both directions"
 
       - name: Upload simulator artifacts
         if: always()

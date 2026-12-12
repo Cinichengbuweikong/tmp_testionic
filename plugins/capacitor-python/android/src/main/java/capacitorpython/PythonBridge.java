@@ -1,8 +1,12 @@
 package capacitorpython;
 
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -11,11 +15,11 @@ import java.util.concurrent.TimeUnit;
  *
  * Python 侧（`capython.runtime`）通过 Chaquopy 的 `jclass` 直接调用这里的**静态方法**：
  *   - `emit(sessionId, stream, text)`：stdout/stderr 实时转发；
- *   - `readLine(sessionId)`：阻塞式读取 stdin（JS 通过 `writeStdin` 把行推进队列）。
+ *   - `readLine(sessionId)`：阻塞式读取 stdin（JS 通过 `writeStdin` 把行推进队列）；
+ *   - `nativeCall(topic, payload, timeoutMs)`：Python → 原生同步请求，返回 JSON；
+ *   - `nativeEmit(topic, payload)`：Python → 原生事件（不等待结果）。
  *
- * 为什么 stdin 用 BlockingQueue + 轮询而不是"永久阻塞"：
- *   会话被 terminate 时，阻塞在 readLine 里的 Python 线程必须能退出，否则线程泄漏。
- *   所以每 200ms 醒一次检查会话是否还活着。
+ * 原生 → Python 的入口在 `PythonNative`，它调用 `PythonEngine.runNative()`。
  */
 public final class PythonBridge {
 
@@ -24,23 +28,143 @@ public final class PythonBridge {
         void emit(String sessionId, String stream, String text);
     }
 
-    private static volatile Sink sink;
+    /** Python 侧 `native.call()` 调用的原生 handler。返回值必须是 JSON 字符串。 */
+    public interface NativeHandler {
+        String handle(String payloadJson) throws Exception;
+    }
+
+    /** Python 侧 `native.emit()` 调用的原生事件监听。 */
+    public interface NativeListener {
+        void onNativeEvent(String topic, String payloadJson);
+    }
+
+    private static final CopyOnWriteArrayList<Sink> SINKS = new CopyOnWriteArrayList<>();
+    private static final CopyOnWriteArrayList<NativeListener> NATIVE_LISTENERS = new CopyOnWriteArrayList<>();
+    private static final Map<String, NativeHandler> NATIVE_HANDLERS = new ConcurrentHashMap<>();
     private static final Map<String, BlockingQueue<String>> STDIN = new ConcurrentHashMap<>();
     private static final Map<String, Boolean> ACTIVE = new ConcurrentHashMap<>();
 
     private PythonBridge() {}
 
+    /** 兼容旧调用：设置唯一 sink（会清掉之前的 sink）。新代码建议 addSink/removeSink。 */
     public static void setSink(Sink value) {
-        sink = value;
+        SINKS.clear();
+        if (value != null) {
+            SINKS.add(value);
+        }
+    }
+
+    public static void addSink(Sink value) {
+        if (value != null) {
+            SINKS.addIfAbsent(value);
+        }
+    }
+
+    public static void removeSink(Sink value) {
+        if (value != null) {
+            SINKS.remove(value);
+        }
     }
 
     /** Python 侧调用：转发一段输出。 */
     public static void emit(String sessionId, String stream, String text) {
-        Sink current = sink;
-        if (current != null && sessionId != null && text != null) {
-            current.emit(sessionId, stream, text);
+        if (sessionId == null || text == null) {
+            return;
+        }
+        for (Sink sink : SINKS) {
+            try {
+                sink.emit(sessionId, stream, text);
+            } catch (Throwable ignored) {
+                // 一个监听者出错不能影响其他监听者/用户代码
+            }
         }
     }
+
+    // ---------------------------------------------------------------- Python -> native
+
+    /** 注册原生 handler（由 Python 侧 native.call(topic, ...) 调用）。 */
+    public static void registerNativeHandler(String topic, NativeHandler handler) {
+        if (topic == null || topic.isEmpty() || handler == null) {
+            throw new IllegalArgumentException("topic / handler is required");
+        }
+        NATIVE_HANDLERS.put(topic, handler);
+    }
+
+    public static void unregisterNativeHandler(String topic) {
+        if (topic != null) {
+            NATIVE_HANDLERS.remove(topic);
+        }
+    }
+
+    public static void addNativeListener(NativeListener listener) {
+        if (listener != null) {
+            NATIVE_LISTENERS.addIfAbsent(listener);
+        }
+    }
+
+    public static void removeNativeListener(NativeListener listener) {
+        if (listener != null) {
+            NATIVE_LISTENERS.remove(listener);
+        }
+    }
+
+    /**
+     * Python 侧调用（同步）：执行原生 handler 并返回 `{ok,result}` / `{ok:false,type,message}` JSON。
+     *
+     * <p>handler 在 Python 调用线程上执行；不要做会阻塞很久的主线程工作。
+     * timeoutMs 目前只作为协议参数保留（handler 自己负责超时），MVP 不强制。
+     */
+    public static String nativeCall(String topic, String payloadJson, int timeoutMs) {
+        NativeHandler handler = topic == null ? null : NATIVE_HANDLERS.get(topic);
+        if (handler == null) {
+            return errorJson("NO_HANDLER", "no native handler for topic: " + topic);
+        }
+        try {
+            String result = handler.handle(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            if (result == null) {
+                out.put("result", JSONObject.NULL);
+            } else {
+                try {
+                    out.put("result", new JSONTokener(result).nextValue());
+                } catch (Exception notJson) {
+                    // handler 返回的不是 JSON：按字符串结果处理，避免静默丢数据
+                    out.put("result", result);
+                }
+            }
+            return out.toString();
+        } catch (Throwable error) {
+            return errorJson(error.getClass().getSimpleName(),
+                    error.getMessage() == null ? String.valueOf(error) : error.getMessage());
+        }
+    }
+
+    /** Python 侧调用：发一个原生事件，不等待结果。 */
+    public static void nativeEmit(String topic, String payloadJson) {
+        String payload = payloadJson == null ? "{}" : payloadJson;
+        for (NativeListener listener : NATIVE_LISTENERS) {
+            try {
+                listener.onNativeEvent(topic, payload);
+            } catch (Throwable ignored) {
+                // 事件监听失败不能影响 Python
+            }
+        }
+    }
+
+    private static String errorJson(String type, String message) {
+        try {
+            JSONObject out = new JSONObject();
+            out.put("ok", false);
+            out.put("type", type);
+            out.put("message", message == null ? "" : message);
+            return out.toString();
+        } catch (Exception impossible) {
+            return "{\"ok\":false,\"type\":\"Error\",\"message\":\"native bridge error\"}";
+        }
+    }
+
+    // ---------------------------------------------------------------- stdin
 
     public static void registerSession(String sessionId) {
         ACTIVE.put(sessionId, Boolean.TRUE);

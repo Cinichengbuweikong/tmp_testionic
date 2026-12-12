@@ -26,21 +26,29 @@ import java.util.concurrent.atomic.AtomicLong;
 public class PythonPlugin extends Plugin {
 
     private final AtomicLong sequence = new AtomicLong();
+    private PythonBridge.Sink bridgeSink;
 
     @Override
     public void load() {
-        PythonBridge.setSink((sessionId, stream, text) -> {
+        bridgeSink = (sessionId, stream, text) -> {
             JSObject event = new JSObject();
             event.put("sessionId", sessionId);
             event.put("stream", stream);
             event.put("data", text);
             notifyListeners("sessionOutput", event);
-        });
+        };
+        // 多监听：PythonNative 的原生监听者可以同时存在，不会互相顶掉。
+        PythonBridge.addSink(bridgeSink);
     }
 
     @Override
     protected void handleOnDestroy() {
-        PythonEngine.terminateAll();
+        PythonBridge.removeSink(bridgeSink);
+        bridgeSink = null;
+        // PythonNative 明确要求长期持有时，不要因为 Activity 销毁把所有会话杀掉。
+        if (!PythonNative.shouldKeepSessionsOnBridgeDestroy()) {
+            PythonEngine.terminateAll();
+        }
     }
 
     // ------------------------------------------------------------------ 基础信息
