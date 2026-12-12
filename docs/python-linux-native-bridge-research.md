@@ -17,7 +17,7 @@
 |---|---|---|---|
 | **Python → 原生** | ✅ **今天就能用**。Chaquopy 允许 Python 里 `from java import jclass` 直接调宿主 Java（插件自己的 `runtime.py` 就这么调 `PythonBridge`） | ⚠️ 只有 `capython_bridge.emit/readline` 两个固定回调，且只能到「插件」这一层 | iOS 加 1 个 C 函数（`post`） |
 | **原生 → Python** | ⚠️ Chaquopy 的 `Python` API 本身可用，但插件的 `PythonEngine`/`PythonSession` 是 package-private，没有公开入口 | ⚠️ `PythonShim.cp_run` 可用，但 `PythonShim` 不是 SPM product，App 侧 import 不到 | 两端各加一个 **public facade** |
-| **Linux → 原生** | ✅ **今天就能用**。`LinuxVm` 是 public，`attachListener(Listener)` 能收到控制台/侧信道字节；9p 共享目录原生可直接读；客户机还可经 SLIRP `10.0.2.2` 反连宿主（**【未实测】**） | ✅ C API `capish_shell_set_output_cb` 已存在；realfs 下客户机 `/` 就是宿主目录，文件直接读 | 监听器是**单播**，要改成扇出；`capish_exec` 没被插件用，但已实现 |
+| **Linux → 原生** | ✅ **今天就能用**。`LinuxVm` 是 public，`attachListener(Listener)` 能收到控制台/侧信道字节；9p 共享目录原生可直接读；客户机还可经 SLIRP `10.0.2.2` 反连宿主（**2026-12-12 真机实测通过**） | ✅ C API `capish_shell_set_output_cb` 已存在；realfs 下客户机 `/` 就是宿主目录，文件直接读 | 监听器是**单播**，要改成扇出；`capish_exec` 没被插件用，但已实现 |
 | **原生 → Linux** | ✅ **今天就能用**。`LinuxVm.exec()` / `write()` / `shareDir()` 都是 public | ✅ `capish_exec()`（C，已实现）+ `capish_shell_write` 可用；内核启动后即可用 | iOS 要暴露成 facade/product；Android 只差一个 `sharedVm` 访问器 |
 
 一句话：**Android 侧已经有 80% 的零件，只是没对外「开门」；iOS 侧是「有引擎 API，但都被插件私有封装挡住了」。**
@@ -199,7 +199,7 @@ Swift 侧在 `initialize()` 里 `cp_set_message_handler { topic, payload in ... 
 |---|---|---|
 | **9p 共享目录** | 原生写 `<files>/linuxvm/share/xxx`，客户机 `/mnt/host/xxx` 立即可见；反向客户机写、原生读 | 零改动、双向；每次文件操作 ~146ms（TCG+9p），适合控制消息/文件，不适合高频小包 |
 | **ttyAMA1 侧信道** | QEMU 已经把它接到一个 unix socket（`-chardev socket,id=ttyS1` + `-serial chardev:ttyS1`）；`pump(..., true)` 把字节交给 `onOutput(true, ...)` | 现在**只读**；客户端 `/dev/ttyAMA1` 目前没有读者。要双向得：① 暴露 `stderrSocket.getOutputStream()`；② 客户机起一个读 `/dev/ttyAMA1` 的守护脚本。延迟毫秒级，且**不会污染 ttyAMA0 的交互 shell** |
-| **TCP** | 宿主→客户机：`hostfwd`（已有 `setPortForward`）；客户机→宿主：SLIRP 的 `10.0.2.2`（`netDevSpec` 没加 `restrict=on`，`init.sh:106` 默认路由就是 10.0.2.2） | 最低延迟、最适合长连接；**反连（客户机→宿主 10.0.2.2）【未实测】**，见 §6 |
+| **TCP** | 宿主→客户机：`hostfwd`（已有 `setPortForward`）；客户机→宿主：SLIRP 的 `10.0.2.2`（`netDevSpec` 没加 `restrict=on`，`init.sh:106` 默认路由就是 10.0.2.2） | 最低延迟、最适合长连接；**反连（客户机→宿主 10.0.2.2）已实测**（2026-12-12，客机 → App 内原生监听器），见 §6 |
 
 > 关于 `10.0.2.2`：QEMU 用户态网络的固定布局是 guest `10.0.2.15`、宿主侧（DHCP/防火墙）`10.0.2.2`、
 > DNS `10.0.2.3`（[QEMU 文档](https://www.qemu.org/docs/master/system/devices/net.html)）。
@@ -252,7 +252,7 @@ native 监听器看到的是「已去掉标记」的流，这正是想要的。
 | **B. 共享目录文件** | 9p：客机写 `$SHARE/out/*`，原生 `FileObserver`/轮询 | realfs：客机写 `share/...`，原生 `DispatchSource`/`FSEventStream` | 10–150ms | 中 | 客机写文件；原生监听目录。零 QEMU 改动 |
 | **C. 第二串口 ttyAMA1** | 客机 `cat /dev/ttyAMA1` 读写；原生加 `getOutputStream()` + 扇出 | ❌ 无对应物（iSH 没有第二条串口） | 1–5ms | 中低 | 插件加写口 + 客机守护脚本；要用 `stty -echo` 防回显 |
 | **D. TCP（客机当 server）** | `hostfwd` 已有（宿主连 `127.0.0.1:hostPort`） | 直接连 `127.0.0.1:guestPort`（同一 socket 栈） | ms | 高 | 客机跑 server（busybox `nc` 循环，或自备静态 agent），原生连 |
-| **E. TCP（客机当 client）** | 客机连 `10.0.2.2:<宿主端口>`（SLIRP，**【未实测】**） | 客机连 `127.0.0.1:<宿主端口>`（同一 socket 栈） | ms | 高 | 原生起 `ServerSocket`/`NWListener`；Android 需先验证 10.0.2.2 |
+| **E. TCP（客机当 client）** | 客机连 `10.0.2.2:<宿主端口>`（SLIRP，已实测） | 客机连 `127.0.0.1:<宿主端口>`（同一 socket 栈） | ms | 高 | 原生起 `ServerSocket`/`NWListener`；Android 已在真机验证 |
 | **F. Unix domain socket** | ❌ 9p 不代理 socket，跨 QEMU 不可用 | ✅ 客机 socket = 宿主 socket，路径 UDS 可用 | ms | 高 | 仅 iOS 可用；共享目录里放 socket 文件 |
 
 **建议**：先做 **D（TCP，由宿主经 hostfwd 发起）**——它是现成的、两端都支持的，而且**一条 TCP
@@ -279,7 +279,7 @@ iOS 更简单：**不需要 PortForwarder**，原生直接连客机 `127.0.0.1:g
 | 事实 | 依据 | 影响 |
 |---|---|---|
 | Android 的 `hostfwd` 目标**不是客机 loopback**，而是客机 IP `10.0.2.15` | QEMU 文档：guestaddr 省略时取 DHCP 起始地址 x.x.x.15；libslirp `soassign_guest_addr_if_needed()` 注释也说明空 guest 地址用 `vdhcp_startaddr` | **客机服务要监听 `10.0.2.15`，或监听所有地址**（`0.0.0.0` / 双栈 `::`；busybox `nc -l` 默认就是 `::`）。只监听 `127.0.0.1` 会连不上；README 3.7 图里的「客户机 127.0.0.1」在 Android 上不准确 |
-| 客机 → 宿主 `10.0.2.2` 会被 slirp 翻译成宿主 `127.0.0.1` | libslirp `sotranslate_out4()`：`vhost_addr → loopback_addr`，除非 `disable_host_loopback`（`restrict=on` 会关掉） | 反向也可用；插件的 `netDevSpec` 没设 `restrict`。**【未实测】**，但源码路径是明确的 |
+| 客机 → 宿主 `10.0.2.2` 会被 slirp 翻译成宿主 `127.0.0.1` | libslirp `sotranslate_out4()`：`vhost_addr → loopback_addr`，除非 `disable_host_loopback`（`restrict=on` 会关掉） | 反向也可用；插件的 `netDevSpec` 没设 `restrict`。**2026-12-12 真机实测通过**（客机 `nc 10.0.2.2:29999` → App 内原生 `ServerSocket`） |
 | iOS 不需要端口转发 | `PortForwarder.swift:8-9`、`LinuxPlugin.swift:773-775` | 原生直接连 `127.0.0.1:guestPort`；客机 → 原生也直接连宿主 `127.0.0.1:port` |
 
 #### 客机侧有什么工具（已实际检查 `rootfs.tar`）
@@ -450,7 +450,7 @@ printf 'EVENT task-done 42\n' | nc -w 2 10.0.2.2 29999
 
 | # | 项 | 影响 | 怎么验 |
 |---|---|---|---|
-| 1 | **Android 客户机 → 宿主 `10.0.2.2`** | 决定「客机主动推」是否能用 TCP | libslirp `sotranslate_out4()` 明确把 `vhost_addr` 翻成 `loopback_addr`（`restrict=on` 才关），插件没设 `restrict`；真机再确认一次：客机 `printf x \| nc -w 2 10.0.2.2 PORT`，宿主 `ServerSocket(127.0.0.1:PORT)`（可用 `adb reverse` 先在 PC 上看到连接）。**【未实测】** |
+| 1 | **Android 客户机 → 宿主 `10.0.2.2`** | 决定「客机主动推」是否能用 TCP | libslirp `sotranslate_out4()` 明确把 `vhost_addr` 翻成 `loopback_addr`（`restrict=on` 才关），插件没设 `restrict`；✅ 2026-12-12 真机：客机 `printf ... \| nc -w 5 10.0.2.2 29999` → App 进程内原生 `ServerSocket` 收到 `GUEST_TO_NATIVE ...` 并回 `NATIVE_ACK ...` |
 | 2 | iOS 真机/模拟器上的 `capish_exec` | 决定 iOS 原生→客机是否能不用常驻 shell | 模拟器跑 `LinuxNative.exec("uname -a")` |
 | 3 | iOS Python 的 `_socket` 缺失 | 决定 Python↔原生能否走 TCP（目前只能文件/C 桥） | 模拟器 `import socket`；预期 `ModuleNotFoundError: _socket` |
 | 4 | 真机上的监听器扇出对性能的影响 | console 输出高频（如 `yes`）时扇出成本 | 真机跑 `yes` 1s 看 JS/native 两侧 |

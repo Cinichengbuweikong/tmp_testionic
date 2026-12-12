@@ -6,6 +6,7 @@
 - **命令执行**：`exec({command})` 拿到退出码 / stdout / stderr（Android 走 9p 文件通道，与 tty 解耦）；
 - **文件共享**：宿主目录 ↔ 客户机 `/mnt/host`（双向实时）；
 - **端口转发**：把客户机里的 TCP 服务映射到宿主 `127.0.0.1`；
+- **和原生互通**：客机 ↔ App 原生代码的双向 TCP（普通 Socket，**不需要新插件 API**，见 [12](#12-与原生代码互相通信)）；
 - **包管理**：客户机自带 Alpine 的 `apk`，可换国内镜像（`setApkMirror`）；
 - **持久化**：Android `rootfsMode:'disk'` 整盘持久（`apk add` 保留）；iOS realfs 天然持久。
 
@@ -71,6 +72,7 @@
 | 排错 | [9. 排错](#9-排错) |
 | **代码导读（文件职责、改哪里）** | [10. 维护地图](#10-维护地图) |
 | **升级 Alpine / QEMU / iSH** | [11. 升级 Linux / QEMU / iSH](#11-升级-linux--qemu--ish) |
+| **和原生代码双向通信（TCP，无需新 API）** | [12. 与原生代码互相通信](#12-与原生代码互相通信) |
 
 ---
 
@@ -1772,7 +1774,256 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 > 只改 `scripts/vm/*`（客户机脚本）时：重跑 `fetch-linux-runtime.py` 即可，`runtime.lock.json`
 > 不用动；版本戳会自动变，老磁盘用户下次启动时被热修。
 
-## 12. 许可证
+## 12. 与原生代码互相通信
+
+> 目标：App 原生层（Android Java/Kotlin、iOS Swift/ObjC）和 Linux 客机**双向**收发数据，
+> 两边都能拿到对方的回复。**不需要给插件新增任何 API**：插件只负责启动客机、
+> 端口转发、`exec`；数据面就是普通 TCP。
+>
+> 本仓库里有一个**可运行**的完整示例：
+> JS 装配 [`src/lib/linux-native-demo.js`](../../src/lib/linux-native-demo.js)、
+> Android [`LinuxNativeBridgeDemo.java`](../../android/app/src/main/java/com/myapp/testionic/LinuxNativeBridgeDemo.java)、
+> iOS [`AppDelegate.swift`](../../ios/App/App/AppDelegate.swift)（`LinuxNativeBridgeDemo`）。
+> iOS CI 用 `--ln-demo` 启动它并断言两个方向都成功。
+
+### 12.1 原理
+
+```
+        App 进程（WebView + 原生代码）
+        ┌──────────────────────────────────────────────┐
+        │ 原生监听 127.0.0.1:29999      (客机 → 原生)    │
+        │ 原生连   127.0.0.1:28999      (原生 → 客机)    │
+        └────────▲───────────────────────────┬─────────┘
+                 │ 客机连 10.0.2.2 / 127.0.0.1 │ setPortForward(28999 → 19999)
+                 │                             ▼
+        ┌────────┴──────────────────────────────────────┐
+        │ Linux 客机（QEMU / iSH）                       │
+        │ 小服务：监听 19999；主动连宿主 29999            │
+        └───────────────────────────────────────────────┘
+```
+
+- 客机是**独立的一台 Linux**，有自己的 `127.0.0.1` 和 eth0 `10.0.2.15`；
+- **原生 → 客机**：客机里起 TCP 服务；`setPortForward({ hostPort, guestPort })` 把宿主
+  `127.0.0.1:hostPort` 映射到客机；原生用普通 `Socket` 连。
+- **客机 → 原生**：原生在 `127.0.0.1:port` 监听；客机连 `10.0.2.2:port`
+  （Android：QEMU/SLIRP 会把它翻译成宿主 `127.0.0.1`）或 `127.0.0.1:port`
+  （iOS：客机 socket 就是宿主 socket）。
+- **一条 TCP 连接天然全双工**：只要宿主先发起（经端口转发），客机可以随时在同一条连接上回写，
+  不需要依赖“客机主动连宿主”那条路径。
+
+地址速查：
+
+| 地址 | 是谁 | 谁可以连 |
+|---|---|---|
+| 客机 `127.0.0.1` | 客机自己的 loopback | 只有客机内部；**Android 端口转发连不到**（hostfwd 连的是 `10.0.2.15`）；iOS 可以（客机 socket 就是宿主 socket） |
+| 客机 `10.0.2.15` | 客机 eth0（QEMU 静态分配） | 客机内部；Android `hostfwd` 实际连的就是它 |
+| 客机 `10.0.2.2` | SLIRP 网关 = 宿主 | 客机（Android）→ 宿主 `127.0.0.1` |
+| 宿主 `127.0.0.1` | 手机 / 模拟器 loopback | App 原生代码、WebView、同一台设备的其它 App |
+
+### 12.2 客机里的「小服务」（agent）
+
+> 这里的 **agent 是“常驻小助手程序”**，不是 AI/LLM：它只是收一行请求、做一件事、回一行。
+> 插件内部的 `/run/exec-agent.sh` 就是同类东西（文件版）；这里是 TCP 版。
+
+```sh
+#!/bin/sh
+# ln-agent.sh <host> <native-port> <guest-port>
+# Android: host=10.0.2.2   iOS: host=127.0.0.1
+HOST=${1:-10.0.2.2}
+NATIVE_PORT=${2:-29999}
+GUEST_PORT=${3:-19999}
+ACK_FILE=/tmp/ln-guest-ack.txt
+
+cat > /tmp/ln-handler.sh <<'H'
+#!/bin/sh
+read -r line
+case "$line" in
+  NATIVE_TO_GUEST*) echo "GUEST_ACK ${line#NATIVE_TO_GUEST }" ;;
+  *) echo "GUEST_UNKNOWN $line" ;;
+esac
+H
+chmod +x /tmp/ln-handler.sh
+
+# 1) 原生 -> 客机：监听所有地址（Alpine 的 busybox nc 默认 :: 双栈）
+nc -lk -p "$GUEST_PORT" -e /tmp/ln-handler.sh &
+
+# 2) 客机 -> 原生：主动连宿主，把原生 ACK 记到文件里，供测试/调用方读取
+i=0
+while [ $i -lt 240 ]; do
+  ack=$(printf 'GUEST_TO_NATIVE hello-from-guest\n' | nc -w 2 "$HOST" "$NATIVE_PORT")
+  if [ -n "$ack" ]; then
+    printf '%s\n' "$ack" > "$ACK_FILE"
+    echo "GUEST_GOT [$ack]"
+    break
+  fi
+  i=$((i+1))
+  sleep 0.5
+done
+wait
+```
+
+说明：
+
+- `nc -lk` 是 BusyBox 1.37 的“持续监听 + 每个连接跑 `-e` 程序”；
+- 客机服务必须监听 `10.0.2.15` 或所有地址（`0.0.0.0` / `::`），**不能只监听 `127.0.0.1`**（Android）；
+- iOS 上 `HOST` 用 `127.0.0.1`；Android 用 `10.0.2.2`。
+
+### 12.3 JS 侧装配（现有插件 API）
+
+```js
+import { Linux } from 'capacitor-linux';
+import { Capacitor } from '@capacitor/core';
+
+const host = Capacitor.getPlatform() === 'ios' ? '127.0.0.1' : '10.0.2.2';
+
+await Linux.start();
+
+// 把 12.2 的脚本写进客机并启动（实际项目里可以直接放 rootfs，或由原生写 /mnt/host）
+const script = `
+cat > /tmp/ln-handler.sh <<'H'
+#!/bin/sh
+read -r line
+case "$line" in
+  NATIVE_TO_GUEST*) echo "GUEST_ACK \${line#NATIVE_TO_GUEST }" ;;
+  *) echo "GUEST_UNKNOWN $line" ;;
+esac
+H
+cat > /tmp/ln-agent.sh <<'A'
+#!/bin/sh
+nc -lk -p 19999 -e /tmp/ln-handler.sh &
+i=0
+while [ $i -lt 240 ]; do
+  ack=$(printf 'GUEST_TO_NATIVE hello-from-guest\\n' | nc -w 2 ${host} 29999)
+  if [ -n "$ack" ]; then
+    printf '%s\\n' "$ack" > /tmp/ln-guest-ack.txt
+    break
+  fi
+  i=$((i+1))
+  sleep 0.5
+done
+wait
+A
+chmod +x /tmp/ln-handler.sh /tmp/ln-agent.sh
+sh /tmp/ln-agent.sh >/tmp/ln-agent.log 2>&1 &
+echo AGENT_STARTED
+`;
+await Linux.exec({ command: script, timeoutMs: 30000 });
+
+// 原生 -> 客机：宿主 127.0.0.1:28999 转发到客机 19999
+await Linux.setPortForward({ hostPort: 28999, guestPort: 19999 });
+```
+
+> 完整可运行版就是 [`src/lib/linux-native-demo.js`](../../src/lib/linux-native-demo.js)
+> （`setupLinuxNativeDemo()` / `readLinuxNativeGuestAck()`），上面的脚本与它一致。
+
+### 12.4 Android 原生侧
+
+```java
+// 1) 客机 -> 原生：监听 loopback（客机连 10.0.2.2:29999 会到这里）
+try (ServerSocket server = new ServerSocket(29999, 8, InetAddress.getByName("127.0.0.1"))) {
+    try (Socket inbound = server.accept()) {
+        BufferedReader r = new BufferedReader(
+                new InputStreamReader(inbound.getInputStream(), StandardCharsets.UTF_8));
+        String guestMsg = r.readLine();                  // GUEST_TO_NATIVE hello-from-guest
+        BufferedWriter w = new BufferedWriter(
+                new OutputStreamWriter(inbound.getOutputStream(), StandardCharsets.UTF_8));
+        w.write("NATIVE_ACK " + guestMsg.replaceFirst("^GUEST_TO_NATIVE\\s*", "") + "\n");
+        w.flush();
+    }
+}
+
+// 2) 原生 -> 客机：连端口转发的宿主端口（28999 -> 客机 19999）
+try (Socket outbound = new Socket("127.0.0.1", 28999)) {
+    BufferedWriter w = new BufferedWriter(
+            new OutputStreamWriter(outbound.getOutputStream(), StandardCharsets.UTF_8));
+    BufferedReader r = new BufferedReader(
+            new InputStreamReader(outbound.getInputStream(), StandardCharsets.UTF_8));
+    w.write("NATIVE_TO_GUEST hello-from-native\n");
+    w.flush();
+    String reply = r.readLine();                         // GUEST_ACK hello-from-native
+}
+```
+
+- 生产代码要放到**后台线程**，并且两个方向都加**重试**（VM 启动/客机 agent 启动存在时序）；
+- 完整带重试、两个线程、`LN_DEMO_RESULT` 日志的版本：
+  [`LinuxNativeBridgeDemo.java`](../../android/app/src/main/java/com/myapp/testionic/LinuxNativeBridgeDemo.java)。
+
+### 12.5 iOS 原生侧
+
+```swift
+// 1) 客机 -> 原生：监听 127.0.0.1:29999（客机连 127.0.0.1:29999 会到这里）
+var addr = sockaddr_in()
+addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+addr.sin_family = sa_family_t(AF_INET)
+addr.sin_port = in_port_t(29999).bigEndian
+addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+let fd = socket(AF_INET, SOCK_STREAM, 0)
+// bind(fd, ...); listen(fd, 8); let client = accept(fd, nil, nil)
+// readLine(client) -> "GUEST_TO_NATIVE ..."; writeAll(client, "NATIVE_ACK ...\n")
+
+// 2) 原生 -> 客机：连 127.0.0.1:28999（插件 PortForwarder -> 客机 19999）
+// connect(fd2, ...); writeAll(fd2, "NATIVE_TO_GUEST hello-from-native\n")
+// readLine(fd2) -> "GUEST_ACK hello-from-native"
+```
+
+- 完整 BSD socket 版本（含 `readLine`/`writeAll`/重试/`SIGPIPE` 处理）：
+  [`AppDelegate.swift`](../../ios/App/App/AppDelegate.swift) 的 `LinuxNativeBridgeDemo`；
+- iOS 上对端提前关连接时 `send()` 可能触发 `SIGPIPE`，示例里 `signal(SIGPIPE, SIG_IGN)`；
+- iOS 客机 socket 就是宿主 socket，所以客机侧监听的 `19999` 与宿主端口是同一套命名空间。
+
+### 12.6 预期结果
+
+```
+客机日志：GUEST_GOT [NATIVE_ACK hello-from-guest]
+客机文件：/tmp/ln-guest-ack.txt 内容 NATIVE_ACK hello-from-guest
+原生日志：guest->native: GUEST_TO_NATIVE hello-from-guest  =>  NATIVE_ACK hello-from-guest
+原生日志：native->guest: GUEST_ACK hello-from-native
+原生结果：LN_DEMO_RESULT {"ok":true,"nativeToGuest":"GUEST_ACK hello-from-native",
+                          "guestToNative":"GUEST_TO_NATIVE hello-from-guest"}
+```
+
+两边都拿到了对方返回的内容：原生拿到 `GUEST_ACK hello-from-native`，客机拿到
+`NATIVE_ACK hello-from-guest`。
+
+### 12.7 局限与注意事项
+
+1. **只支持 TCP**；端口转发只绑宿主 `127.0.0.1`，不会暴露到局域网；UDP 不支持。
+2. **Android 客机服务必须监听 `10.0.2.15` 或所有地址**（`0.0.0.0` / 双栈 `::`；
+   BusyBox `nc -l` 默认就是 `::`）。只监听 `127.0.0.1` 时 QEMU hostfwd 连不上
+   （2026-12-12 真机实测）。iOS 两者皆可。
+3. VM 必须已经 `start()`；端口转发规则可以在 `start()` 前设置，`stop()` 保留、
+   `start()` 恢复，`reset()` 清空。最多 64 条（iOS 硬性），`hostPort ≠ guestPort`。
+4. **客机小服务的生命周期**跟着客机走：VM 重启后要重新启动；可以在 `start()` 后用
+   `exec()` 启动（示例做法），或把它放进 rootfs 的 init 脚本。
+5. **不要用 `exec()` 当高频 RPC**：Android 约 2s/次且串行；数据面用 TCP。`exec()` 适合
+   “一次性启动服务/查询”，TCP 适合持续通信。
+6. **安全**：宿主的 `127.0.0.1:hostPort` 和原生监听端口对**同一台设备上的其它 App** 可见；
+   原生看到的对端地址也是 `127.0.0.1`，无法区分是客机还是别的 App。
+   - 用**随机端口 + 协议里带 token**；
+   - 不要把 `nc -e /bin/sh` 长期挂在固定端口上（示例里的 `-e` 只是测试用，真实服务应只认固定协议）。
+7. **性能**：同一连接内是 ms 级；每起一个 `nc` 约 300ms（Android TCG fork）。
+   大文件/大流量优先用共享目录 `/mnt/host` 或分块。
+8. **iOS 的 PortForwarder 只有 host→guest**；guest→host 直接连宿主 loopback；
+   注意客机监听的端口和宿主端口是同一套命名空间，避免冲突。
+9. **`forwardPorts` 仅 Android**（iOS 忽略它，用 `setPortForward`）；
+   `start({ forwardPorts: '28991:19991,28992:19992' })` 的规则现在也会进入规则表，
+   `listPortForwards()` / `removePortForward()` 都能看到/管理（2026-12-12 修复）。
+10. **不需要新增插件 API**；也不涉及 LLM。“agent”就是客机里的小助手进程。
+
+### 12.8 实测记录（2026-12-12）
+
+| 项 | 结果 |
+|---|---|
+| Android 真机（Redmi K30S / Android 10 / arm64） | ✅ 原生→客机收到 `GUEST_ACK hello-from-native`；客机→原生收到 `NATIVE_ACK hello-from-guest`；`LN_DEMO_RESULT {"ok":true,...}` |
+| 多端口（Android 真机） | ✅ `start({forwardPorts:'28991:19991,28992:19992'})` 两条都在 `listPortForwards()`；删 28991 返回 `{removed:1}` 且真的断开；再删返回 `{removed:0}` |
+| 客机只监听 `10.0.2.15` | ✅ hostfwd 能连；客机本机连 `127.0.0.1:19990` 被拒（只服务 eth0） |
+| 客机只监听 `127.0.0.1` | ❌ hostfwd 连上后收不到数据（QEMU 连的是 `10.0.2.15`） |
+| 宿主 Wi-Fi IP 连转发端口 | ❌ Connection refused（只绑 `127.0.0.1`，未暴露到局域网） |
+| Android x86_64 模拟器 | ❌ 不适用：QEMU 引擎只有 arm64；插件按设计报 `UNSUPPORTED_DEVICE` |
+| iOS CI（模拟器，GitHub Actions run `48962440773`） | ✅ 步骤 `Run app in simulator...` 全绿；`PLUGIN_CHECKS` 里 `nativeBridge:true`；`LN_DEMO_RESULT` 断言 `ok:true`（两个方向都拿到对方回复） |
+
+## 13. 许可证
 
 MIT。QEMU（GPLv2）、Alpine（MIT 等）、iSH（GPLv3）等第三方许可证见各上游仓库与
 仓库根目录的许可证说明。
