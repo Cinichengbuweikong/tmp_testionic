@@ -11,6 +11,10 @@
 > Chaquopy 只有 Android 版（Gradle 插件 + JVM 桥）；iOS 用 BeeWare 的 Python-Apple-support。
 > 两者都是 **CPython 3.11**，共用同一份 `capython/runtime.py`（会话、stdout/stderr 代理、阻塞 stdin、
 > JSON 结果）—— API 一样、Python 版本一样、行为一样。只有 Web 走 WASM。
+>
+> **Python ↔ App 原生代码**：Android/iOS 都有同进程双向桥（`native.call/register/emit` +
+> `PythonNative`），并按会话隔离 handler；iOS 上还内置了 `http.request`（URLSession），
+> 让没有 `socket` 的 Python 也能发网络请求。见「[Python ↔ App 原生代码](#python--app-原生代码双向调用)」。
 
 ```ts
 import { Python } from 'capacitor-python';
@@ -299,7 +303,9 @@ print(r["body"][:80])
 - Python 侧不需要 socket；请求/响应都走同进程原生桥；
 - 只允许 `http`/`https`；响应上限 **2MB**；超时最长 **60s**；支持 `headers`、`body`/`bodyBase64`；
 - 测试页：**Python 实验台 → “原生 HTTP（iOS 测试）”** 按钮会填入并运行上面的示例；
-- CI 的 Linux 探针会跑同一段代码并断言 `PLUGIN_PY_HTTP` / `CHECKS.pythonHttp`。
+- CI：Linux 探针跑同样的桥/handler；iOS 探针使用本地 `http://127.0.0.1:18080`
+  （避免 CI 出网代理的 TLS 证书校验失败，NSURLError -1200），Android 用 `https://example.com`；
+  断言 `PLUGIN_PY_HTTP` / `CHECKS.pythonHttp`。
 
 ### 限制（重要）
 
@@ -1092,6 +1098,18 @@ npm run verify:ios              # Swift 导出 vs TS 声明
 11. **stdin 队列模式**；没有真线程/`subprocess`/`signal`；`ssl` 是桩；
 12. **首次加载慢**：9.2MB wasm 编译，5~10s。
 
+### Python ↔ 原生桥 / iOS 原生 HTTP
+
+- **同进程 + GIL**：与上面的进程级限制相同；Python handler 里不要跑无限循环。
+- **handler 会话隔离**：`native.register()` 按会话隔离；同一会话的 exec 与原生 call 串行。
+  不要在原生 handler 里同步回调同一会话的 `PythonNative.call`（会等自己）。
+- **`http.request` 是便利请求，不是通用 HTTP 客户端**：非流式、响应上限 2MB、超时上限 60s；
+  需要大文件/流式/WebSocket 时请在 App 原生层实现专用 handler。
+- **iOS 网络仍不要用 Python `socket`/`ssl`**：`http.request` 走 `URLSession`；Android 的同类 handler 走
+  `HttpURLConnection`。两者都要求 URL 是 `http`/`https`。
+- **测试页/CI**：测试页按钮使用 `https://example.com`；CI 的 iOS 探针使用本地 `http://127.0.0.1:18080`
+  绕开 CI 代理的 TLS 证书问题（`NSAllowsLocalNetworking` 已在测试 App 的 Info.plist 中开启）。
+
 ---
 
 ## 与其他插件一起使用
@@ -1117,9 +1135,13 @@ Chaquopy 没有 iOS 版本，iOS 用 BeeWare [Python-Apple-support](https://gith
 2. `Package.swift`：`binaryTarget(name: "Python", path: "ios/Python.xcframework")` +
    `.copy("python")`（stdlib 作为 SPM 资源）+ C target `PythonShim`；
 3. C shim 把 `Py_Initialize`/`PyRun_String` 包成稳定 API，并注册 `capython_bridge` 模块
-   （`emit`/`readline`）；**不用 ctypes**（它也是 C 扩展）；
-4. 回调里用 `Py_BEGIN_ALLOW_THREADS` 释放 GIL（否则阻塞 stdin 会饿死其它会话）；
-5. 输出经 delegate → `DispatchQueue.main.async` → `notifyListeners`。
+   （`emit`/`readline`/`call`/`post`）；`cp_run_native` 供原生 → Python 调用；**不用 ctypes**（它也是 C 扩展）；
+4. 回调里用 `Py_BEGIN_ALLOW_THREADS` 释放 GIL（否则阻塞 stdin 会卡住原生 handler / 其它会话）；
+5. 输出经 delegate → `DispatchQueue.main.async` → `notifyListeners`；
+6. `capython/native.py` 的 handler 按会话隔离；`PythonNative` facade 的 `registerHandler/call/emit`
+   与 `PythonPlugin.nativeDemo` 共用同一套 C 桥；每个会话一把递归锁，避免 exec 与原生 call 并发改 globals；
+7. `PythonPlugin.load()` 预注册 `http.request`：Python 线程里阻塞调用 `URLSession`（GIL 已释放），
+   返回 `{status,url,headers,body/bodyBase64}`；只允许 http/https、响应上限 2MB。
 
 ---
 
@@ -1132,10 +1154,20 @@ Chaquopy 没有 iOS 版本，iOS 用 BeeWare [Python-Apple-support](https://gith
 | **iOS 模拟器（本机 macOS）** | ✅ 原生 CPython 3.11.18：`initialize/createSession/exec`、stdout 事件、编辑器、`import typing_extensions`（构建期嵌入）；autotest `ok:true` |
 | 多会话并发 | ✅ 两个 `sleep(1)` 并发总耗时 ~1010ms |
 
+## 实测记录（2026-12-13，Python ↔ 原生 / iOS 网络）
+
+| 环境 | 结果 |
+| --- | --- |
+| **Android 10 真机** | ✅ `Python.nativeDemo()` 返回 `pythonToNative`、`nativeToPython`、`multiSession:{a:"A",b:"B"}`；Python `native.call("http.request", ...)` 请求 `https://example.com` 返回 `status:200`；普通 APK 内置 Linux runtime + Python 桥 |
+| **iOS CI（模拟器）** | ✅ [run 48996280902](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/48996280902) 全绿；`CHECKS` 含 `pythonNative:true`、`pythonHttp:true`；iOS 探针用本地 HTTP 服务验证 `URLRequest`/`URLSession`，stdout 打印 `PLUGIN_PY_HTTP {"status":200,...}` |
+| 多会话 handler 隔离 | ✅ A/B 两个会话注册同名 `who`，原分别调用得到 `A`/`B`，不再互相覆盖 |
+
 ---
 
 ## 路线图
 
+- [x] Python ↔ App 原生双向桥（Android/iOS，含多会话 handler 隔离）
+- [x] iOS Python 原生 HTTP（`http.request`/`URLSession`，测试页 + CI）
 - [ ] Android 进程级隔离（`:python` 服务 + AIDL）
 - [ ] iOS 的 `lib-dynload` 自动转换（插件提供 Run Script 片段 + 一个自写的 C 扩展 CI 验证）
 - [ ] Web 的真阻塞 stdin（本地 HTTP 服务 + Worker 同步 XHR）
