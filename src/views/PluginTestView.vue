@@ -1050,10 +1050,13 @@ async function runLinuxOnlyProbe() {
       if (ev.sessionId === session.sessionId) stdout += ev.data;
     });
     try {
+      const httpUrl = window.Capacitor.getPlatform() === 'ios'
+        ? 'http://127.0.0.1:18080/'
+        : 'https://example.com/';
       const code = [
         'import json',
         'import capython.native as native',
-        'r = native.call("http.request", {"url": "https://example.com", "method": "GET"}, timeout=30)',
+        'r = native.call("http.request", {"url": ' + JSON.stringify(httpUrl) + ', "method": "GET"}, timeout=30)',
         'print("PYHTTP:" + json.dumps({"status": r.get("status"), "url": r.get("url")}))',
       ].join('\n');
       await P.exec({ sessionId: session.sessionId, code, timeoutMs: 60000 });

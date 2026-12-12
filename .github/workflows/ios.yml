@@ -229,6 +229,17 @@ jobs:
 
           APP=$(find build/ios/Build/Products -name "App.app" -maxdepth 3 | head -n 1)
           echo "App bundle: $APP"
+
+          # 给 Python native HTTP 检查一个本地 HTTP 服务：CI 出网/证书代理可能让
+          # https://example.com 的 TLS 校验失败（NSURLError -1200），本地服务能稳定验证桥。
+          python3 -m http.server 18080 --bind 127.0.0.1 > py-http-server.log 2>&1 &
+          PY_HTTP_PID=$!
+          trap 'kill "$PY_HTTP_PID" 2>/dev/null || true' EXIT
+          sleep 1
+          if ! curl -fsS --max-time 5 http://127.0.0.1:18080/ >/dev/null; then
+            echo "::warning::local HTTP server not ready"
+          fi
+
           # 安装/启动失败时**不要**让 set -e 把脚本顶掉（那样一行诊断都看不到）
           set +e
           xcrun simctl install "$UDID" "$APP" > sim-install.log 2>&1
