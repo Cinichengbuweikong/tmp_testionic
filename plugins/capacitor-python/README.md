@@ -171,69 +171,697 @@ await session.terminate();
 - **多会话兼容**：`native.register()` 的 handler 按会话隔离（A/B 注册同名 `who` 不会互相覆盖）；
   同一会话的 `exec` 和原生 `call` 串行化，不同会话仍可并发；stdout/stdin 仍按线程/会话归属。
 
+### 先看全貌：两条方向
+
+```
+Python 代码（capython.native）                 App 原生代码（Java/Kotlin/Swift）
+──────────────────────────────                 ─────────────────────────────
+native.call("device.info", {...})  ─────────▶  PythonNative.registerHandler("device.info", ...)
+                                                handler(payloadJson) -> JSON string
+        ◀──────────── {ok, result} ───────────
+
+native.register("py.add", fn)      ◀─────────  PythonNative.call(sessionId, "py.add", argsJson)
+Python 的 fn(args: dict) -> JSON               返回 {ok, result} / {ok:false, type, message}
+        ───────────── {ok, result} ──────────▶
+```
+
+- **Python → 原生**：topic + JSON payload；原生 handler 在 Python 调用线程上同步执行，返回 JSON。
+- **原生 → Python**：session + function + JSON args；Python handler 接收 dict，返回 JSON 可序列化值。
+- 两端统一 envelope：成功 `{ok:true,result:...}`，失败 `{ok:false,type,message,...}`。
+- 全程**同进程**，不经过 WebView、socket 或新进程；iOS 的 C 回调需要在 App 初始化时安装。
+
+### `capython.native` 是从哪里来的？
+
+它不是 pip 包装出来的，也不是运行时生成的；它是插件源码里的一份**纯 Python 模块**，
+Android 和 iOS 各放了一份（内容相同）：
+
+| 平台 | 源文件 | 构建时怎么进 App |
+| --- | --- | --- |
+| Android | `plugins/capacitor-python/android/src/main/python/capython/native.py` | Chaquopy 默认把 `src/main/python` 打进 AAR/APK 的 Python 资源 |
+| iOS | `plugins/capacitor-python/ios/Sources/PythonPlugin/python/capython/native.py` | `Package.swift` 的 `.copy("python")` 把整个 `python/` 复制进 SPM 资源 bundle |
+
+> 两份 `native.py` 内容相同；如果扩展桥本身，要同步两份并重建。
+
+同目录还有：
+
+```
+capython/
+├── __init__.py       # 包标记
+├── native.py         # 本文的主角：Python <-> 原生桥
+└── runtime.py        # 会话、stdout/stderr、stdin、exec/run 的运行时（引擎用）
+```
+
+**Android 运行时的加载路径**：
+
+1. `PythonPlugin.initialize` → `PythonEngine.ensureStarted()` → Chaquopy `Python.start(...)`；
+2. `Python.getInstance().getModule("capython.runtime")` 拿到 `runtime.py`，执行 `install()`；
+3. `sys.path` 里已经有插件的 `src/main/python`（Chaquopy 打包的 Python 源码），所以用户代码
+   `import capython.native` 能找到同一个包；
+4. `native.py` 里的 `from java import jclass` 是 Chaquopy 提供的 Java 桥；它拿
+   `capacitorpython.PythonBridge`，调用 `static nativeCall/nativeEmit`。
+
+**iOS 运行时的加载路径**：
+
+1. `PythonEngineIOS.start()` 从 `Bundle.module.resourceURL/python`（或宿主 Run Script 生成的
+   `App.app/python`）找到资源根；
+2. 把资源根、`lib/pythonX.Y`、`site-packages` 拼成 `sys.path`/`PYTHONPATH`，交给 C `cp_init`；
+3. `python/capython/` 就在资源根下，所以 `import capython.native` 能直接加载；
+4. `PythonShim.c` 在初始化时注册了一个低级 C 模块 `capython_bridge`，导出
+   `emit`/`readline`/`post`/`call`；`native.py` 用 `import capython_bridge` 调它；
+5. Swift `PythonNative.initialize()` 里的 `cp_set_message` / `cp_set_native_call` 把
+   `capython_bridge.post`/`call` 接到 Swift handler。**这一步没做，Python → 原生的 `call` 会得到
+   `NO_HANDLER: native call handler not set`。**
+
+> `capython.runtime` 在 iOS 上由 C 以模块名 `capython_runtime` 执行（不是用户 import 的那份）；
+> 用户代码只需要 `import capython.native`。`native.py` 的当前会话标记由 runtime 在执行前设置，
+> 所以 `native.register()` 的 handler 才会归到正确会话。
+
+**Web/Pyodide**：没有打包 `capython.native`，也没有原生桥。这一节只适用于 Android/iOS。
+
+### `native` 是什么？`capython.native` 里有什么？
+
+```python
+import capython.native as native
+```
+
+这里的 `native` **就是 `capython.native` 模块对象本身**（module），不是类、不是实例、不是全局对象。
+`as native` 只是起了一个短名字；你也可以：
+
+```python
+from capython.native import call, emit, register, platform
+```
+
+公开 API 只有这几个：
+
+| API | 签名/返回 | 说明 |
+| --- | --- | --- |
+| `register(name, handler)` | `handler` 原样返回 | 注册一个**当前会话**的 Python handler，供原生 `PythonNative.call(sessionId, name, args)` 调用；`handler` 接收 dict，返回 JSON 可序列化值 |
+| `unregister(name)` | `None` | 删除当前会话的 handler |
+| `call(topic, payload=None, timeout=30.0)` | 原生 `result` 解码后的值 | 调原生 handler；失败抛 `RuntimeError`；`timeout` 单位是秒 |
+| `emit(topic, payload=None)` | `None` | 给原生发事件，不等结果 |
+| `platform()` | `"android"` / `"ios"` / `"unknown"` | **函数**，要写成 `native.platform()`，不是 `native.platform` 属性 |
+
+模块里还有这些**内部实现**，不要依赖：
+
+| 名称 | 作用 |
+| --- | --- |
+| `_Bridge` / `_PLATFORM` | 选中的底层桥（Java 或 C）和平台标记 |
+| `_HANDLERS` | `{session_id: {name: handler}}` 的会话隔离注册表 |
+| `_CURRENT_SESSION` | runtime 在执行前设置的当前会话 id |
+| `_dispatch(session_id, name, payload)` | 原生 → Python 的内部分发入口 |
+| `_native_call` / `_native_emit` | 平台相关的底层函数 |
+
+**底层桥 vs 公开 API**：
+
+- Android：`native.py` → `java.jclass("capacitorpython.PythonBridge")` → `nativeCall`/`nativeEmit`；
+- iOS：`native.py` → `capython_bridge.call`/`post`（C）→ `cp_set_native_call`/`cp_set_message` 设置的回调；
+- `capython_bridge` 是 iOS 的 C 模块，`PythonBridge` 是 Android 的 Java 类；**业务代码统一用
+  `capython.native`**，不要直接依赖这两个底层实现。
+
+**返回值/错误的形状**：
+
+```python
+# Python -> 原生：成功
+native.call("device.info", {})          # -> {"platform": "ios", "system": "..."}
+
+# 原生 handler 抛异常：Python 侧是 RuntimeError
+try:
+    native.call("device.info", {})
+except RuntimeError as exc:
+    print(exc)                          # PY_NATIVE_CALL_FAILED: IllegalStateException: ...
+```
+
+```java
+// 原生 -> Python：成功
+{"ok":true,"result":{"sum":5}}
+
+// Python handler 不存在
+{"ok":false,"type":"KeyError","message":"PY_NATIVE_NO_HANDLER: py.add"}
+
+// Python handler 抛异常（runtime 捕获，不崩 App）
+{"ok":false,"type":"ValueError","message":"...","traceback":"..."}
+```
+
+### 我应该选哪种接入方式？
+
+| 方式 | 谁创建 Python 会话 | 原生 handler 写在哪 | 适合 |
+| --- | --- | --- | --- |
+| **JS 驱动** | JS `Python.createSession()` | App 原生代码（注册后，JS 执行 Python 调它） | 已有 JS UI，只想给 Python 暴露几个原生能力 |
+| **App 原生驱动** | App `PythonNative.createSession()` | App 原生代码 | 原生页面/SDK 自己跑 Python，不经过 WebView |
+| **插件级** | 任意 | 插件源码 `PythonPlugin.load()` / `PythonNative` | 所有使用该插件的 App 都要有的通用能力（如 `http.request`） |
+
+大多数 App 用第一种即可：**App 只注册 handler，Python 代码仍由 JS/编辑器发起**。
+下面 Android/iOS 两节都按“JS 驱动 + App 原生驱动”分别给完整例子。
+
 ### Python 侧
 
 ```python
 import capython.native as native
 
-# 1) 注册供原生调用的函数
+# 1) 注册供原生调用的函数（只在“当前会话”有效）
 def add(args):
+    # 原生传的是 JSON object，runtime 已经解析成 dict
     return {"sum": args.get("a", 0) + args.get("b", 0)}
 
 native.register("py.add", add)
 
 # 2) 调原生 handler（同步拿结果；原生异常会变成 RuntimeError）
-info = native.call("app.info", {"from": "python"})
-print(info)  # 原生返回的 JSON 值
+info = native.call("device.info", {"from": "python"})
+print(info)  # 原生返回的 JSON 值，不是 JSON 字符串
 
-# 3) 发事件，不等结果
+# 3) 发事件，不等结果；原生监听者收到的是 payload JSON
+native.emit("app.event", {"value": 1})
+
+# 4) 平台（注意是函数）
+print(native.platform())  # "android" / "ios" / "unknown"
+```
+
+要点：
+
+- `native.call` 的 `payload` 会 `json.dumps`；不要传不可 JSON 序列化的对象（如打开的文件、自定义类实例）。
+- 原生 handler 返回的 JSON 会先被原生侧包成 `{ok:true,result:...}`；`native.call` 只返回 `result`。
+- 原生 handler 抛异常时，原生侧返回 `{ok:false,...}`；`native.call` 抛 `RuntimeError`，
+  消息里带 `PY_NATIVE_CALL_FAILED`。
+- `native.register` 的 handler **不是全局的**：A 会话注册 `who`，B 会话再注册同名 `who`，两者互不覆盖。
+  原生调用时必须带对应的 `sessionId`。
+- `native.register` 通常写在 `Python.exec/run` 的代码里（或由它 import 的模块里），不要写在
+  模块顶层初始化以外的奇怪线程；当前会话由 runtime 在执行前设置。
+
+### Android 一步步：给 Python 添加原生功能
+
+#### 4.1 先定协议
+
+先定三件事，后面代码都围绕它：
+
+1. **topic**：例如 `device.info`、`app.toast`、`my.feature.do`；建议加模块前缀，避免冲突。
+2. **payload**：Python 传给原生的 JSON object；原生 handler 收到的是 JSON **字符串**，自己解析。
+3. **result**：原生返回 JSON 字符串；Python `native.call` 返回解析后的值。
+   失败就抛异常，让原生侧返回 `{ok:false,...}`。
+
+#### 4.2 最简方式（JS 驱动）：App 只注册 handler
+
+适合“Python 代码由 JS/编辑器执行，只想让 Python 调几个原生能力”。
+
+**第 1 步：在 App 模块新建 handler 类**
+
+文件：`android/app/src/main/java/com/myapp/testionic/AppPythonBridge.java`
+
+```java
+package com.myapp.testionic;
+
+import android.content.Context;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import capacitorpython.PythonNative;
+
+/** App 自己的 Python <-> 原生 handler。 */
+public final class AppPythonBridge {
+    private static volatile boolean installed = false;
+
+    private AppPythonBridge() {}
+
+    public static void install(Context context) {
+        if (installed) {
+            return;
+        }
+        installed = true;
+
+        // Python: native.call("device.info", {}) -> {"platform":"android",...}
+        PythonNative.registerHandler("device.info", payloadJson -> {
+            JSONObject result = new JSONObject();
+            result.put("platform", "android");
+            result.put("sdk", Build.VERSION.SDK_INT);
+            result.put("model", Build.MODEL);
+            return result.toString();       // 必须是 JSON 字符串
+        });
+
+        // Python: native.call("app.toast", {"text":"hi"})
+        PythonNative.registerHandler("app.toast", payloadJson -> {
+            JSONObject args = new JSONObject(payloadJson);
+            String text = args.optString("text", "");
+            // handler 在 Python 线程上；UI 操作切主线程
+            new Handler(Looper.getMainLooper()).post(() ->
+                    Toast.makeText(context.getApplicationContext(), text, Toast.LENGTH_SHORT).show());
+            return "{\"shown\":true}";
+        });
+
+        // 可选：提前启动解释器；JS 已经 Python.initialize() 时是幂等的。
+        new Thread(() -> {
+            try {
+                PythonNative.initialize(context.getApplicationContext());
+            } catch (Throwable ignored) {
+                // 这里只预热；真正的错误由 Python.initialize/exec 报给 JS
+            }
+        }, "python-native-init").start();
+    }
+}
+```
+
+**第 2 步：在 Activity/Application 启动时注册**
+
+`android/app/src/main/java/com/myapp/testionic/MainActivity.java`：
+
+```java
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    AppPythonBridge.install(getApplicationContext());
+    // ... 原来的 super/webview 初始化
+}
+```
+
+也可以放在自定义 `Application.onCreate()`；只要保证在 Python 第一次 `native.call` 之前执行。
+
+**第 3 步：Python 侧直接调用**
+
+这段代码可以来自 JS：
+
+```js
+await Python.exec(`
+import capython.native as native
+info = native.call("device.info", {})
+print(info["platform"], info["sdk"])
+native.call("app.toast", {"text": "hello from Python"})
+`);
+```
+
+或者来自编辑器/后端下发的 Python 代码。`native` 就是上面说的模块。
+
+**Android 的重要细节**：
+
+- `PythonNative.registerHandler` 只写 `PythonBridge` 的静态 map，**不需要先 `initialize`**；
+  JS 的 `Python.initialize()` 会启动解释器，之后 Python 调 handler 就能用。
+- 上面 `initialize` 预热是可选的；不调用也能工作（只是首次 Python 启动稍慢）。
+- 如果 App 完全不使用 JS，而由原生自己创建会话，看下一节。
+- Kotlin 用法相同：`PythonNative.registerHandler("device.info") { payload -> ... }`；
+  `initialize/execBlocking/call` 放到 `Dispatchers.IO`/后台线程，不要在 `Dispatchers.Main`。
+
+#### 4.3 App 原生驱动：原生创建会话并调用 Python
+
+适合原生的 Activity/Service/SDK 自己执行 Python，不经过 WebView。
+
+```java
+new Thread(() -> {
+    try {
+        // 1) 启动解释器（阻塞；必须在后台线程）
+        PythonNative.initialize(getApplicationContext());
+
+        // 2) 注册 Python -> 原生的 handler
+        PythonNative.registerHandler("device.info", payloadJson -> {
+            JSONObject result = new JSONObject();
+            result.put("platform", "android");
+            result.put("sdk", Build.VERSION.SDK_INT);
+            return result.toString();
+        });
+
+        // 3) 原生创建会话
+        String sessionId = PythonNative.createSession(getApplicationContext(), "native-demo");
+
+        // 4) 执行 Python：调原生 handler + 注册给原生调用的 py.add
+        String code = """
+                import capython.native as native
+                info = native.call("device.info", {})
+                print(info)
+
+                def add(args):
+                    return {"sum": args.get("a", 0) + args.get("b", 0)}
+
+                native.register("py.add", add)
+                """;
+        JSONObject exec = new JSONObject(
+                PythonNative.execBlocking(sessionId, code, 120_000));
+        Log.d("PyNative", "exec=" + exec);
+
+        // 5) 原生 -> Python：调 py.add，拿 {ok:true,result:{sum:5}}
+        JSONObject call = new JSONObject(
+                PythonNative.call(sessionId, "py.add", "{\"a\":2,\"b\":3}", 30_000));
+        Log.d("PyNative", "call=" + call);
+    } catch (Throwable error) {
+        Log.e("PyNative", "native python failed", error);
+    }
+}, "python-native-driver").start();
+```
+
+事件方向：
+
+```python
+# Python 侧
 native.emit("app.event", {"value": 1})
 ```
 
-### Android 原生侧
-
 ```java
-import capacitorpython.PythonNative;
-
-PythonNative.initialize(context);                 // 后台线程调用
-PythonNative.registerHandler("app.info", payload -> "{\"message\":\"hello\"}");
-
-String sid = PythonNative.createSession(context, "native");
-String exec = PythonNative.execBlocking(sid, pythonCode, 120_000);
-String json = PythonNative.call(sid, "py.add", "{\"a\":2,\"b\":3}", 30_000);
-// {"ok":true,"result":{"sum":5}}
-
-PythonNative.addNativeListener((topic, payload) -> {
-    // Python native.emit("app.event", ...) 到这里
+// App 侧（可以放在 install/初始化时）
+PythonNative.addNativeListener((topic, payloadJson) -> {
+    Log.d("PyNative", topic + " " + payloadJson);   // app.event {"value":1}
 });
-PythonNative.setKeepSessionsOnBridgeDestroy(true); // 原生长期持有时
 ```
 
-### iOS 原生侧
+会话生命周期：
+
+- `PythonNative` **没有** `terminateSession` facade；Android 的 `PythonPlugin.handleOnDestroy()`
+  默认会 `terminateAll()`；
+- 如果 App 要跨 Activity 长期持有，调用
+  `PythonNative.setKeepSessionsOnBridgeDestroy(true)`，然后由 App 自己管理生命周期
+  （需要精细终止时，可以用 JS 的 `Python.terminateSession(sessionId)`，或扩展 `PythonNative` facade）；
+- 不要让 `execBlocking`/`call` 跑在主线程；`exec` 超时只是 Future 超时，Python 线程还在跑。
+
+#### 4.4 Android 代码应该放在哪里？
+
+| 内容 | 推荐位置 | 说明 |
+| --- | --- | --- |
+| **App 专属**的 handler/启动代码 | `android/app/src/main/java/com/myapp/testionic/` | 不需要改插件；升级插件不覆盖 |
+| **所有 App 通用**的 handler | `plugins/capacitor-python/android/src/main/java/capacitorpython/`，在 `PythonPlugin.load()` 里注册 | 需要重新构建插件/AAR |
+| Python 桥本身 | `plugins/capacitor-python/android/src/main/python/capython/native.py` | 纯 Python；不要为了业务改它 |
+| 可复用的 Python 模块 | 插件 `android/src/main/python/` 下新增包 | 会打进 AAR；业务一次性代码也可以直接放 JS 字符串/Asset，用 `exec` 执行 |
+| **不要改** | `android/app/src/main/assets/public/`、`dist/`、`build/`、`node_modules/` | 这些是 Web 构建产物或依赖，`cap copy`/构建会覆盖 |
+
+> App 模块默认**没有** apply Chaquopy。自己往 `android/app/src/main/python` 放 `.py` 不会自动打包；
+> 需要可 import 的模块时，放到插件的 `src/main/python` 并重建插件，或把代码作为字符串/Asset 传给 `exec`。
+
+### iOS 一步步：给 Python 添加原生功能
+
+#### 5.1 先让 App target 直接链接 `CapacitorPython`
+
+这一步是 iOS 最容易卡住的地方。`ios/App/CapApp-SPM/Package.swift` 里虽然依赖了
+`CapacitorPython` product，但 **App target 只依赖 `CapApp-SPM` target 时，Swift 不能直接
+`import CapacitorPython`**；必须让 App target 自己链接这个 product。
+
+在 Xcode 里：
+
+1. 打开 `ios/App/App.xcodeproj`；
+2. 选中 **App** target → **General** → **Frameworks, Libraries, and Embedded Content**；
+3. 点 `+`，选择 **CapacitorPython**（来自 `CapacitorPython` package）；
+4. 确认 App target 的 Swift 文件可以 `import CapacitorPython`；
+5. 以后跑 `npx cap sync ios` 后回来检查这个链接是否还在（`CapApp-SPM` 是生成/管理文件，
+   不要只改它的 target 依赖来替代 App target 的链接）。
+
+如果列表里没有：先确认 `CapacitorPython` package 已经加到工程（`Package Dependencies`），
+或者用 Xcode 的 **File → Add Package Dependencies…** 添加本仓库的插件包，再重复第 3 步。
+
+> 这段链接只影响 **App 原生代码直接使用 `PythonNative`**。如果你完全不写 App 原生代码，
+> 只通过 JS 使用插件，不需要这一步。
+
+#### 5.2 最简方式（JS 驱动）：App 只注册 handler
+
+**第 1 步：在 App target 新建 Swift 文件**
+
+文件：`ios/App/App/AppPythonBridge.swift`（记得在 Xcode 里把文件加入 **App** target）。
 
 ```swift
 import CapacitorPython
+import Foundation
+import UIKit
 
-try PythonNative.shared.initialize()
-PythonNative.shared.registerHandler("app.info") { _ in
-    "{\"message\":\"hello\"}"
-}
+enum AppPythonBridge {
+    private static var installed = false
 
-let sid = try PythonNative.shared.createSession(name: "native")
-let exec = PythonNative.shared.exec(session: sid, code: pythonCode)
-let json = PythonNative.shared.call(session: sid, function: "py.add",
-                                    argsJson: "{\"a\":2,\"b\":3}")
-// {"ok":true,"result":{"sum":5}}
+    static func install() {
+        guard !installed else { return }
+        installed = true
 
-PythonNative.shared.addEventListener { topic, payload in
-    // Python native.emit("app.event", ...) 到这里
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                // 关键：安装 C 回调（cp_set_message/cp_set_native_call）并启动解释器。
+                // 不调用它，Python 的 native.call 会得到
+                // NO_HANDLER: native call handler not set。
+                try PythonNative.shared.initialize()
+
+                // Python: native.call("device.info", {})
+                PythonNative.shared.registerHandler("device.info") { _ in
+                    let info: [String: Any] = [
+                        "platform": "ios",
+                        "system": UIDevice.current.systemVersion,
+                        "model": UIDevice.current.model
+                    ]
+                    let data = try JSONSerialization.data(withJSONObject: info)
+                    return String(data: data, encoding: .utf8) ?? "{}"
+                }
+
+                // Python: native.call("app.openURL", {"url":"https://..."})
+                PythonNative.shared.registerHandler("app.openURL") { payload in
+                    guard let data = payload.data(using: .utf8),
+                          let args = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let text = args["url"] as? String,
+                          let url = URL(string: text) else {
+                        throw NSError(domain: "app", code: 1, userInfo: [
+                            NSLocalizedDescriptionKey: "url is required"
+                        ])
+                    }
+                    DispatchQueue.main.async {
+                        UIApplication.shared.open(url)
+                    }
+                    return "{\"opened\":true}"
+                }
+            } catch {
+                NSLog("AppPythonBridge initialize failed: \(error)")
+            }
+        }
+    }
 }
 ```
 
-> **App target 需要直接链接 `CapacitorPython` product**（只让 `CapApp-SPM` target 依赖它还不够）；
-> 把该 product 加到 App target 的 Frameworks，或在直接链接它的模块里包一层。
-> 如果不想改 App target，可以用插件的 `Python.nativeDemo()` 自测方法（下面），
-> 或在 JS 侧调用；`PythonNative` 的完整原生 API 仍然保留给显式链接 product 的 App。
+**第 2 步：在 AppDelegate 启动时安装**
+
+```swift
+func application(_ application: UIApplication,
+                 didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+    AppPythonBridge.install()
+    return true
+}
+```
+
+**第 3 步：Python 侧直接调用**
+
+```js
+await Python.exec(`
+import capython.native as native
+info = native.call("device.info", {})
+print(info["platform"], info["system"])
+native.call("app.openURL", {"url": "https://example.com"})
+`);
+```
+
+**iOS 的重要细节**：
+
+- **`PythonNative.shared.initialize()` 必须执行**。它做两件事：
+  1. `cp_set_message` / `cp_set_native_call`：把 `capython_bridge` 的 `post`/`call` 接到 Swift handler；
+  2. 启动解释器（幂等）。
+- `PythonPlugin.load()` 只注册 handler 表；JS `Python.initialize()` 只启动解释器。
+  **两者都不会安装这两个 C 回调**，所以纯 App 原生 handler 必须自己调用
+  `PythonNative.initialize()`（上面的 install 已调用）。
+- `initialize()` 会阻塞到解释器启动，放在后台队列；不要在主线程。
+- handler 在 Python 调用的线程上执行；UI 操作要 `DispatchQueue.main.async`。
+- handler 必须返回 **JSON 字符串**；返回对象/字典不会被自动序列化。
+
+#### 5.3 App 原生驱动：原生创建会话并调用 Python
+
+```swift
+DispatchQueue.global(qos: .userInitiated).async {
+    do {
+        // 1) 初始化解释器 + C 回调
+        try PythonNative.shared.initialize()
+
+        // 2) 注册 Python -> 原生
+        PythonNative.shared.registerHandler("device.info") { _ in
+            let info: [String: Any] = [
+                "platform": "ios",
+                "system": UIDevice.current.systemVersion
+            ]
+            let data = try JSONSerialization.data(withJSONObject: info)
+            return String(data: data, encoding: .utf8) ?? "{}"
+        }
+
+        // 3) 原生创建会话
+        let sessionId = try PythonNative.shared.createSession(name: "native-demo")
+
+        // 4) 执行 Python：调原生 + 注册 py.add
+        let code = """
+        import capython.native as native
+        info = native.call("device.info", {})
+        print(info)
+
+        def add(args):
+            return {"sum": args.get("a", 0) + args.get("b", 0)}
+
+        native.register("py.add", add)
+        """
+        let execJson = PythonNative.shared.exec(session: sessionId, code: code)
+        print("exec =", execJson)          // {"ok":true,"result":null}
+
+        // 5) 原生 -> Python
+        let callJson = PythonNative.shared.call(
+            session: sessionId,
+            function: "py.add",
+            argsJson: "{\"a\":2,\"b\":3}"
+        )
+        print("call =", callJson)          // {"ok":true,"result":{"sum":5}}
+    } catch {
+        NSLog("native python failed: \(error)")
+    }
+}
+```
+
+事件方向：
+
+```python
+# Python 侧
+native.emit("app.event", {"value": 1})
+```
+
+```swift
+// App 侧：addEventListener 返回 token，用于取消
+let token = PythonNative.shared.addEventListener { topic, payload in
+    print("native event", topic, payload)   // app.event {"value":1}
+}
+// 不需要时：PythonNative.shared.removeEventListener(token)
+```
+
+会话生命周期：
+
+- `PythonNative` 目前没有 `terminateSession` facade；iOS 侧用 JS 的
+  `Python.terminateSession(sessionId)`，或随 App/引擎生命周期结束；
+- 原生长期持有时 `setKeepSessionsOnBridgeDestroy(true)` 只是记录标志，具体销毁仍由插件/App 管理；
+- `exec`/`call` 是阻塞调用，必须在后台队列；`exec` 的 `timeoutMs` 是提示，Python 线程不会因为
+  Swift 侧返回而立刻停止。
+
+#### 5.4 iOS 代码应该放在哪里？
+
+| 内容 | 推荐位置 | 说明 |
+| --- | --- | --- |
+| **App 专属**的 handler/启动代码 | `ios/App/App/AppPythonBridge.swift` + `AppDelegate.swift` | 不需要改插件；记得加入 App target |
+| **所有 App 通用**的 handler | `plugins/capacitor-python/ios/Sources/PythonPlugin/`，在 `PythonPlugin.load()` 里注册 | 需要重新构建插件；注意 iOS C 回调初始化顺序 |
+| Python 桥本身 | `plugins/capacitor-python/ios/Sources/PythonPlugin/python/capython/native.py` | 纯 Python，SPM `.copy("python")` 打包 |
+| 可复用的 Python 模块 | 插件 `ios/Sources/PythonPlugin/python/` 下新增包 | 会被复制进 SPM 资源；业务一次性代码可以直接放 JS 字符串/Asset |
+| **不要改** | `ios/App/App/public/`、`ios/App/Pods/`、`dist/`、`build/` | Web 构建产物、Pods/构建目录，`cap copy`/构建会覆盖 |
+
+> 只想给“所有使用插件的 App”加能力时，在 `PythonPlugin.load()` 里注册 handler 即可；
+> 但 iOS 的 Python→原生 C 回调仍需要有人调用 `PythonNative.shared.initialize()`。如果要让
+> 纯 JS 用户开箱即用，插件作者应在 `PythonPlugin.initialize()` 里补一次
+> `PythonNative.shared.initialize()`，或明确要求 App 启动时调用它。
+
+### 原生 → Python：完整规则
+
+#### 注册和调用的 session 关系
+
+`native.register()` 的 handler 是**按会话**注册的；原生调用时必须给同一个 `sessionId`：
+
+```python
+# 这个 handler 属于执行这段代码的会话
+native.register("py.add", lambda args: {"sum": args["a"] + args["b"]})
+```
+
+```java
+// 同一个 sessionId 才找得到它
+String json = PythonNative.call(sessionId, "py.add", "{\"a\":2,\"b\":3}", 30_000);
+```
+
+`sessionId` 的两种来源：
+
+| 来源 | 怎么拿 | 适合 |
+| --- | --- | --- |
+| App 原生创建 | Android `PythonNative.createSession(context, name)`；iOS `try PythonNative.shared.createSession(name:)` | 原生自己驱动 Python |
+| JS 创建 | `const s = await Python.createSession(); s.sessionId` | JS 驱动；把 id 通过自定义 Capacitor 插件方法/事件传给原生，原生才能 `PythonNative.call(id, ...)` |
+
+注意：**Python → 原生的 handler（`registerHandler`）是全局 topic，不需要 sessionId**；
+只有 **原生 → Python** 才需要 sessionId。
+
+#### 返回值与错误
+
+- 原生 → Python 的 `PythonNative.call` 返回的是**原始 JSON 字符串**，不会自动解析：
+  - 成功：`{"ok":true,"result":...}`
+  - Python handler 不存在：`{"ok":false,"type":"KeyError","message":"PY_NATIVE_NO_HANDLER: py.add"}`
+  - Python handler 抛异常：`{"ok":false,"type":"ValueError","message":"...","traceback":"..."}`
+- Android/iOS 的 `call` 不因为 Python handler 失败而抛异常；调用方必须检查 `ok`。
+- Python handler 的返回值必须 JSON 可序列化；runtime 会用 `default=str` 兜底，
+  但自定义对象会变成字符串，不要依赖这个行为。
+
+```java
+JSONObject result = new JSONObject(PythonNative.call(sid, "py.add", "{\"a\":1,\"b\":2}", 30_000));
+if (!result.optBoolean("ok")) {
+    Log.e("PyNative", result.optString("type") + ": " + result.optString("message"));
+} else {
+    Log.d("PyNative", "sum=" + result.getJSONObject("result").optInt("sum"));
+}
+```
+
+```swift
+let json = PythonNative.shared.call(session: sid, function: "py.add",
+                                    argsJson: "{\"a\":1,\"b\":2}")
+if let data = json.data(using: .utf8),
+   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+   object["ok"] as? Bool == true {
+    print(object["result"] ?? [:])
+} else {
+    print("python handler failed: \(json)")
+}
+```
+
+#### 事件（Python → 原生，不等待）
+
+```python
+native.emit("app.event", {"value": 1})
+```
+
+```java
+// Android
+PythonNative.addNativeListener((topic, payloadJson) -> Log.d("PyNative", topic + " " + payloadJson));
+```
+
+```swift
+// iOS
+let token = PythonNative.shared.addEventListener { topic, payload in
+    print(topic, payload)
+}
+```
+
+`emit` 是 fire-and-forget：没有返回值，监听者抛异常不会回传给 Python。
+需要一个“有结果”的通知时，用 `native.call(topic, ...)`，不要用 `emit`。
+
+### 错误、线程、超时、多会话
+
+| 主题 | 规则 |
+| --- | --- |
+| **线程** | Android/iOS 的 `initialize`/`createSession`/`exec`/`call` 都是阻塞的；Android 不要在主线程，iOS 用后台队列。原生 handler 在 Python 调用线程上执行；Python handler 在 Python 执行/原生 call 线程上执行 |
+| **UI** | Android handler 里用 `Handler(Looper.getMainLooper())`；iOS 用 `DispatchQueue.main.async` |
+| **同一会话** | `exec` 与 `PythonNative.call` 由每会话锁串行；不要在原生 handler 里同步回调同一会话的 `PythonNative.call`（会等自己，Android 会死锁） |
+| **不同会话** | 可以并发；A/B 的 `native.register` 同名 handler 互不覆盖 |
+| **native.call 超时** | Python 的 `timeout` 会转成 `timeoutMs` 传给底层，但 Android/iOS 的 handler 目前**不会**被强制中断；handler 自己保证不长时间阻塞。内置 `http.request` 用 30s/60s 上限 |
+| **exec 超时** | `execBlocking`/`exec` 的 timeout 只是调用方等待上限；Python 线程不会立刻停（尤其 iOS） |
+| **iOS C 回调** | 由 `PythonNative.shared.initialize()` 安装；`PythonPlugin.load`/JS `Python.initialize` 不安装。纯 JS 首次调用 `native.call` 前必须确保 App 调过 |
+| **Web** | Pyodide 没有 `capython.native`/原生桥；`native.call` 不可用 |
+
+### 常见坑（按症状查）
+
+| 症状/报错 | 大概率原因 | 处理 |
+| --- | --- | --- |
+| iOS `unable to resolve module dependency: 'CapacitorPython'` | App target 没有直接链接 product | 按 5.1 在 Frameworks 里加 `CapacitorPython` |
+| iOS `NO_HANDLER: native call handler not set` | 没调用 `PythonNative.shared.initialize()` | App 启动时在后台队列调用；或先调用一次 `Python.nativeDemo()` |
+| Android `NetworkOnMainThreadException` / 卡 UI | 在主线程 `initialize/execBlocking/call` | 放到后台线程/协程 IO |
+| Python `PY_NATIVE_CALL_FAILED: NO_HANDLER` | 原生 `registerHandler` 没注册，或 topic 拼错 | 检查 topic 完全一致；在 Python 调用前注册 |
+| 原生 call 返回 `{ok:false,type:"KeyError",message:"PY_NATIVE_NO_HANDLER"}` | Python 没 `native.register`，或 sessionId 不对 | 在对应会话里注册；确认调用的是同一 sessionId |
+| `SESSION_NOT_FOUND` | 用了已终止/不存在的会话 id | 重新 `createSession`；不要复用旧 id |
+| `native.call` 返回字符串而不是对象 | 原生 handler 返回了非 JSON 字符串 | handler 返回 `JSONObject.toString()`/`JSONSerialization` 的 JSON |
+| 改了 `native.py` 没生效 | 改的是 App 的副本/生成目录，或没重建 | 改插件源文件并重建；iOS 重新 `cap sync`/构建 |
+| iOS 改了 Swift 没生效 | 文件没加入 App target | Xcode File Inspector 勾选 App target membership |
+| 多会话同名 handler 串了 | 旧版本全局注册表 | 当前版本已按会话隔离；确认运行的是最新插件 |
+
+### 落地检查清单
+
+- [ ] 定好 `topic`、payload JSON、result JSON，以及失败时的错误类型；
+- [ ] App 专属代码放在 App 模块；通用功能放在插件模块；
+- [ ] Android 在 `MainActivity`/`Application` 注册 handler；iOS 在 `AppDelegate` 注册并 `initialize()`；
+- [ ] iOS App target 已直接链接 `CapacitorPython` product；
+- [ ] Python 侧 `import capython.native as native` 能成功（`native.platform()` 有值）；
+- [ ] Python → 原生：`native.call(topic, {...})` 能拿到结果；
+- [ ] 原生 → Python：`native.register(name, fn)` 后在**同一会话** `PythonNative.call`；
+- [ ] 事件：`native.emit` → `addNativeListener`/`addEventListener`；
+- [ ] 跑一次 `Python.nativeDemo()` / `--es pyNative 1` 做回归；
+- [ ] 确认没有改 `dist/`、`build/`、`assets/public/` 等生成目录。
 
 ### 自测方法 `nativeDemo`
 
@@ -256,6 +884,9 @@ PythonNative.shared.addEventListener { topic, payload in
 const r = await window.Capacitor.Plugins.Python.nativeDemo();
 ```
 
+> iOS 上 `nativeDemo()` 内部会先调用 `PythonNative.shared.initialize()`，所以它同时验证了
+> C 回调安装；如果只想初始化桥而不跑完整自测，App 直接调用 `PythonNative.shared.initialize()`。
+
 Android 对应的原生 App 示例仍可用：
 `adb shell am start -n com.myapp.testionic/.MainActivity --es pyNative 1`，
 logcat 里看 `PY_NATIVE_RESULT {"ok":true,...}`。
@@ -274,6 +905,10 @@ iOS 原生 CPython 没有 `lib-dynload`，`socket`/`ssl`/`ctypes` 不可用（�
 插件在 `PythonPlugin.load()` 里预注册了一个 **`http.request` 原生 handler**：
 Python 调它，原生用 iOS `URLSession` / Android `HttpURLConnection` 发请求，再把结果返回给 Python。
 这不是新的 JS 插件 API，只是桥上的一个内置 handler。
+
+> **iOS 初始化前提**：`PythonPlugin.load()` 只注册 handler 表；C 回调由
+> `PythonNative.shared.initialize()` 安装。App 首次在 iOS 上使用 `http.request` 前，必须在启动时
+> 调用一次 `PythonNative.initialize()`（或在测试页先跑一次 `Python.nativeDemo()`）；Android 无此额外要求。
 
 ```python
 import json
@@ -303,6 +938,8 @@ print(r["body"][:80])
 - Python 侧不需要 socket；请求/响应都走同进程原生桥；
 - 只允许 `http`/`https`；响应上限 **2MB**；超时最长 **60s**；支持 `headers`、`body`/`bodyBase64`；
 - 测试页：**Python 实验台 → “原生 HTTP（iOS 测试）”** 按钮会填入并运行上面的示例；
+  iOS 首次点击前请确保 App 已初始化原生桥（测试 App 可先在控制台执行一次
+  `await window.Capacitor.Plugins.Python.nativeDemo()`，或在 App 启动时调用 `PythonNative.initialize()`）；
 - CI：Linux 探针跑同样的桥/handler；iOS 探针使用本地 `http://127.0.0.1:18080`
   （避免 CI 出网代理的 TLS 证书校验失败，NSURLError -1200），Android 用 `https://example.com`；
   断言 `PLUGIN_PY_HTTP` / `CHECKS.pythonHttp`。
@@ -315,6 +952,8 @@ print(r["body"][:80])
   iOS 用后台队列。`native.call` 的 timeout 目前是协议参数，原生 handler 应自己保证不长时间阻塞。
 - **iOS 无 `lib-dynload`**：不要在 Python handler 里依赖 `socket`/`ctypes`/`ssl`；
   网络请走内置 `http.request`（URLSession），不要试图在 Python 里 `import socket`。
+- **iOS C 回调初始化顺序**：`PythonNative.shared.initialize()` 必须在 Python 调用原生 handler 之前
+  执行；`PythonPlugin.load`/JS `Python.initialize` 只注册表/启动解释器，不安装 C 回调。
 - **多会话**：handler 按会话隔离；同一会话的 exec/native call 串行。不要在原生 handler 里
   同步回调同一会话的 `PythonNative.call`（会等待自己）。
 - **handler 返回值**：建议返回 JSON 可序列化对象；原生 handler 必须返回 JSON 字符串。
