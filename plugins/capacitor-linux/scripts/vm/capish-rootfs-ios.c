@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,8 +35,11 @@ const char *capish_rootfs_error(void) {
     return g_capish_rootfs_error;
 }
 
-static void set_error(const char *fmt, const char *arg) {
-    snprintf(g_capish_rootfs_error, sizeof(g_capish_rootfs_error), fmt, arg ? arg : "");
+static void set_error(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_capish_rootfs_error, sizeof(g_capish_rootfs_error), fmt, ap);
+    va_end(ap);
 }
 
 /** 循环读满 len 字节（gzread 短读）。 */
