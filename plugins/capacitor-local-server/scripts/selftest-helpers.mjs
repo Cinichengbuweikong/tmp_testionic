@@ -196,6 +196,13 @@ await (async () => {
     assert(router.match('HEAD', '/api/hello') !== null, 'HEAD falls back to GET');
   });
 
+  check('router/head-route', () => {
+    const headOnly = createJsRouter({ 'HEAD /h': () => undefined, 'GET /g': () => undefined });
+    eq(headOnly.match('HEAD', '/h').route, 'HEAD /h', 'HEAD route matches HEAD');
+    eq(headOnly.match('GET', '/h'), null, 'GET must not match a HEAD route');
+    eq(headOnly.match('HEAD', '/g').route, 'GET /g', 'HEAD falls back to GET route');
+  });
+
   check('router/specificity', () => {
     eq(router.match('GET', '/api/users/42').route, 'GET /api/users/:id', 'param beats wildcard');
     eq(router.match('GET', '/api/users/42/posts').route, 'GET /api/users/*', 'wildcard');
@@ -264,6 +271,19 @@ check('response/builders', () => {
   const bin = binaryResponse(new Uint8Array([1, 2, 3]), 'image/png');
   eq(bin.headers['Content-Type'], 'image/png', 'binary type');
   eq(emptyResponse().status, 204, 'empty status');
+});
+
+check('response/content-type-merge', () => {
+  // 用户用小写 / 全大写 Content-Type 覆盖时，结果里只能有一个 Content-Type 键
+  const text = textResponse('x', { headers: { 'content-type': 'text/csv' } });
+  const keys = Object.keys(text.headers).filter((key) => key.toLowerCase() === 'content-type');
+  eq(keys.length, 1, 'only one content-type key');
+  eq(text.headers['content-type'], 'text/csv', 'user override wins');
+
+  const json = jsonResponse({ a: 1 }, { headers: { 'CONTENT-TYPE': 'application/vnd.api+json' } });
+  const jsonKeys = Object.keys(json.headers).filter((key) => key.toLowerCase() === 'content-type');
+  eq(jsonKeys.length, 1, 'json: only one content-type key');
+  eq(json.headers['CONTENT-TYPE'], 'application/vnd.api+json', 'json: user override wins');
 });
 
 check('response/to-options', () => {

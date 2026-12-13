@@ -346,7 +346,7 @@ final class HttpServerCore {
                 throw new ProtocolException(400, "E_BAD_REQUEST", "empty request line");
             }
         }
-        String[] parts = requestLine.split(" ");
+        String[] parts = requestLine.split(" +", 3);
         if (parts.length < 2) {
             throw new ProtocolException(400, "E_BAD_REQUEST", "malformed request line");
         }
@@ -390,9 +390,17 @@ final class HttpServerCore {
             );
         }
 
-        long contentLength = parseLong(headers.get("content-length"), -1);
-        if (contentLength < 0) {
-            contentLength = 0;
+        long contentLength = 0;
+        String rawLength = headers.get("content-length");
+        if (rawLength != null && !rawLength.trim().isEmpty()) {
+            try {
+                contentLength = Long.parseLong(rawLength.trim());
+            } catch (NumberFormatException e) {
+                throw new ProtocolException(400, "E_BAD_REQUEST", "invalid Content-Length");
+            }
+            if (contentLength < 0) {
+                throw new ProtocolException(400, "E_BAD_REQUEST", "invalid Content-Length");
+            }
         }
         if (contentLength > 0 && maxBodyBytes > 0 && contentLength > maxBodyBytes) {
             throw new ProtocolException(
@@ -608,17 +616,6 @@ final class HttpServerCore {
 
     private static boolean isWildcardHost(String host) {
         return "0.0.0.0".equals(host) || "*".equals(host) || "::".equals(host) || "[::]".equals(host);
-    }
-
-    private static long parseLong(String value, long fallback) {
-        if (value == null || value.trim().isEmpty()) {
-            return fallback;
-        }
-        try {
-            return Long.parseLong(value.trim());
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
     }
 
     static void closeQuietly(ServerSocket socket) {

@@ -79,7 +79,7 @@ final class HttpUtil {
         return query;
     }
 
-    /** 把已解码的路径按 `/` 切成非空段。 */
+    /** 把已解码的路径按 `/` 切成非空段（连续 `/` 视作一个，和 iOS 侧一致）。 */
     static String[] segments(String path) {
         if (path == null || path.isEmpty() || "/".equals(path)) {
             return new String[0];
@@ -94,7 +94,14 @@ final class HttpUtil {
         if (trimmed.isEmpty()) {
             return new String[0];
         }
-        return trimmed.split("/");
+        String[] raw = trimmed.split("/", -1);
+        java.util.List<String> parts = new java.util.ArrayList<>(raw.length);
+        for (String part : raw) {
+            if (!part.isEmpty()) {
+                parts.add(part);
+            }
+        }
+        return parts.toArray(new String[0]);
     }
 
     /** 规范化 Origin（小写、去掉结尾 `/`）。 */

@@ -215,7 +215,15 @@ enum HttpUtil {
                 return RangeResult(requested: true, range: nil)
             }
             start = parsedStart
-            end = parts[1].isEmpty ? size - 1 : (Int64(parts[1]) ?? size - 1)
+            if parts[1].isEmpty {
+                end = size - 1
+            } else {
+                // 非数字的 end（例如 bytes=0-abc）必须是 416，不能退化成整文件
+                guard let parsedEnd = Int64(parts[1]) else {
+                    return RangeResult(requested: true, range: nil)
+                }
+                end = parsedEnd
+            }
         }
         guard start >= 0, start < size, end >= start else {
             return RangeResult(requested: true, range: nil)

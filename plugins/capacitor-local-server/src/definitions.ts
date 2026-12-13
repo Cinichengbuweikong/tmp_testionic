@@ -267,7 +267,7 @@ export interface StaticServerInfo {
   accessControl: ResolvedAccessControl;
   /** 已处理请求数。 */
   requests: number;
-  /** 已发送的响应体字节数。 */
+  /** 已发送的响应体字节数（HEAD / 204 / 304 等不发 body 的响应不计）。 */
   bytesServed: number;
   /** 启动时间（epoch ms，未运行为 0）。 */
   startedAt: number;
@@ -528,7 +528,9 @@ export interface RespondToRequestOptions {
    *
    * - 键/值会被校验：**值里不能有 CR/LF**，键只能用 `A-Za-z0-9-_`，否则整次回应失败
    *   （`reason: 'INVALID_HEADER'`，不会写出任何响应，客户端最终会拿到 504）；
+   * - 值建议用字符串；数字/布尔也会被转成字符串（`5` → `"5"`、`true` → `"true"`）；
    * - `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略；
+   * - 同名头（大小写不敏感）只保留最后一个，不会写出重复头；
    * - CORS 头默认由插件按 ACL 追加；自己写同名头会覆盖它（自己负责正确性）。
    */
   headers?: Record<string, string>;
@@ -548,7 +550,6 @@ export interface RespondToRequestResult {
     | 'UNKNOWN_REQUEST'
     | 'TIMED_OUT'
     | 'ALREADY_RESPONDED'
-    | 'SERVER_STOPPED'
     | 'INVALID_BASE64'
     | 'INVALID_STATUS'
     | 'INVALID_HEADER';

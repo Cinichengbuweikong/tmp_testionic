@@ -1,4 +1,5 @@
 import Capacitor
+import CoreFoundation
 import Foundation
 
 /// LocalServer 插件（iOS 侧，jsName = "LocalServer"）。
@@ -145,10 +146,8 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
                 let host = try self.readHost(call)
                 let port = try self.readPort(call)
                 let maxConnections = self.clamp(call.getInt("maxConnections", Self.defaultMaxConnections), 1, 64)
-                var maxBodyBytes = Int64(call.getDouble("maxBodyBytes", Double(Self.defaultMaxBodyBytes)))
-                if maxBodyBytes < 0 {
-                    maxBodyBytes = 0
-                }
+                // JS 可能传非法数字（NaN / Infinity / 1e300）：Int64(Double) 在越界时会 crash，先夹紧
+                let maxBodyBytes = self.safeBodyBytes(call.getDouble("maxBodyBytes", Double(Self.defaultMaxBodyBytes)))
                 var jsTimeoutMs = Int64(call.getInt("jsTimeoutMs", Int(Self.defaultJsTimeoutMs)))
                 if jsTimeoutMs < 1000 {
                     jsTimeoutMs = 1000
@@ -330,7 +329,7 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
         var headers: [String: String] = [:]
         if let object = call.getObject("headers") {
             for (name, rawValue) in object {
-                guard let value = rawValue as? String, validateHeader(name, value) == nil else {
+                guard let value = headerValueString(rawValue), validateHeader(name, value) == nil else {
                     resolveRespond(call, false, "INVALID_HEADER")
                     return
                 }
@@ -524,6 +523,21 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
         return UInt16(port)
     }
 
+    /// 把 JS 给的 `maxBodyBytes`（Double）安全转成 Int64：负数 → 0（不限制），
+    /// NaN / Infinity / 越界 → 回默认值，绝不 crash。
+    private func safeBodyBytes(_ raw: Double) -> Int64 {
+        if !raw.isFinite {
+            return Self.defaultMaxBodyBytes
+        }
+        if raw < 0 {
+            return 0
+        }
+        if raw >= Double(Int64.max / 2) {
+            return Int64.max / 2
+        }
+        return Int64(raw)
+    }
+
     private func readStringArray(_ call: CAPPluginCall, _ key: String) -> [String]? {
         guard let raw = call.getArray(key) else {
             return nil
@@ -540,7 +554,7 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
             return headers
         }
         for (name, rawValue) in object {
-            guard let value = rawValue as? String, validateHeader(name, value) == nil else {
+            guard let value = headerValueString(rawValue), validateHeader(name, value) == nil else {
                 throw LocalServerError(code: "E_INVALID_HEADER", message: "invalid header: \(name)")
             }
             headers[name] = value
@@ -610,6 +624,23 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
             result["reason"] = reason
         }
         call.resolve(result)
+    }
+
+    /// 把 JS 的响应头/配置头值转成字符串。
+    ///
+    /// 与 Android 的 `JSONObject.optString` 行为对齐：字符串原样；数字/布尔也接受
+    /// （`true` → `"true"`、`5` → `"5"`、`5.0` → `"5.0"`），其它类型视为非法。
+    private func headerValueString(_ raw: Any) -> String? {
+        if let text = raw as? String {
+            return text
+        }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return number.boolValue ? "true" : "false"
+            }
+            return number.stringValue
+        }
+        return nil
     }
 
     private func reject(_ call: CAPPluginCall, _ method: String, _ error: Error) {

@@ -59,7 +59,7 @@ final class NativeRoutes {
     private NativeRoutes() {
     }
 
-    /** 插件加载时调用一次；重复的 id / method+path 会直接抛异常（编译期就能发现写错）。 */
+    /** 插件加载时调用一次；重复的 id / method+path 会抛异常，被 `load()` 捕获并记日志（该路由不生效，但不会崩 App）。 */
     static void register(RouteRegistry registry) {
         // ------------------------------------------------------------ 示例 1：健康检查
         registry.addNative(

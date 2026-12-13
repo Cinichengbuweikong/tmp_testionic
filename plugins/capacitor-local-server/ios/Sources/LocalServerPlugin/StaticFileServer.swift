@@ -262,6 +262,11 @@ final class StaticFileServer: HttpServerCore.Observer {
     // MARK: - 文件响应
 
     private func serveFile(_ file: URL, request: HttpRequest, response: HttpResponse) {
+        // 不可读的文件按 404 处理（否则会在已经发出 200 头之后才发现打不开，客户端拿到空响应）
+        guard FileManager.default.isReadableFile(atPath: file.path) else {
+            response.sendError(404, "E_NOT_FOUND", "file is not readable")
+            return
+        }
         let size = HttpUtil.fileSize(file)
         var start: Int64 = 0
         var end: Int64 = size - 1
@@ -311,7 +316,8 @@ final class StaticFileServer: HttpServerCore.Observer {
         if let contents = try? fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
+            // 不要用 .skipsHiddenFiles：那会让 showHidden: true 在 iOS 上失效（Java 端由下面的过滤控制）
+            options: []
         ) {
             entries = contents
         }
@@ -357,7 +363,10 @@ final class StaticFileServer: HttpServerCore.Observer {
     // MARK: - 观测
 
     func onRequestCompleted(request: HttpRequest?, response: HttpResponse, bytesSent: Int64, durationMs: Int64) {
-        if response.status < 400 {
+        // HEAD / 204 / 304 不发送 body，不要把这些响应里"声明长度"算进已服务字节数
+        let bodySent = (request?.isHead == false)
+            && response.status != 204 && response.status != 304 && response.status >= 200
+        if bodySent && response.status < 400 {
             bytesLock.lock()
             _bytesServed += response.bodyLength
             bytesLock.unlock()

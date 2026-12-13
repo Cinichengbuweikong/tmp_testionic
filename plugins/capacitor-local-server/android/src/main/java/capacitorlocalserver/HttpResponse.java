@@ -94,6 +94,17 @@ final class HttpResponse {
         if (name == null || name.isEmpty() || value == null) {
             return this;
         }
+        // 同名（大小写不敏感）替换，避免出现两个 "Content-Type" 之类的重复头
+        String existing = null;
+        for (String key : headers.keySet()) {
+            if (key.equalsIgnoreCase(name)) {
+                existing = key;
+                break;
+            }
+        }
+        if (existing != null) {
+            headers.remove(existing);
+        }
         headers.put(name, value);
         return this;
     }

@@ -168,6 +168,59 @@ function json(response) {
   return JSON.parse(response.body.toString('utf8'));
 }
 
+/**
+ * 带 `Expect: 100-continue` 的原始 POST：先只发请求头，**等服务器回 100** 再发 body。
+ *
+ * 用于验证服务端在收 body 之前先回 `100 Continue`（curl 对大请求体会自动这么做；
+ * 不回的话客户端会白等 ~1s）。用裸 socket 而不是 `http.request`，避免 Node 客户端
+ * 对 100-continue 的自动行为干扰断言。
+ */
+function expectContinueExchange(port, { headerText, body, timeoutMs = 10000 }) {
+  return new Promise((resolve, reject) => {
+    const payload = Buffer.isBuffer(body) ? body : Buffer.from(body);
+    const socket = net.connect(port, '127.0.0.1');
+    const chunks = [];
+    let sawContinue = false;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      reject(new Error(`timeout after ${timeoutMs}ms (sawContinue=${sawContinue})`));
+    }, timeoutMs);
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const text = Buffer.concat(chunks).toString('latin1');
+      const idx = text.lastIndexOf('HTTP/1.1 ');
+      const headEnd = text.indexOf('\r\n\r\n', idx);
+      resolve({
+        continued: sawContinue,
+        status: Number(text.slice(idx + 9, idx + 12)),
+        body: Buffer.from(text.slice(headEnd + 4), 'latin1'),
+      });
+    };
+    socket.on('error', (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+    socket.on('data', (chunk) => {
+      chunks.push(Buffer.from(chunk));
+      const text = Buffer.concat(chunks).toString('latin1');
+      if (!sawContinue && text.includes('HTTP/1.1 100 Continue')) {
+        sawContinue = true;
+        socket.write(payload);
+      }
+    });
+    socket.on('close', finish);
+    // 只发请求头；body 等 100 Continue 到达后再发
+    socket.write(headerText);
+  });
+}
+
 function pattern(size) {
   const bytes = Buffer.alloc(size);
   for (let i = 0; i < size; i += 1) {
@@ -264,6 +317,9 @@ async function runStaticTests() {
     const res = await request(staticPort, { path: '/binary.bin', headers: { Range: 'bytes=999-' } });
     assertEqual(res.status, 416, 'status');
     assertEqual(res.headers['content-range'], 'bytes */512', 'content-range');
+    // 非数字的 end：必须是 416，不能退化成整文件 200/206
+    const badEnd = await request(staticPort, { path: '/binary.bin', headers: { Range: 'bytes=0-abc' } });
+    assertEqual(badEnd.status, 416, 'non-numeric end must be 416');
   });
 
   await check('static/large-file-1mb', async () => {
@@ -425,6 +481,14 @@ async function runApiTests() {
     assertEqual(body.headers['authorization'], `Bearer ${TOKEN}`, 'body.headers.authorization');
   });
 
+  await check('api/duplicate-case-headers', async () => {
+    // JS 同时给了 'Content-Type' 和 'content-type'：服务端只能保留最后一个，不能写两个头
+    const res = await request(apiPort, { path: '/api/js/dup-header', headers: auth });
+    assertEqual(res.status, 200, 'status');
+    assertEqual(res.body.toString('utf8'), 'dup', 'body');
+    assertEqual(res.headers['content-type'], 'application/json', 'content-type must be a single value');
+  });
+
   await check('api/head-only-route', async () => {
     // HEAD-only 路由：HEAD 命中、GET 不命中（405 + Allow: HEAD）
     const head = await request(apiPort, { path: '/api/head-only', method: 'HEAD', headers: auth });
@@ -503,6 +567,21 @@ async function runApiTests() {
     assertEqual(res.body.toString('hex'), payload.toString('hex'), 'bytes');
     assertEqual(res.headers['x-echo-bytes'], String(payload.length), 'x-echo-bytes');
     assertIncludes(res.headers['content-type'], 'application/octet-stream', 'content-type');
+  });
+
+  await check('api/expect-100-continue', async () => {
+    const result = await expectContinueExchange(apiPort, {
+      headerText:
+        'POST /api/js/echo HTTP/1.1\r\n'
+        + 'Host: 127.0.0.1\r\n'
+        + `Authorization: Bearer ${TOKEN}\r\n`
+        + 'Content-Length: 5\r\n'
+        + 'Expect: 100-continue\r\n\r\n',
+      body: 'HELLO',
+    });
+    assertEqual(result.continued, true, 'server must send 100 Continue before the body');
+    assertEqual(result.status, 200, 'status');
+    assertEqual(result.body.toString('utf8'), 'HELLO', 'echoed body');
   });
 
   await check('api/js-timeout-504', async () => {

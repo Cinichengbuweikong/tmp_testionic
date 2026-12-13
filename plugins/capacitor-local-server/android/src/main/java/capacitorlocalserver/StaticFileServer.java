@@ -298,6 +298,11 @@ final class StaticFileServer implements HttpServerCore.Handler, HttpServerCore.O
 
     private void serveFile(File file, HttpRequest request, HttpResponse response) throws IOException {
         long size = file.length();
+        // 不可读的文件按 404 处理（否则会回一个 500 / 半截响应）
+        if (!file.canRead()) {
+            response.sendError(404, "E_NOT_FOUND", "file is not readable");
+            return;
+        }
         String contentType = HttpUtil.mimeType(file.getName());
         long start = 0;
         long end = size - 1;
@@ -395,7 +400,10 @@ final class StaticFileServer implements HttpServerCore.Handler, HttpServerCore.O
 
     @Override
     public void onRequestCompleted(HttpRequest request, HttpResponse response, long bytesSent, long durationMs) {
-        if (response.status() < 400) {
+        // HEAD / 204 / 304 不发送 body，不要把这些响应里"声明长度"算进已服务字节数
+        boolean bodySent = request != null && !request.isHead()
+            && response.status() != 204 && response.status() != 304 && response.status() >= 200;
+        if (bodySent && response.status() < 400) {
             bytesServed.addAndGet(response.bodyLength());
         }
         if (observer == null) {

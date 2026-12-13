@@ -151,7 +151,11 @@ final class HttpServerCore {
             }
         }
         newListener.newConnectionHandler = { [weak self] connection in
-            self?.accept(connection)
+            guard let self = self else {
+                connection.cancel()
+                return
+            }
+            self.accept(connection)
         }
         newListener.start(queue: queue)
 
@@ -383,9 +387,10 @@ private final class HttpConnection {
             return
         }
         finished = true
-        finishLock.unlock()
-        timeoutWork?.cancel()
+        let work = timeoutWork
         timeoutWork = nil
+        finishLock.unlock()
+        work?.cancel()
         connection.cancel()
         core?.unregister(self)
     }
@@ -393,6 +398,7 @@ private final class HttpConnection {
     // MARK: - 超时
 
     private func armTimeout() {
+        finishLock.lock()
         timeoutWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, !self.isFinished else { return }
@@ -403,12 +409,16 @@ private final class HttpConnection {
             self.writeResponse(request: nil, response: response, headOnly: false)
         }
         timeoutWork = work
+        finishLock.unlock()
         queue.asyncAfter(deadline: .now() + HttpServerCore.Limits.receiveTimeout, execute: work)
     }
 
     private func disarmTimeout() {
-        timeoutWork?.cancel()
+        finishLock.lock()
+        let work = timeoutWork
         timeoutWork = nil
+        finishLock.unlock()
+        work?.cancel()
     }
 
     // MARK: - 接收
@@ -470,6 +480,15 @@ private final class HttpConnection {
             } catch {
                 fail(400, "E_BAD_REQUEST", "malformed request")
                 return
+            }
+            // 和 curl 的大请求体兼容：客户端发 Expect: 100-continue 时先回 100，再等 body
+            if bodyExpected > 0,
+               let expect = headers["expect"],
+               expect.lowercased().contains("100-continue") {
+                connection.send(
+                    content: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8),
+                    completion: .contentProcessed { _ in }
+                )
             }
             if Int64(bodyPrefix.count) > Int64(bodyExpected) {
                 bodyData = Data(bodyPrefix.prefix(bodyExpected))

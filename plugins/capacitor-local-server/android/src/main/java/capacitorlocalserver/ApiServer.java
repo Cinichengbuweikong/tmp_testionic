@@ -246,6 +246,7 @@ final class ApiServer implements HttpServerCore.Handler, HttpServerCore.Observer
             bridge.deliver(request.toJsPayload(requestId, jsTimeoutMs));
         } catch (Exception e) {
             broker.complete(requestId, JsRequestBroker.JsResponse.failure("CANCELLED"));
+            broker.discard(requestId);
             report("cannot deliver request to JS", e);
             response.sendError(503, "E_JS_DELIVERY_FAILED", "cannot deliver the request to JS");
             return;
@@ -257,6 +258,7 @@ final class ApiServer implements HttpServerCore.Handler, HttpServerCore.Observer
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             broker.complete(requestId, JsRequestBroker.JsResponse.failure("CANCELLED"));
+            broker.discard(requestId);
             response.sendError(503, "E_SERVER_STOPPED", "server is stopping");
             return;
         }

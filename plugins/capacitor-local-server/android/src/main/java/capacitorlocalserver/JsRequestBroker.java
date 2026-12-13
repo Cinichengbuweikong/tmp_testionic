@@ -76,6 +76,10 @@ final class JsRequestBroker {
     /**
      * 交付 JS 的回应。
      *
+     * **注意：成功后不能立刻从 `pending` 删除**——等待方可能还没执行到 `await()`
+     * （JS 在主线程回得很快时完全可能先发生），删早了会让 `await()` 误判成 `UNKNOWN_REQUEST`
+     * 并回 503。这里只标记 done，由 `await()` 取走后再删。
+     *
      * @return `null` = 成功；否则是失败原因（`UNKNOWN_REQUEST` / `TIMED_OUT` / `ALREADY_RESPONDED`）
      */
     String complete(String requestId, JsResponse response) {
@@ -95,7 +99,6 @@ final class JsRequestBroker {
             }
             entry.signal(response);
         }
-        pending.remove(requestId);
         return null;
     }
 
@@ -111,18 +114,30 @@ final class JsRequestBroker {
         }
         long waitMs = timeoutMs <= 0 ? 30_000L : timeoutMs;
         boolean signaled = entry.latch.await(waitMs, TimeUnit.MILLISECONDS);
+        JsResponse result;
         synchronized (entry) {
             if (entry.done) {
-                return entry.response;
-            }
-            if (!signaled) {
+                result = entry.response;
+            } else if (!signaled) {
                 entry.done = true;
                 pending.remove(requestId);
                 rememberExpired(requestId, "TIMED_OUT");
                 return null;
+            } else {
+                // latch 已被 countDown，但 response 还在写：理论上不会发生（signal 在锁内）
+                result = entry.response == null ? JsResponse.failure("UNKNOWN_REQUEST") : entry.response;
             }
-            // latch 已被 countDown，但 response 还在写：理论上不会发生（signal 在锁内）
-            return entry.response == null ? JsResponse.failure("UNKNOWN_REQUEST") : entry.response;
+        }
+        pending.remove(requestId);
+        // 让"拿到响应之后又重复 respond"能返回 ALREADY_RESPONDED 而不是 UNKNOWN_REQUEST
+        rememberExpired(requestId, "ALREADY_RESPONDED");
+        return result;
+    }
+
+    /** 丢弃一个不会被 `await()` 取走的 pending 项（交付失败 / 线程中断时用，避免泄漏）。 */
+    void discard(String requestId) {
+        if (requestId != null) {
+            pending.remove(requestId);
         }
     }
 

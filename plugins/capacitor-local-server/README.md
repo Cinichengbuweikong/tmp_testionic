@@ -30,6 +30,9 @@
 ## 快速开始
 
 ```bash
+# 插件目录如果是干净 clone / 已清理构建产物，先构建出 dist：
+#   cd plugins/capacitor-local-server && npm install && npm run build
+
 # 作为本地插件使用（本仓库的做法）
 npm install ./plugins/capacitor-local-server
 npx cap sync
@@ -67,6 +70,7 @@ await LocalServer.addListener('requestReceived', async (req) => {
   if (options) await LocalServer.respondToRequest(options);
 });
 
+// 必须先 `addListener` 再启服务
 const api = await LocalServer.startApiServer({
   port: 8081,
   routes: [
@@ -112,8 +116,8 @@ await LocalServer.stopStaticServer();
 
 `HEAD` 是 HTTP 里"和 `GET` 一样、但不要响应体"的方法。插件的处理方式是：
 
-1. **路由匹配时把 `HEAD` 当成 `GET`**：所以 `GET /api/x` 这条路由能响应 `HEAD /api/x`，
-   不需要单独注册 HEAD 路由；
+1. **`HEAD` 请求也会匹配 `GET` 路由**：所以 `GET /api/x` 这条路由能响应 `HEAD /api/x`，
+   不需要单独注册 HEAD 路由（反过来，`HEAD` 路由只匹配 HEAD 请求）；
 2. **处理函数照常执行**（它会算出状态码和 `Content-Length` 等响应头），
 3. **但服务端不发送响应体**（`Content-Length` 仍然是真实长度，客户端可以用来判断资源大小）。
 
@@ -146,6 +150,18 @@ npx cap sync
 - Android：插件模块由 `cap sync` 自动加入 `android/capacitor.settings.gradle`；
 - iOS：`cap sync ios` 会把 `CapacitorLocalServer` 加入 `ios/App/CapApp-SPM/Package.swift`；
 - Web：服务相关方法全部抛 `UNAVAILABLE`（浏览器不能监听端口），纯 JS 工具仍然可用。
+
+**插件自身构建**（把插件目录单独拿走 / 干净 clone 时）：
+
+```bash
+cd capacitor-local-server
+npm install        # 只装 typescript；@capacitor/core 是 peerDependency
+npm run build      # tsc → dist/esm（package.json 的 main/types 指向这里）
+npm run selftest   # 可选：纯 JS 工具单测（24 项，不需要设备）
+```
+
+> `dist/`、`node_modules/`、`android/build/` 都是可重建产物（.gitignore 已忽略）；
+> 换机器后先 `npm install && npm run build`，宿主 App 才能解析到插件入口。
 
 ## API 参考
 
@@ -204,7 +220,7 @@ npx cap sync
 | `maxConnections` | `number` | 并发连接上限 |
 | `accessControl` | `ResolvedAccessControl` | 解析后的 ACL（**token 原文不会回传**，只回传数量） |
 | `requests` | `number` | 已处理请求数（包括失败的） |
-| `bytesServed` | `number` | 已发送的响应体字节数（只统计 <400 的响应） |
+| `bytesServed` | `number` | 已发送的响应体字节数（只统计 <400 的响应；HEAD / 204 / 304 不发 body，不计入） |
 | `startedAt` | `number` | 启动时间（epoch ms；未运行为 `0`） |
 
 #### `stopStaticServer(): Promise<StaticServerInfo>`
@@ -392,6 +408,8 @@ interface RespondToRequestOptions {
   /**
    * 响应头（键大小写不敏感、同名覆盖默认头 / 前面设置的头）。
    * - 键只能用 `A-Za-z0-9-_`，值里不能有 CR/LF，否则整次回应失败（`INVALID_HEADER`）；
+   * - 值建议用字符串；数字/布尔会被转成字符串（`5` → `"5"`、`true` → `"true"`）；
+   * - 同名头（大小写不敏感）只保留最后一个，不会写出重复头；
    * - `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略；
    * - CORS 头默认由插件按 ACL 追加，自己写同名头会覆盖它。
    */
@@ -409,12 +427,14 @@ interface RespondToRequestOptions {
 | --- | --- | --- | --- |
 | `requestId` | `string` | **必填** | 事件里给的 id；缺失 → `reject`（`E_INVALID_REQUEST_ID`） |
 | `status` | `number` | `200` | HTTP 状态码（100–599；越界 → `reason: 'INVALID_STATUS'`） |
-| `headers` | `Record<string,string>` | `{}` | **响应头**：键大小写不敏感、同名覆盖默认头；键/值会校验（见下） |
+| `headers` | `Record<string,string>` | `{}` | **响应头**：键大小写不敏感、同名只保留最后一个；键/值会校验（见下） |
 | `bodyBase64` | `string` | `''` | 响应体，**base64**；文本用 `textToBase64()`，JSON 用 `jsonResponse()` |
 | `contentType` | `string` | — | 便捷字段：等价于 `headers['Content-Type']`（`headers` 里已有则以 headers 为准） |
 
 **响应头校验**：键只能 `A-Za-z0-9-_`；值不能含 `\r` / `\n` / NUL；违规 → 整次回应失败
 （`reason: 'INVALID_HEADER'`，不会写出任何响应，客户端最终拿到 `504 E_JS_TIMEOUT`）。
+值建议用字符串；数字/布尔会被转成字符串（`5` → `"5"`、`true` → `"true"`）。
+同名头（大小写不敏感，例如同时给了 `Content-Type` 和 `content-type`）只保留最后一个。
 `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略。
 
 > 如果你用 `createJsRouter`，它的 `router.respond(req)` 会**直接产出这个参数结构**
@@ -430,10 +450,9 @@ interface RespondToRequestOptions {
 
 | `reason` | 含义 |
 | --- | --- |
-| `UNKNOWN_REQUEST` | `requestId` 不认识（拼错 / 服务重启过 / 早已处理完） |
+| `UNKNOWN_REQUEST` | `requestId` 不认识（拼错 / 服务停止或重启过 / 早已处理完） |
 | `TIMED_OUT` | 该请求已经因为 `jsTimeoutMs` 超时被回了 `504`（现在回应太晚） |
 | `ALREADY_RESPONDED` | 同一个 `requestId` 已经回应过一次 |
-| `SERVER_STOPPED` | 服务已停止 |
 | `INVALID_BASE64` | `bodyBase64` 不是合法 base64（两端都严格校验） |
 | `INVALID_STATUS` | `status` 不在 100–599 |
 | `INVALID_HEADER` | `headers` / `contentType` 非法 |
@@ -686,7 +705,9 @@ static func register(_ registry: RouteRegistry) throws {
 - 处理函数跑在**独立工作线程**（Android：HTTP 工作线程；iOS：全局并发队列），可以放心做阻塞 IO；
 - 处理函数必须写出响应（`send*` 或 `forwardToJs()`），否则服务自动回 `500 E_ROUTE_NO_RESPONSE`；
 - `forwardToJs()` **之前**设置的响应头会保留；JS 回应里的同名头会覆盖它，状态码/响应体以 JS 为准；
-- 原生路由**不能从 JS 删除**，只能开关 —— 要"删掉"就删 `NativeRoutes` 里的注册。
+- 原生路由**不能从 JS 删除**，只能开关 —— 要"删掉"就删 `NativeRoutes` 里的注册；
+- 原生路由写错（重复 id / 非法 path）**不会让插件加载失败或崩 App**：Android 会 `Log.e`、
+  iOS 会 `CAPLog.print` 后继续加载（那条路由不存在，查日志能看到原因）。
 
 ## JS 工具函数
 
@@ -729,7 +750,8 @@ router.match(method, path);      // → { route, method, path, params, handler }
 await router.respond(payload);   // → RespondToRequestOptions | undefined（undefined = 不自动回应）
 ```
 
-- 匹配规则与原生一致；`HEAD` 按 `GET` 匹配；字面量优先于参数、参数优先于通配；
+- 匹配规则与原生一致（`HEAD` 请求也匹配 `GET` 路由；`HEAD` 路由只匹配 HEAD；字面量优先于参数、
+  参数优先于通配）；
 - `respond()` 会把 `payload` 合并上 JS 路由自己解析出的 `params` 再交给 handler；
 - handler 返回 `undefined` / `null` = "我不自动回应"（你可以稍后自己调 `respondToRequest`）。
 
@@ -804,12 +826,17 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 - `Range` 只支持**单段**；非法区间 → `416` + `Content-Range: bytes */<size>`；
 - 隐藏文件（`.` 开头）默认不输出；
 - 路径会解码 + 规范化 + 解析软链，**逃出根目录的一律 404**（`..` 直接 `400 E_BAD_PATH`）；
+  index 文件（`indexFiles`）与 SPA 回退也会做同样的软链包含检查（根目录里指向外部的软链不会被服务），
+  `indexFiles` 只接受纯文件名（含 `/`、`\`、`.`、`..` 的项被忽略）；
 - 响应头：`Content-Type`、`Content-Length`、`Cache-Control`、`Accept-Ranges`、`Last-Modified`；
+- 不可读的文件按 `404` 处理（不会回 500，也不会发一半响应）；
 - 每个连接只处理一个请求（`Connection: close`），但**多个连接并发**处理。
 
 ### 请求体
 
 - 只支持 `Content-Length`；`Transfer-Encoding: chunked` → `411 E_LENGTH_REQUIRED`；
+- `Content-Length` 不是合法非负整数 → `400 E_BAD_REQUEST`（不会当成 0 继续）；
+- 支持 `Expect: 100-continue`：客户端（curl 传大 body 时）先只发头，服务端回 `100 Continue` 后再读 body；
 - 超过 `maxBodyBytes` → `413 E_PAYLOAD_TOO_LARGE`（读 body 之前就拒绝）；
 - **按 `Content-Length` 截断**：客户端多发 / 粘包的字节会被忽略，处理函数拿到的 `body`
   长度永远等于声明的 `Content-Length`（不会把后续请求的字节混进来）；
@@ -849,13 +876,13 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 | `E_INVALID_PORT` | 端口不在 0–65535 |
 | `E_PORT_IN_USE` | 端口被占用（bind 失败） |
 | `E_INVALID_ACCESS_CONTROL` | 例如 `requireToken: true` 但 `tokens` 为空 |
-| `E_INVALID_HEADER` | 启动参数里的 `headers` 键/值非法 |
+| `E_INVALID_HEADER` | 启动参数里的 `headers` 键/值非法；或 `cacheControl` 含 CR/LF |
 | `E_SERVER_NOT_RUNNING` | 调 `addRoute` 时 API 服务没启动 |
 | `E_NOT_FOUND` | `setRouteEnabled` 的 `routeId` 不存在；`startApiServer` 的 `disabledRoutes` 里有未知 id |
 | `E_INVALID_ROUTE_ID` | 缺少 `routeId` |
 | `E_INVALID_REQUEST_ID` | 缺少 `requestId` |
 | `INVALID_ROUTE` | `routes` 数组元素不是对象 |
-| `INVALID_ROUTE_PATH` | 路由 `path` 非法（不以 `/` 开头、`*` 不在最后、参数名不合法、太长） |
+| `INVALID_ROUTE_PATH` | 路由 `path` 非法（不以 `/` 开头、含 `?`/`#`、`*` 不在最后、参数名不合法、太长） |
 | `INVALID_ROUTE_METHOD` | 路由 `method` 不在允许列表 |
 | `DUPLICATE_ROUTE_ID` | 路由 `id` 重复 |
 | `DUPLICATE_ROUTE` | `method + path` 与已有路由完全重复 |
@@ -867,7 +894,7 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 
 | code | HTTP 状态 | 含义 / 客户端怎么处理 |
 | --- | --- | --- |
-| `E_BAD_REQUEST` | 400 | 请求行/请求头/方法格式非法，或请求头在 EOF 前没读完 |
+| `E_BAD_REQUEST` | 400 | 请求行/请求头/方法格式非法、`Content-Length` 非法，或请求头在 EOF 前没读完 |
 | `E_BAD_PATH` | 400 | 路径的百分号编码非法，或含 `..`（路径穿越） |
 | `E_BAD_BODY` | 400 | 请求体没达到 `Content-Length` 就 EOF（客户端提前断开/少发） |
 | `E_HEADERS_TOO_LARGE` | 431 | 请求头行数 / 单行长度 / 总量超限 |
@@ -912,17 +939,17 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 
 | 环境 | App 内探针 | 宿主 HTTP E2E |
 | --- | --- | --- |
-| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | 33/33 | 48/48 |
-| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 33/33 | 48/48 |
-| **iOS 模拟器**（GitHub Actions `ios.yml`：编译 + autotest + 宿主 HTTP E2E） | 33/33 | 48/48 |
+| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | 33/33 | 50/50 |
+| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 33/33 | 50/50 |
+| **iOS 模拟器**（GitHub Actions `ios.yml`：编译 + autotest + 宿主 HTTP E2E） | 33/33 | 50/50 |
 | **Web 浏览器** | 服务方法抛 `UNAVAILABLE`（纯 JS 工具可用） | — |
 
-E2E 覆盖：静态 index / HEAD / Range（含 suffix、416）/ 404 / 路径穿越（原文 + `%2e%2e`）/
+E2E 覆盖：静态 index / HEAD / Range（含 suffix、非数字 end 的 416）/ 404 / 路径穿越（原文 + `%2e%2e`）/
 隐藏文件 / 中文路径 / 1 MiB 文件 SHA-256 / 405 / CORS 放行与拒绝；API 的 token（header + query）/
 Origin 白名单 / 预检（含自定义请求头回显）/ 405+Allow / 禁用路由 / 404 / JS 转发 JSON /
 动态路由 / UTF-8 / 204（含 body 抑制）/ **HEAD-only 路由** / **请求体按 Content-Length 截断** /
-**请求头超限 431** / 请求头与响应头（原生 + JS 双向）/ 256 KiB 二进制回环 / JS 超时 504 /
-411 / 413 / 8 并发。
+**请求头超限 431** / **同名（大小写不同）响应头去重** / **Expect: 100-continue** /
+请求头与响应头（原生 + JS 双向）/ 256 KiB 二进制回环 / JS 超时 504 / 411 / 413 / 8 并发。
 
 ```bash
 # 只测 JS 工具（不需要设备）
@@ -954,3 +981,637 @@ node plugins/capacitor-local-server/scripts/e2e-http.mjs
 | 把目录通过 HTTP 暴露 / 写 API | **本插件** |
 | 大文件高速上传下载（流式、不经桥） | [`capacitor-data-channel`](../capacitor-data-channel/) |
 | 在设备上跑 Linux / Python | [`capacitor-linux`](../capacitor-linux/) / [`capacitor-python`](../capacitor-python/) |
+
+## 使用例
+
+```vue
+<template>
+  <div class="ls">
+    <header class="bar">
+      <h1>本地服务实验台</h1>
+      <router-link class="navlink" to="/">← 首页</router-link>
+      <router-link class="navlink" to="/plugin-test">插件测试</router-link>
+      <span class="chip" :class="staticInfo.running || apiInfo.running ? 'ok' : ''">
+        {{ staticInfo.running ? 'static:' + staticInfo.port : 'static:off' }}
+        ·
+        {{ apiInfo.running ? 'api:' + apiInfo.port : 'api:off' }}
+      </span>
+      <span class="meta">{{ platform }}</span>
+      <span class="spacer" />
+      <button class="btn" :disabled="selftestRunning" @click="runSelfTest">
+        {{ selftestRunning ? '自检中…' : '自检' }}
+      </button>
+      <button class="btn" @click="stopAll">全部停止</button>
+    </header>
+
+    <main class="body">
+      <div v-if="toast" class="toast" :class="toastKind">{{ toast }}</div>
+
+      <section v-if="report" class="card report" :class="report.ok ? 'pass' : 'fail'">
+        <div class="card-head">
+          <strong>{{ report.ok ? 'SELF-TEST PASS' : 'SELF-TEST FAIL' }}</strong>
+          <span class="meta">{{ report.elapsedMs }} ms · {{ report.platform }}</span>
+          <span class="spacer" />
+          <button class="btn" @click="report = null">关闭</button>
+        </div>
+        <ul class="checks">
+          <li v-for="(value, name) in report.checks" :key="name" :class="value ? 'pass' : 'fail'">
+            <span class="mark">{{ value ? '✓' : '✗' }}</span>
+            <span class="name">{{ name }}</span>
+          </li>
+        </ul>
+        <p v-if="report.failed && report.failed.length" class="mono fail-text">
+          failed: {{ report.failed.join(', ') }}
+        </p>
+      </section>
+
+      <div class="grid">
+        <!-- ------------------------------------------------ 静态文件服务 -->
+        <section class="card">
+          <div class="card-head">
+            <strong>静态文件服务</strong>
+            <span class="chip" :class="staticInfo.running ? 'ok' : ''">{{ staticInfo.running ? 'running' : 'stopped' }}</span>
+            <span class="spacer" />
+            <button class="btn" @click="fillAppDir">用 App 目录</button>
+          </div>
+          <label class="field">
+            <span>rootDir（设备绝对路径）</span>
+            <input v-model="staticForm.rootDir" class="input mono" placeholder="/data/user/0/<pkg>/files/..." />
+          </label>
+          <div class="row">
+            <label class="field small">
+              <span>端口</span>
+              <input v-model.number="staticForm.port" class="input" type="number" min="0" max="65535" />
+            </label>
+            <label class="check"><input v-model="staticForm.directoryListing" type="checkbox" /> 目录列表</label>
+            <label class="check"><input v-model="staticForm.spaFallback" type="checkbox" /> SPA 回退</label>
+            <label class="check"><input v-model="staticForm.showHidden" type="checkbox" /> 隐藏文件</label>
+          </div>
+          <label class="field">
+            <span>只允许这些 Origin 访问（逗号分隔；留空 = 允许所有）</span>
+            <input v-model="staticForm.origins" class="input mono" placeholder="http://localhost, capacitor://localhost" />
+          </label>
+          <div class="actions">
+            <button class="btn primary" :disabled="staticBusy" @click="startStatic">启动</button>
+            <button class="btn" :disabled="staticBusy" @click="stopStatic">停止</button>
+          </div>
+          <dl class="info">
+            <div><dt>baseUrl</dt><dd class="mono">{{ staticInfo.baseUrl || '—' }} <a v-if="staticInfo.baseUrl" href="#" @click.prevent="copy(staticInfo.baseUrl)">复制</a></dd></div>
+            <div><dt>rootPath</dt><dd class="mono ellipsis">{{ staticInfo.rootPath || '—' }}</dd></div>
+            <div><dt>请求 / 字节</dt><dd>{{ staticInfo.requests }} / {{ staticInfo.bytesServed }}</dd></div>
+            <div><dt>Range / 缓存</dt><dd>{{ staticInfo.enableRange ? 'on' : 'off' }} · {{ staticInfo.cacheControl }}</dd></div>
+          </dl>
+          <p class="hint">
+            用电脑访问：<code>adb forward tcp:{{ staticInfo.port || 18090 }} tcp:{{ staticInfo.port || 18090 }}</code>
+            然后浏览器打开 <code>http://127.0.0.1:{{ staticInfo.port || 18090 }}/</code>
+          </p>
+        </section>
+
+        <!-- ------------------------------------------------ API 服务 -->
+        <section class="card">
+          <div class="card-head">
+            <strong>API 服务</strong>
+            <span class="chip" :class="apiInfo.running ? 'ok' : ''">{{ apiInfo.running ? 'running' : 'stopped' }}</span>
+            <span class="spacer" />
+            <span class="meta">路由 {{ apiInfo.routeCount }}</span>
+          </div>
+          <div class="row">
+            <label class="field small">
+              <span>端口</span>
+              <input v-model.number="apiForm.port" class="input" type="number" min="0" max="65535" />
+            </label>
+            <label class="field small">
+              <span>JS 超时 (ms)</span>
+              <input v-model.number="apiForm.jsTimeoutMs" class="input" type="number" min="1000" />
+            </label>
+            <label class="field small">
+              <span>请求体上限 (MB)</span>
+              <input v-model.number="apiForm.maxBodyMb" class="input" type="number" min="1" />
+            </label>
+          </div>
+          <div class="row">
+            <label class="check"><input v-model="apiForm.requireToken" type="checkbox" /> 要求 token</label>
+            <label class="field grow">
+              <span>token（逗号分隔）</span>
+              <input v-model="apiForm.tokens" class="input mono" :disabled="!apiForm.requireToken" />
+            </label>
+          </div>
+          <label class="field">
+            <span>只允许这些 Origin（逗号分隔；留空 = 允许所有）</span>
+            <input v-model="apiForm.origins" class="input mono" placeholder="http://localhost" />
+          </label>
+          <div class="actions">
+            <button class="btn primary" :disabled="apiBusy" @click="startApi">启动</button>
+            <button class="btn" :disabled="apiBusy" @click="stopApi">停止</button>
+          </div>
+          <dl class="info">
+            <div><dt>baseUrl</dt><dd class="mono">{{ apiInfo.baseUrl || '—' }} <a v-if="apiInfo.baseUrl" href="#" @click.prevent="copy(apiInfo.baseUrl)">复制</a></dd></div>
+            <div><dt>路由 启用/总</dt><dd>{{ apiInfo.enabledRouteCount }} / {{ apiInfo.routeCount }}（原生 {{ apiInfo.nativeRouteCount }} · JS {{ apiInfo.jsRouteCount }}）</dd></div>
+            <div><dt>请求 / 等 JS</dt><dd>{{ apiInfo.requests }} / {{ apiInfo.pendingJsRequests }}</dd></div>
+            <div><dt>ACL</dt><dd>{{ apiInfo.accessControl && apiInfo.accessControl.requireToken ? 'token' : 'open' }} · {{ (apiInfo.accessControl && apiInfo.accessControl.allowedOrigins || []).join(',') || 'any origin' }}</dd></div>
+          </dl>
+          <p class="hint">
+            示例：<code>curl -H "Authorization: Bearer {{ apiForm.tokens || 'TOKEN' }}" http://127.0.0.1:{{ apiInfo.port || 18091 }}/api/health</code>
+          </p>
+        </section>
+      </div>
+
+      <!-- ------------------------------------------------ 路由表 -->
+      <section class="card">
+        <div class="card-head">
+          <strong>路由（{{ routes.length }}）</strong>
+          <span class="spacer" />
+          <button class="btn" @click="refreshRoutes">刷新</button>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>id</th><th>方法</th><th>路径</th><th>来源</th><th>启用</th><th>请求</th><th>失败</th><th />
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="route in routes" :key="route.id">
+                <td class="mono">{{ route.id }}</td>
+                <td>{{ route.method }}</td>
+                <td class="mono">{{ route.path }}</td>
+                <td><span class="tag" :class="route.source">{{ route.source }}</span></td>
+                <td>
+                  <input type="checkbox" :checked="route.enabled" @change="toggleRoute(route, $event.target.checked)" />
+                </td>
+                <td>{{ route.requests }}</td>
+                <td>{{ route.failures }}</td>
+                <td>
+                  <button v-if="route.source === 'js'" class="link danger" @click="deleteRoute(route)">删除</button>
+                  <span v-else class="meta">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="row add">
+          <select v-model="addForm.method" class="input small">
+            <option v-for="method in methods" :key="method" :value="method">{{ method }}</option>
+          </select>
+          <input v-model="addForm.path" class="input mono grow" placeholder="/api/js/my-route（支持 :param 与结尾 *）" />
+          <input v-model="addForm.id" class="input mono" placeholder="id（可留空）" />
+          <button class="btn" :disabled="!apiInfo.running" @click="addRoute">添加 JS 路由</button>
+        </div>
+        <p class="hint">
+          原生路由（source=native）写在 <code>NativeRoutes.java</code> / <code>NativeRoutes.swift</code>，
+          JS 侧只能开关、不能删除；JS 路由在停服后会被移除。
+        </p>
+      </section>
+
+      <div class="grid">
+        <!-- ------------------------------------------------ 请求日志 -->
+        <section class="card">
+          <div class="card-head">
+            <strong>请求日志（{{ logs.length }}）</strong>
+            <span class="spacer" />
+            <button class="btn" @click="logs = []">清空</button>
+          </div>
+          <ul class="logs">
+            <li v-for="(entry, index) in logs.slice().reverse()" :key="index">
+              <span class="tag" :class="entry.status < 400 ? 'ok' : 'fail'">{{ entry.status }}</span>
+              <span class="mono">{{ entry.method }} {{ entry.path }}</span>
+              <span class="meta">{{ entry.server }}</span>
+              <span v-if="entry.routeId" class="meta">{{ entry.routeId }}</span>
+              <span v-if="entry.forwardedToJs" class="tag js">js</span>
+              <span class="spacer" />
+              <span class="meta">{{ entry.durationMs }}ms · {{ entry.bytes }}B</span>
+            </li>
+            <li v-if="!logs.length" class="meta empty">还没有请求（用 curl 或点上面的「自检」）</li>
+          </ul>
+        </section>
+
+        <!-- ------------------------------------------------ JS 转发示例 -->
+        <section class="card">
+          <div class="card-head">
+            <strong>JS 处理请求</strong>
+            <span class="chip" :class="handlerReady ? 'ok' : ''">{{ handlerReady ? 'listening' : 'off' }}</span>
+          </div>
+          <p class="hint">
+            页面注册了 <code>requestReceived</code> 监听，并用 <code>createJsRouter</code> 处理：
+            <code>GET /api/js/hello</code>、<code>POST /api/js/echo</code>（二进制回环）、
+            <code>GET /api/js/text</code>、<code>GET /api/js/empty</code>。
+          </p>
+          <ul class="logs">
+            <li v-for="(req, index) in forwarded.slice().reverse()" :key="index">
+              <span class="tag js">js</span>
+              <span class="mono">{{ req.method }} {{ req.path }}</span>
+              <span class="meta">{{ req.bodyBytes }}B</span>
+              <span class="spacer" />
+              <span class="meta">{{ req.routeId }}</span>
+            </li>
+            <li v-if="!forwarded.length" class="meta empty">还没有转交给 JS 的请求</li>
+          </ul>
+          <p class="hint">
+            超过 <code>jsTimeoutMs</code> 没回应 → 客户端收到 <code>504 E_JS_TIMEOUT</code>；
+            没有监听者时 → <code>503 E_NO_JS_LISTENER</code>。
+          </p>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="card-head"><strong>怎么用</strong></div>
+        <ol class="steps">
+          <li>给别人用之前，先在 <code>NativeRoutes.java</code> / <code>NativeRoutes.swift</code> 里加原生路由。</li>
+          <li>静态服务只接受<strong>设备上的绝对路径</strong>；选目录请用 <code>capacitor-native-files</code>，把路径传进来。</li>
+          <li>服务只绑 <code>127.0.0.1</code>；要从电脑访问就 <code>adb forward tcp:端口 tcp:端口</code>。
+            需要局域网访问时传 <code>host: '0.0.0.0'</code>（安全后果自负）。</li>
+          <li>转交 JS 的响应体是 <strong>base64</strong>；文本用 <code>textToBase64()</code>，
+            路由表可以用 <code>createJsRouter()</code>。大文件不要走桥，用静态服务或 capacitor-data-channel。</li>
+        </ol>
+      </section>
+    </main>
+  </div>
+</template>
+
+<script>
+import { Capacitor } from '@capacitor/core';
+import {
+  LocalServer,
+  binaryResponse,
+  createJsRouter,
+  emptyResponse,
+  jsonResponse,
+  textResponse,
+  textToBase64,
+} from 'capacitor-local-server';
+import { NativeFiles } from 'capacitor-native-files';
+import { runLocalServerProbe } from '../lib/local-server-selftest';
+
+const METHODS = ['ANY', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+
+function splitList(value) {
+  return String(value || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function emptyStaticInfo() {
+  return {
+    running: false,
+    port: 0,
+    baseUrl: '',
+    rootPath: '',
+    requests: 0,
+    bytesServed: 0,
+    enableRange: true,
+    cacheControl: 'no-store',
+    accessControl: { allowedOrigins: [], requireToken: false },
+  };
+}
+
+function emptyApiInfo() {
+  return {
+    running: false,
+    port: 0,
+    baseUrl: '',
+    routeCount: 0,
+    enabledRouteCount: 0,
+    nativeRouteCount: 0,
+    jsRouteCount: 0,
+    requests: 0,
+    pendingJsRequests: 0,
+    accessControl: { allowedOrigins: [], requireToken: false, tokenCount: 0 },
+  };
+}
+
+export default {
+  name: 'LocalServerPlayground',
+  data() {
+    return {
+      platform: Capacitor.getPlatform(),
+      staticInfo: emptyStaticInfo(),
+      apiInfo: emptyApiInfo(),
+      routes: [],
+      logs: [],
+      forwarded: [],
+      handled: 0,
+      handlerReady: false,
+      methods: METHODS,
+      staticBusy: false,
+      apiBusy: false,
+      selftestRunning: false,
+      report: null,
+      toast: '',
+      toastKind: '',
+      staticForm: {
+        rootDir: '',
+        port: 18090,
+        directoryListing: true,
+        spaFallback: false,
+        showHidden: false,
+        origins: 'http://localhost',
+      },
+      apiForm: {
+        port: 18091,
+        jsTimeoutMs: 30000,
+        maxBodyMb: 32,
+        requireToken: false,
+        tokens: 'demo-token',
+        origins: 'http://localhost',
+      },
+      addForm: { method: 'GET', path: '', id: '' },
+      handles: [],
+      router: null,
+      toastTimer: null,
+    };
+  },
+  computed: {
+    autotest() {
+      return this.$route && this.$route.query && this.$route.query.autotest === '1';
+    },
+  },
+  async mounted() {
+    window.__localServerPlayground = {
+      LocalServer,
+      refresh: () => this.refreshAll(),
+      runSelfTest: () => this.runSelfTest(),
+    };
+    await this.refreshAll();
+    await this.fillAppDir(false);
+    if (this.autotest) {
+      // 自动化：直接跑探针（探针自己注册监听并与 E2E 脚本配合）
+      await this.runSelfTest();
+      return;
+    }
+    await this.registerJsHandler();
+    this.handles.push(
+      await LocalServer.addListener('requestLog', (entry) => {
+        this.logs.push(entry);
+        if (this.logs.length > 200) this.logs.splice(0, this.logs.length - 200);
+        this.loadInfo();
+      }),
+    );
+    this.handles.push(
+      await LocalServer.addListener('stateChanged', (state) => {
+        if (state.staticServer) this.staticInfo = state.staticServer;
+        if (state.apiServer) this.apiInfo = state.apiServer;
+      }),
+    );
+  },
+  beforeDestroy() {
+    this.handles.forEach((handle) => {
+      try {
+        handle.remove();
+      } catch (error) {
+        // 忽略
+      }
+    });
+    this.handles = [];
+  },
+  methods: {
+    notify(message, kind = '') {
+      this.toast = message;
+      this.toastKind = kind;
+      clearTimeout(this.toastTimer);
+      this.toastTimer = setTimeout(() => {
+        this.toast = '';
+      }, 4000);
+    },
+    async loadInfo() {
+      try {
+        this.staticInfo = await LocalServer.getStaticServerInfo();
+        this.apiInfo = await LocalServer.getApiServerInfo();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async refreshAll() {
+      await this.loadInfo();
+      await this.refreshRoutes();
+    },
+    async refreshRoutes() {
+      try {
+        const result = await LocalServer.listRoutes();
+        this.routes = result.routes;
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async fillAppDir(notify = true) {
+      try {
+        const dir = await NativeFiles.getAppDocumentsDir();
+        if (!dir || !dir.path) {
+          throw new Error('无法获取 App 文档目录');
+        }
+        this.staticForm.rootDir = `${dir.path}/local-server-demo`;
+        if (notify) this.notify(`已填入 ${this.staticForm.rootDir}`, 'ok');
+      } catch (error) {
+        if (notify) this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async writeDemoFiles() {
+      const root = this.staticForm.rootDir.trim();
+      if (!root) throw new Error('rootDir 不能为空');
+      const files = [
+        ['index.html', '<!doctype html><meta charset="utf-8"><h1>Hello from capacitor-local-server</h1><p><a href="hello.txt">hello.txt</a></p>'],
+        ['hello.txt', `hello at ${new Date().toISOString()}`],
+        ['sub/index.html', '<h1>sub/index.html</h1>'],
+        ['data.json', JSON.stringify({ ok: true, from: 'static file' }, null, 2)],
+      ];
+      for (const [name, text] of files) {
+        await NativeFiles.writeFile({ path: `${root}/${name}`, base64: textToBase64(text), mode: 'overwrite' });
+      }
+      return files.length;
+    },
+    async startStatic() {
+      this.staticBusy = true;
+      try {
+        const written = await this.writeDemoFiles();
+        const info = await LocalServer.startStaticServer({
+          rootDir: this.staticForm.rootDir.trim(),
+          port: Number(this.staticForm.port) || 0,
+          directoryListing: this.staticForm.directoryListing,
+          spaFallback: this.staticForm.spaFallback,
+          showHidden: this.staticForm.showHidden,
+          accessControl: {
+            allowedOrigins: splitList(this.staticForm.origins),
+          },
+        });
+        this.staticInfo = info;
+        this.notify(`静态服务已启动（写入 ${written} 个示例文件）：${info.baseUrl}`, 'ok');
+        await this.refreshAll();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      } finally {
+        this.staticBusy = false;
+      }
+    },
+    async stopStatic() {
+      this.staticBusy = true;
+      try {
+        this.staticInfo = await LocalServer.stopStaticServer();
+        this.notify('静态服务已停止', 'ok');
+        await this.refreshAll();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      } finally {
+        this.staticBusy = false;
+      }
+    },
+    async startApi() {
+      this.apiBusy = true;
+      try {
+        const info = await LocalServer.startApiServer({
+          port: Number(this.apiForm.port) || 0,
+          jsTimeoutMs: Number(this.apiForm.jsTimeoutMs) || 30000,
+          maxBodyBytes: Math.max(1, Number(this.apiForm.maxBodyMb) || 32) * 1024 * 1024,
+          accessControl: {
+            allowedOrigins: splitList(this.apiForm.origins),
+            requireToken: this.apiForm.requireToken,
+            tokens: splitList(this.apiForm.tokens),
+          },
+        });
+        this.apiInfo = info;
+        this.notify(`API 服务已启动：${info.baseUrl}`, 'ok');
+        await this.refreshAll();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      } finally {
+        this.apiBusy = false;
+      }
+    },
+    async stopApi() {
+      this.apiBusy = true;
+      try {
+        this.apiInfo = await LocalServer.stopApiServer();
+        this.notify('API 服务已停止', 'ok');
+        await this.refreshAll();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      } finally {
+        this.apiBusy = false;
+      }
+    },
+    async stopAll() {
+      try {
+        await LocalServer.stopApiServer();
+        await LocalServer.stopStaticServer();
+        await this.refreshAll();
+        this.notify('两个服务都已停止', 'ok');
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async toggleRoute(route, enabled) {
+      try {
+        await LocalServer.setRouteEnabled({ routeId: route.id, enabled });
+        await this.refreshRoutes();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async deleteRoute(route) {
+      try {
+        const result = await LocalServer.removeRoute({ routeId: route.id });
+        this.notify(result.removed ? `已删除 ${route.id}` : `未删除：${result.reason}`, result.removed ? 'ok' : 'fail');
+        await this.refreshRoutes();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async addRoute() {
+      const path = this.addForm.path.trim();
+      if (!path) {
+        this.notify('路径不能为空', 'fail');
+        return;
+      }
+      try {
+        const route = await LocalServer.addRoute({
+          id: this.addForm.id.trim() || undefined,
+          method: this.addForm.method,
+          path,
+        });
+        this.addForm.path = '';
+        this.addForm.id = '';
+        this.notify(`已添加 ${route.id} → ${route.path}`, 'ok');
+        await this.refreshRoutes();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async registerJsHandler() {
+      this.router = createJsRouter({
+        'GET /api/js/hello': (req) =>
+          jsonResponse({
+            from: 'js',
+            platform: this.platform,
+            method: req.method,
+            path: req.path,
+            query: req.query,
+            routeId: req.routeId,
+            time: new Date().toISOString(),
+          }),
+        'POST /api/js/echo': (req) => {
+          const bytes = Uint8Array.from(atob(req.bodyBase64 || ''), (c) => c.charCodeAt(0));
+          return binaryResponse(bytes, 'application/octet-stream', {
+            headers: { 'X-Echo-Bytes': String(bytes.length) },
+          });
+        },
+        'GET /api/js/text': () => textResponse('你好，本地服务 🚀'),
+        'GET /api/js/empty': () => emptyResponse(204),
+        'GET /api/js/bytes': () => binaryResponse(new Uint8Array(64).map((_, index) => index), 'application/octet-stream'),
+      });
+      this.handles.push(
+        await LocalServer.addListener('requestReceived', async (request) => {
+          this.handled += 1;
+          this.forwarded.push({
+            method: request.method,
+            path: request.path,
+            routeId: request.routeId,
+            bodyBytes: request.bodyBytes,
+          });
+          if (this.forwarded.length > 100) this.forwarded.splice(0, this.forwarded.length - 100);
+          try {
+            const options = await this.router.respond(request);
+            if (options) {
+              await LocalServer.respondToRequest(options);
+            }
+          } catch (error) {
+            this.notify(`JS 处理失败：${String((error && error.message) || error)}`, 'fail');
+          }
+        }),
+      );
+      this.handlerReady = true;
+    },
+    async runSelfTest() {
+      this.selftestRunning = true;
+      try {
+        const probe = await runLocalServerProbe();
+        this.report = probe;
+        window.__LOCAL_SERVER_SELFTEST = probe;
+        this.notify(probe.ok ? '自检通过' : '自检失败，详见报告', probe.ok ? 'ok' : 'fail');
+        await this.refreshAll();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      } finally {
+        this.selftestRunning = false;
+      }
+    },
+    async copy(text) {
+      if (!text) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const area = document.createElement('textarea');
+          area.value = text;
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand('copy');
+          area.remove();
+        }
+        this.notify('已复制', 'ok');
+      } catch (error) {
+        this.notify('复制失败：' + String((error && error.message) || error), 'fail');
+      }
+    },
+  },
+};
+</script>
+```

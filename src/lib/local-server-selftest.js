@@ -175,6 +175,15 @@ export async function runLocalServerProbe(options = {}) {
             },
           },
         ),
+      // 两个只有大小写不同的 Content-Type：服务端必须只保留最后一个
+      'GET /api/js/dup-header': () => ({
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain',
+          'content-type': 'application/json',
+        },
+        body: 'dup',
+      }),
       // 故意不回应：宿主侧应拿到 504 E_JS_TIMEOUT
       'GET /api/js/slow': (req) => {
         slowRequests.push(req.requestId);
@@ -257,6 +266,7 @@ export async function runLocalServerProbe(options = {}) {
     await LocalServer.addRoute({ id: 'e2e-dynamic', method: 'GET', path: '/api/js/dynamic', description: '探针动态路由' });
     await LocalServer.addRoute({ id: 'e2e-head', method: 'HEAD', path: '/api/head-only', description: 'HEAD-only 路由' });
     await LocalServer.addRoute({ id: 'e2e-204', method: 'GET', path: '/api/js/204-body', description: '204 带 body 的协议检查' });
+    await LocalServer.addRoute({ id: 'e2e-dup-header', method: 'GET', path: '/api/js/dup-header', description: '重复响应头检查' });
 
     // ---------------------------------------------------------------- 路由增删边界
     const added = await LocalServer.addRoute({ id: 'e2e-temp', method: 'GET', path: '/api/js/temp' });

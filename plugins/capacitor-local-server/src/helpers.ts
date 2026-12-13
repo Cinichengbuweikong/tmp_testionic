@@ -359,11 +359,24 @@ export interface JsResponseInit {
   headers?: Record<string, string>;
 }
 
+/** 合并 `Content-Type` 与用户 headers：大小写不敏感，用户给的优先（只保留一个 Content-Type 键）。 */
+function withContentType(contentType: string, headers?: Record<string, string>): Record<string, string> {
+  const merged: Record<string, string> = { 'Content-Type': contentType };
+  for (const [key, value] of Object.entries(headers ?? {})) {
+    const existing = Object.keys(merged).find((name) => name.toLowerCase() === key.toLowerCase());
+    if (existing && existing !== key) {
+      delete merged[existing];
+    }
+    merged[key] = String(value);
+  }
+  return merged;
+}
+
 /** JSON 响应（自动 `application/json` + UTF-8）。 */
 export function jsonResponse(body: unknown, init: JsResponseInit = {}): JsRouteResponse {
   return {
     status: init.status ?? 200,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', ...(init.headers ?? {}) },
+    headers: withContentType('application/json; charset=utf-8', init.headers),
     body: JSON.stringify(body),
   };
 }
@@ -372,7 +385,7 @@ export function jsonResponse(body: unknown, init: JsResponseInit = {}): JsRouteR
 export function textResponse(body: string, init: JsResponseInit = {}): JsRouteResponse {
   return {
     status: init.status ?? 200,
-    headers: { 'Content-Type': 'text/plain; charset=utf-8', ...(init.headers ?? {}) },
+    headers: withContentType('text/plain; charset=utf-8', init.headers),
     body,
   };
 }
@@ -385,7 +398,7 @@ export function binaryResponse(
 ): JsRouteResponse {
   return {
     status: init.status ?? 200,
-    headers: { 'Content-Type': contentType, ...(init.headers ?? {}) },
+    headers: withContentType(contentType, init.headers),
     body,
   };
 }

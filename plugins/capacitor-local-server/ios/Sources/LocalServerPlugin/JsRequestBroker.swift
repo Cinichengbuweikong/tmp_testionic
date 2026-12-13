@@ -51,6 +51,10 @@ final class JsRequestBroker {
 
     /// 交付 JS 的回应。
     ///
+    /// **注意：成功后不能立刻从 `pending` 删除**——等待方可能还没执行到 `await()`
+    /// （JS 回得很快时完全可能先发生），删早了会让 `await()` 误判成 `UNKNOWN_REQUEST`
+    /// 并回 503。这里只标记 done，由 `await()` 取走后再删。
+    ///
     /// - Returns: `nil` = 成功；否则是失败原因（`UNKNOWN_REQUEST` / `TIMED_OUT` / `ALREADY_RESPONDED`）
     func complete(_ requestId: String, _ response: JsResponse) -> String? {
         lock.lock()
@@ -65,7 +69,6 @@ final class JsRequestBroker {
         }
         entry.done = true
         entry.response = response
-        pending.removeValue(forKey: requestId)
         lock.unlock()
         entry.semaphore.signal()
         return nil
@@ -87,6 +90,8 @@ final class JsRequestBroker {
         lock.lock()
         if entry.done {
             let response = entry.response
+            pending.removeValue(forKey: requestId)
+            rememberExpiredLocked(requestId, "ALREADY_RESPONDED")
             lock.unlock()
             return response
         }
@@ -99,8 +104,17 @@ final class JsRequestBroker {
         }
         entry.done = true
         pending.removeValue(forKey: requestId)
+        rememberExpiredLocked(requestId, "ALREADY_RESPONDED")
+        let response = entry.response
         lock.unlock()
-        return entry.response ?? JsResponse.failed("UNKNOWN_REQUEST")
+        return response ?? JsResponse.failed("UNKNOWN_REQUEST")
+    }
+
+    /// 丢弃一个不会被 `await()` 取走的 pending 项（避免泄漏）。
+    func discard(_ requestId: String) {
+        lock.lock()
+        pending.removeValue(forKey: requestId)
+        lock.unlock()
     }
 
     /// 让所有正在等待的请求立即拿到失败结果（停服务时调用）。
