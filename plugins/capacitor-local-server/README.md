@@ -137,6 +137,8 @@ await LocalServer.stopStaticServer();
   连接来并发请求，所以不影响正常使用；
 - **转交 JS 的请求会占用一个工作线程**等待回应（`pendingJsRequests` 会显示当前等待数），
   所以 JS 路由的并发度同样受 `maxConnections` 限制；`jsTimeoutMs` 到了就释放并回 `504`；
+- **JS 回应比原生线程进入等待更早也不会丢**：`respondToRequest()` 先到时，响应会保留到
+  等待方取走，不会被误判成"未知请求"（内部竞态已处理；8 并发连续 5 轮实测无 `503`）；
 - 静态文件按 **64 KiB 分块流式发送**，不会把整个文件读进内存；
 - 已实测：8 个并发 `/api/js/hello` 全部 200（Android 真机 / 模拟器 / iOS 模拟器）。
 
@@ -194,7 +196,7 @@ npm run selftest   # 可选：纯 JS 工具单测（24 项，不需要设备）
 | `directoryListing` | `boolean` | `false` | 没有 index 时输出 HTML 目录列表 |
 | `spaFallback` | `boolean` | `false` | 文件不存在时回退到 `<rootDir>/index.html`（单页应用） |
 | `enableRange` | `boolean` | `true` | 支持单段 `Range`（视频拖动进度条 → `206`） |
-| `showHidden` | `boolean` | `false` | 是否输出 `.` 开头的文件/目录 |
+| `showHidden` | `boolean` | `false` | 是否输出 `.` 开头的文件/目录（直接访问与目录列表都生效） |
 | `cacheControl` | `string` | `'no-store'` | 响应头 `Cache-Control` 的值（不能含 CR/LF，否则 `reject` `E_INVALID_HEADER`） |
 | `headers` | `Record<string,string>` | `{}` | 额外的固定响应头（用 `setHeaderIfAbsent` 应用：不会覆盖已设置的同名头） |
 | `maxConnections` | `number` | `16` | 并发连接上限（1–64） |
@@ -215,7 +217,7 @@ npm run selftest   # 可选：纯 JS 工具单测（24 项，不需要设备）
 | `directoryListing` | `boolean` | 是否开启目录列表 |
 | `spaFallback` | `boolean` | 是否开启 SPA 回退 |
 | `enableRange` | `boolean` | 是否支持 Range |
-| `showHidden` | `boolean` | 是否输出隐藏文件 |
+| `showHidden` | `boolean` | 是否输出隐藏文件（直接访问与目录列表） |
 | `cacheControl` | `string` | 生效的 `Cache-Control` |
 | `maxConnections` | `number` | 并发连接上限 |
 | `accessControl` | `ResolvedAccessControl` | 解析后的 ACL（**token 原文不会回传**，只回传数量） |
@@ -826,7 +828,7 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 - 目录请求会自动补 `/`（`302`）；
 - 只支持 `GET` / `HEAD`（其它 → `405` + `Allow: GET, HEAD`）；
 - `Range` 只支持**单段**；非法区间 → `416` + `Content-Range: bytes */<size>`；
-- 隐藏文件（`.` 开头）默认不输出；
+- 隐藏文件（`.` 开头）默认不输出；`showHidden: true` 时直接访问和目录列表都可见；
 - 路径会解码 + 规范化 + 解析软链，**逃出根目录的一律 404**（`..` 直接 `400 E_BAD_PATH`）；
   index 文件（`indexFiles`）与 SPA 回退也会做同样的软链包含检查（根目录里指向外部的软链不会被服务），
   `indexFiles` 只接受纯文件名（含 `/`、`\`、`.`、`..` 的项被忽略）；
@@ -862,7 +864,11 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 - 没有 `requestReceived` 监听者 → `503 E_NO_JS_LISTENER`（不用等 30s）；
 - 超过 `jsTimeoutMs` 没回应 → `504 E_JS_TIMEOUT`；
 - 停服务时还没回应的 → `503 E_SERVER_STOPPED`；
-- 同一个 `requestId` 只能回应一次。
+- 同一个 `requestId` 只能回应一次（第二次 → `reason: 'ALREADY_RESPONDED'`）；
+- **JS 同步/提前回应也是安全的**：即使 `respondToRequest()` 比原生工作线程进入等待更早，
+  响应也会被正确写出（不会偶发 `503`）；
+- `respondToRequest()` 的参数校验（非法 base64 / 状态码 / 头）失败时不会写出响应，
+  客户端最终拿到 `504`。
 
 ## 错误码
 
