@@ -232,7 +232,10 @@ def resolve_debs(lock: dict) -> dict:
     total = 0
     for name in sorted(needed):
         info = index[name]
-        url = "https://packages.termux.dev/apt/termux-main/" + info["Filename"]
+        # 允许用镜像覆盖（packages.termux.dev 在部分网络下很慢）：
+        #   TERMUX_APT_BASE=https://mirrors.bfsu.edu.cn/termux/apt/termux-main/
+        base = os.environ.get("TERMUX_APT_BASE", "https://packages.termux.dev/apt/termux-main/")
+        url = base + info["Filename"]
         expect = info.get("SHA256")
         size = int(info.get("Size", "0") or 0)
         data = fetch(url, cache_name="termux-" + os.path.basename(info["Filename"]),

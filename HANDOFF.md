@@ -1,9 +1,74 @@
 # HANDOFF（最新交接，2026-12-13 21:00 CST）
 
+> **2026-12-13 23:35 追加：正常版 App（含三套运行时）已构建并装到真机 `32e93a6d`。**
+> - APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**102.8 MB**，versionName 1.0，
+>   lastUpdateTime 2026-12-13 23:35:11；Web 资源是**非 autotest** 正常构建。
+> - `capacitor-linux`：仓库里 Android 运行时本来不存在，已用 `plugins/capacitor-linux/scripts/fetch-linux-runtime.py`
+>   生成 `runtime/android/`（**91.8 MB**，gitignored）：kernel 10.6MB / rootfs.cpio 6.1MB /
+>   rootfs.tar 5.2MB / QEMU 29.5MB + 69 个依赖 so（jniLibs 共 65.7MB）。真机验证
+>   `Linux.start()` → `exec('cat /etc/alpine-release; uname -a')` 返回 `3.25.0` / `Linux capinux 7.3.8-0-virt aarch64`。
+> - `capacitor-python`：Chaquopy CPython **3.11.17** 已打进 APK（`assets/chaquopy/*` 48 项）；
+>   真机 `Python.initialize()` → `native/android`，`exec('6*7')` → `"42"`，并成功写文件后用 NativeFiles 读回。
+> - `capacitor-local-server`：真机启动静态 18090 / API 18091，宿主 curl 验证 `hello.txt`、
+>   `/api/health`、`/api/echo` 全部正常；`#/local-server` 页面正常渲染（显示服务运行中）。
+> - 网络备注：packages.termux.dev 当时只有 ~10KB/s，给 fetch 脚本加了 `TERMUX_APT_BASE` 环境变量
+>   （仅覆盖 URL 前缀，默认值不变），用 BFSU 镜像完成下载；该脚本改动未提交。
+> - 收尾：测试用的 18090/18091 已停、`adb forward` 已清；App 留在首页运行。
+
 > **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
 > 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
 > 当前事实：**原生只发原始字节；纯文本由调用方用 `capacitor-linux/utils` 的 `ansiStrip`
 > 自行过滤；xterm 插件用通用 `connect()` 接线**。若与各插件 README 冲突，以本节 + README 为准。
+
+---
+
+## 2026-12-13（晚 4）：全量复审第二轮 → 修 8 个问题（含一个真实竞态）
+
+> 用户要求"全量、仔细、测试视角"再查一遍，三端重新验证。本轮重点是跨端一致性、并发竞态、
+> 协议边角；发现的问题都有真机/模拟器验证，iOS 侧由 CI 验证。
+
+### 1. 本轮发现并修复
+
+| # | 问题 | 修复 |
+| --- | --- | --- |
+| 1 | **JS 转发竞态**（真实偶发 503）：JS 回得很快时，`broker.complete()` 在 HTTP 线程执行 `await()` 之前就把 pending 删掉，`await()` 找不到 → 误判 `UNKNOWN_REQUEST` → 503。8 并发时实际偶发过一次 | `complete()` 只标记 done、**不删除**；由 `await()` 取走后删除；取走后记 `ALREADY_RESPONDED` 供重复回应判断；交付失败/中断路径显式 `discard()` 防泄漏（Java + Swift） |
+| 2 | **Android 响应头大小写重复**：`setHeader` 用大小写敏感的 map，同时写 `Content-Type` 和 `content-type` 会发出两个头 | `setHeader` 大小写不敏感替换（与 iOS 一致）；JS `jsonResponse/textResponse/binaryResponse` 也做同样合并 |
+| 3 | **iOS 目录列表忽略 `showHidden`**：`contentsOfDirectory(.skipsHiddenFiles)` 永远跳过隐藏文件 | 改为列出全部、按 `showHidden` 条件过滤（与 Java 一致） |
+| 4 | **iOS 不可读文件会"空响应"**：200 头已发出后 `FileHandle` 打不开 → 客户端拿到空回复 | 发送前检查可读性，不可读 → `404`（两端都加） |
+| 5 | **iOS 不支持 `Expect: 100-continue`**：curl 大 body 会白等 ~1s | iOS 解析完头先回 `100 Continue` 再读 body（Java 原本支持）；新增裸 socket E2E |
+| 6 | **iOS `Range: bytes=0-abc` 退化成整文件**（`Int64(...) ?? size-1`） | 非数字 end → `416`（与 Java 一致）；E2E 增加断言 |
+| 7 | **iOS `Int64(Double)` 可能 crash**：JS 传 `maxBodyBytes: 1e300/Infinity/NaN` 时 `Int64()` 越界会 fatal | `safeBodyBytes()`：负数→0，非有限/越界→默认值 |
+| 8 | **`Content-Length` 非法时两端行为不一致**：Android 当 0 继续，iOS 400 | Android 也严格 `400 E_BAD_REQUEST`；请求行多空格容错 |
+| 9 | **`bytesServed` 把 HEAD/204/304 的声明长度算进去** | 只统计真正发送 body 的响应 |
+| 10 | **iOS 连接超时/work item 与 `finish()` 跨线程读写**；`newConnectionHandler` 在 self 释放时未取消连接 | `timeoutWork` 全部用 `finishLock` 保护；self 为空时 `connection.cancel()` |
+| 11 | **iOS 头值只接受 String**（数字/布尔会被判 `INVALID_HEADER`），Android 会转字符串 | iOS 用 `headerValueString()`（NSNumber/CFBoolean → 字符串）对齐 |
+
+### 2. 测试变化
+
+- E2E：48 → **50**（`api/duplicate-case-headers`、`api/expect-100-continue`，以及 Range 非数字 end 的 416 断言）；
+- 探针：33 项（不变）；
+- JS 单测：22 → **24**（`router/head-route`、`response/content-type-merge`）。
+
+### 3. 验证（本轮）
+
+| 环境 | 探针 | 宿主 E2E |
+| --- | --- | --- |
+| **Android 真机**（`32e93a6d`） | 33/33 | **50/50 × 5 轮**（修竞态后连续 5 次全绿） |
+| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 33/33 | **50/50 × 2 轮** |
+| **iOS CI**（run **49123430470**，commit `b0c55a2` → success，`LS_E2E\|all checks passed`） | 33/33 | **50/50** |
+
+手动验证：真机上 `showHidden: true + directoryListing: true` 时 `.hidden.txt` 可访问（200）。
+
+### 4. 备注
+
+- 本轮还把 README 的用户追加内容（`## 使用例`）一起提交了（`269b97c`），
+  HANDOFF 仍保持本地未提交；
+- 收尾：README 补记本轮修复的行为承诺（`07c0682` 已推送：JS 提前回应不会 503、
+  `showHidden` 覆盖目录列表、`respondToRequest` 校验失败留给客户端 504）；
+- 插件再次清理（可移动保存）：删 `dist/`（0.1MB）、`node_modules/`（23MB）、
+  `android/build/`（1.2MB），剩 **52 文件 / 0.48MB**；
+- 复查后仍**不改**的：Android `hasListeners` 的 Capacitor 内部 HashMap 竞态（改造成本 >
+  收益，文档继续要求"先 addListener 再启服务"）；1xx 作为最终响应（用户显式给 1xx 才发生）。
 
 ---
 
@@ -41,7 +106,10 @@
 | --- | --- | --- |
 | **Android 真机**（`32e93a6d`） | 33/33 | **48/48** |
 | **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 33/33 | **48/48** |
-| **iOS CI**（run 见下方，commit 见 git log） | 33/33 | **48/48** |
+| **iOS CI**（run **49117761618**，commit `1cd578f` → success，`LS_E2E\|all checks passed`） | 33/33 | **48/48** |
+
+> 小插曲：`Cors.swift` 第一次（和第二次）写入没有落盘，导致 `07d8ba3` 只有调用方改了签名；
+> 推送前核对 `git show --stat` 时发现，补成 `1cd578f`（含 `String(Substring)` 修正）后才让 CI 跑。
 
 ### 4. 评估后不改（记录原因，避免下次重复讨论）
 
@@ -51,6 +119,18 @@
   "先 `addListener` 再启服务"。
 - 响应头 `Server` 在 JS 自己写时会重复一次 —— 无害，不改。
 - 长连接 / gzip / 多段 Range / WebSocket 属于功能扩展，不做（README 已列限制）。
+
+### 5. 收尾（本轮最后，未提交）
+
+- README 按最新实现补齐/纠错：HEAD 语义（含 HEAD-only 路由）、CORS 预检回显自定义头、
+  请求体按 Content-Length 截断、204/304 不发 body、`indexFiles`/`cacheControl` 约束、
+  静态 index/SPA 的软链包含检查、`NativeRoutes` 注册失败只记日志、插件自身构建命令；
+- **用户自己编辑的 README 内容原样保留**：`// 先 addListener 再启服务` 注释和末尾
+  `## 使用例`（完整 `LocalServerPlayground.vue` 源码，634 行）都未改动；
+- 插件已清理，可整体移走：删掉 `dist/`（0.1MB）、`node_modules/`（23MB）、
+  `android/build/`（1.2MB），剩 **52 文件 / 0.46MB**；换机器后
+  `npm install && npm run build` 即可；
+- 本次所有改动（README + HANDOFF）**未提交**（按用户要求）。
 
 ---
 
