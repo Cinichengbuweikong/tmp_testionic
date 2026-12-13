@@ -1605,7 +1605,7 @@ disk 模式：  /init (init-bootstrap.sh)
 | `VITE_AUTOTEST_ONLY=` | 内容 |
 |---|---|
 | `final` | 综合验收：状态/能力、启动、UTF-8、ANSI 跨 chunk、按键字节、apk add、端口转发、中断、stop-during-exec、大输出截断 |
-| `stress` | 压力：20 连发 exec、退出码、stderr 分离、108KB 输出、5 连中断、并发、超时恢复 |
+| `stress` | 压力：20 连发 exec、退出码、stderr/pty 语义、108KB/20k 行输出、5 连中断、并发/单 exec、超时恢复（Android/iOS 都支持） |
 | `disk` | 持久盘模式全量（含老磁盘脚本热修验证） |
 | `modes` | ram / disk 两种模式对照 |
 | `emu` | x86_64 模拟器降级路径 |
@@ -1622,7 +1622,8 @@ disk 模式：  /init (init-bootstrap.sh)
 3. 真机回归：`VITE_AUTOTEST_ONLY=final`（约 5 分钟，含 9MB 大输出那一步）；
 4. 持久盘回归：`=disk`（会验证"老磁盘热修"）；
 5. 压力回归：`=stress`；
-6. iOS：push 触发 CI（`.github/workflows/ios.yml`），看 `PLUGIN_CHECKS` 全 true。
+6. iOS：push 触发 CI（`.github/workflows/ios.yml`），看 `PLUGIN_CHECKS` 全 true；
+   压力测试在 Actions 里手动 Run workflow，`probe` 选 `stress`，看 `PLUGIN_STRESS SUMMARY`/`AUTOTEST_RESULT.ok:true`。
 
 ---
 
@@ -1874,7 +1875,8 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 | Android 真机 `VITE_AUTOTEST_ONLY=stress` | ✅ A 连续 20/20 exec（60.2s）；B 退出码 0/1/42 全对；C stdout/stderr 分离；D `seq 1 20000` = 108,894 字节 / 20,001 行、code 0；E 连续 5/5 次 Ctrl-C 后立即 exec 成功；F 并发两个 exec 都成功；G 3s 超时 `timedOut:true, code:-1`；H 超时后 `RECOVER-6` 恢复；`DONE` |
 | Android 端口转发数据面 | ✅ `start({forwardPorts:'28090:28081'})` 与运行时 `setPortForward` 两种路径都通：客户机 `nc -l -p 28081 -s 0.0.0.0`，宿主 `adb forward` + `curl http://127.0.0.1:28090/` 得到 `PORT_FWD_OK` |
 | Android x86_64 模拟器（Pixel_6，API 36） | ✅ 按设计**不支持**：`getCapabilities.supported:false`、`reasons` 指明无 arm64-v8a；`start()` → `UNSUPPORTED_DEVICE`，不崩溃；autotest `skipped:true` |
-| iOS CI（模拟器，Alpine 3.25） | ✅ run [`49069272169`](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49069272169) 全绿；`CHECKS` 14 项全 true（含 nativeBridge）；宿主侧 curl 端口转发 `PORT_FWD_OK`；使用本轮重建的 CapISH 引擎和提交的 rootfs |
+| iOS CI（模拟器，Alpine 3.25） | ✅ 最新 normal run [`49075729264`](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49075729264) 全绿；`CHECKS` 14 项全 true（含 nativeBridge）；宿主侧 curl 端口转发 `PORT_FWD_OK`；使用同 commit 重建的 CapISH 引擎（ios-ish [`49075751874`](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49075751874)）和提交的 rootfs |
+| iOS CI `probe=stress` | ✅ run [`49076991592`](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49076991592) 全绿；A 20/20 exec（709ms）；B 0/1/42；C pty 合并模式 `merged:true, sep:true`；D 128,894 字节 / 20,001 行、code 0（iSH pty 较慢，超时给 120s）；E 5/5 中断；F iOS 单 exec：第二个正确 `BUSY` 拒绝，随后 `CONC-A`/`CONC-B` 都成功；G `code:-3, timedOut:true` 3.0s；H `RECOVER-6`；`PLUGIN_AUTOTEST_RESULT.ok:true` |
 
 **本轮修复中直接由这些测试暴露/回归的问题**：
 
@@ -1894,10 +1896,16 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 7. Android 干净 `poweroff -f` 曾报 `crashed`；`WRITE_DROPPED` 误报 `WRITE_PARTIAL`；
    stop 在解包阶段是 no-op；旧 waiter 影响新 VM；QEMU stdout 不排空；exec 输出无上限；
    `setApkMirror` 单行 lines 被当成 URL；端口转发回滚失败仍报 active——均已修复。
+8. iOS stress 首跑暴露的是测试脚本语义问题，不是插件回归：`--ln-demo` 的 native demo
+   会和压力 exec 抢单 exec collector（F/G/H 全 `BUSY`）；F 用 Android 的“并发的两个
+   都成功”去要求 iOS 的“单 exec/BUSY 拒绝”；D 的 60s 对 iSH pty 偏紧。探针已按
+   iOS 真实语义修好并重跑全绿；这也是本轮新增 `probe=stress` CI 入口的价值。
 
-> 说明：`stress` 探针的 stderr 分离断言是 Android 文件通道语义；iOS 的 pty 把 stderr
-> 合并进 stdout，因此 iOS 的压力覆盖以 CI 的 Linux 全量探针（含 bulkWrite/interrupt/
-> timeout/大输出）为准；本轮没有单独跑 iOS 的 `stress` 探针。
+> 说明：`stress` 探针已按平台适配：Android 的 stdout/stderr 是独立文件通道，
+> 断言必须分离；iOS 的 pty 合并两路输出，断言按 `merged:true` 验证。iOS 的 F
+> 用例按“单 exec、第二个 BUSY 拒绝、之后恢复”的真实语义测试，不再强行要求并发
+> 两个都成功；iOS stress 也不启动 `--ln-demo`，避免 native demo 与压力用例抢
+> 同一个 exec collector。CI 触发方式：`workflow_dispatch` 选择 `probe=stress`。
 
 ## 12. 与原生代码互相通信
 
