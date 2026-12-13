@@ -1642,12 +1642,13 @@ async function runStressProbe() {
     : cOut.indexOf('ERR') < 0 && cErr.indexOf('ERR') >= 0;
   log('C_streams', { out: cOut, err: cErr, sep: okC, merged: mergedStreams });
 
-  // D) 大输出（~200KB）
-  const rd = await Linux.exec({ command: 'seq 1 20000', timeoutMs: 60000 });
+  // D) 大输出（~200KB）；iSH 的 pty 吞吐明显低于 Android，给 iOS 更长超时
+  const dTimeoutMs = platform === 'ios' ? 120000 : 60000;
+  const rd = await Linux.exec({ command: 'seq 1 20000', timeoutMs: dTimeoutMs });
   const dOut = rd.stdout || '';
   const dLines = dOut.split('\n').length;
   const okD = rd.code === 0 && dLines >= 20001;
-  log('D_large', { len: dOut.length, lines: dLines, code: rd.code, ok: okD });
+  log('D_large', { len: dOut.length, lines: dLines, code: rd.code, ok: okD, timeoutMs: dTimeoutMs });
 
   // E) 连续中断 5 次：每次 sleep + ctrl-C，然后立刻 exec
   let okE = 0;
@@ -1667,18 +1668,42 @@ async function runStressProbe() {
   }
   log('E_interrupts', { ok: okE, total: 5 });
 
-  // F) 并发调用（应被串行化，两个都要成功）
+  // F) 并发调用：Android 串行化两个都成功；iOS 设计上是单 exec，
+  //    第二个应明确 BUSY 而不是排队，随后必须恢复。
   let okF = false;
   try {
-    const [f1, f2] = await Promise.all([
-      Linux.exec({ command: 'echo CONC-A', timeoutMs: 20000 }),
-      Linux.exec({ command: 'echo CONC-B', timeoutMs: 20000 }),
-    ]);
-    okF = (f1.stdout || '').indexOf('CONC-A') >= 0 && (f2.stdout || '').indexOf('CONC-B') >= 0;
-    log('F_concurrent', {
-      a: (f1.stdout || '').trim(), b: (f2.stdout || '').trim(),
-      ok: okF,
-    });
+    if (platform === 'ios') {
+      const f1p = Linux.exec({ command: 'sleep 2; echo CONC-A', timeoutMs: 20000 });
+      await sleep(250);
+      let busy = false;
+      try {
+        await Linux.exec({ command: 'echo CONC-B', timeoutMs: 20000 });
+      } catch (e) {
+        busy = String((e && e.message) || e).indexOf('BUSY') >= 0;
+      }
+      const f1 = await f1p;
+      const f2 = await Linux.exec({ command: 'echo CONC-B', timeoutMs: 20000 });
+      okF = busy
+        && (f1.stdout || '').indexOf('CONC-A') >= 0
+        && (f2.stdout || '').indexOf('CONC-B') >= 0;
+      log('F_concurrent', {
+        mode: 'ios-single-exec',
+        busyRejected: busy,
+        a: (f1.stdout || '').trim(),
+        b: (f2.stdout || '').trim(),
+        ok: okF,
+      });
+    } else {
+      const [f1, f2] = await Promise.all([
+        Linux.exec({ command: 'echo CONC-A', timeoutMs: 20000 }),
+        Linux.exec({ command: 'echo CONC-B', timeoutMs: 20000 }),
+      ]);
+      okF = (f1.stdout || '').indexOf('CONC-A') >= 0 && (f2.stdout || '').indexOf('CONC-B') >= 0;
+      log('F_concurrent', {
+        a: (f1.stdout || '').trim(), b: (f2.stdout || '').trim(),
+        ok: okF,
+      });
+    }
   } catch (e) {
     log('F_concurrent_ERROR', String((e && e.message) || e).slice(0, 120));
   }

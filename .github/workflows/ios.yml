@@ -263,8 +263,13 @@ jobs:
           fi
 
           # --console-pty 会接管 App 的 stdout，Capacitor 把 JS console.log 转发到原生 print
-          export SIMCTL_CHILD_LN_DEMO=1
-          xcrun simctl launch --console-pty "$UDID" com.myapp.testionic --ln-demo > sim-console.log 2>&1 &
+          # stress 不启动 native<->guest demo，避免它和压力 exec 抢同一个单 exec 通道。
+          LN_DEMO_ARG=""
+          if [ "${PROBE_MODE}" != "stress" ]; then
+            export SIMCTL_CHILD_LN_DEMO=1
+            LN_DEMO_ARG="--ln-demo"
+          fi
+          xcrun simctl launch --console-pty "$UDID" com.myapp.testionic $LN_DEMO_ARG > sim-console.log 2>&1 &
           LAUNCH_PID=$!
           set -e
           # 轮询等待 autotest 结果（最长 300s）：Python 用例要编译 ~13MB wasm，慢机器上更久
