@@ -469,10 +469,21 @@ jobs:
             echo "::error::LOCAL_SERVER|静态服务没有在 18090 上就绪（看 PLUGIN_LOCALSERVER / sim-console.log）"
             exit 1
           fi
+          set +e
           node plugins/capacitor-local-server/scripts/e2e-http.mjs \
             --static http://127.0.0.1:18090 \
             --api http://127.0.0.1:18091 \
-            --token ls-e2e-token
+            --token ls-e2e-token > local-server-e2e.log 2>&1
+          e2e_status=$?
+          set -e
+          cat local-server-e2e.log
+          if [ "$e2e_status" -ne 0 ]; then
+            grep -E '✗|LOCAL_SERVER_E2E' local-server-e2e.log | tail -n 20 | sed 's/^ *//' | while IFS= read -r line; do
+              echo "::error::LS_E2E|${line}"
+            done
+            exit 1
+          fi
+          echo "::notice::LS_E2E|all checks passed"
 
       - name: Upload simulator artifacts
         if: always()

@@ -1,6 +1,5 @@
 package capacitorlocalserver;
 
-import android.util.Base64;
 import android.util.Log;
 
 import com.getcapacitor.JSArray;
@@ -378,7 +377,7 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
         byte[] body = new byte[0];
         if (bodyBase64 != null && !bodyBase64.isEmpty()) {
             try {
-                body = Base64.decode(bodyBase64, Base64.DEFAULT);
+                body = Base64Util.decodeStrict(bodyBase64);
             } catch (IllegalArgumentException e) {
                 resolveRespond(call, false, "INVALID_BASE64");
                 return;

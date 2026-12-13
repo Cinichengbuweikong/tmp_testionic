@@ -258,7 +258,7 @@ export async function runLocalServerProbe(options = {}) {
     const unknown = await LocalServer.respondToRequest({ requestId: 'req-does-not-exist', bodyBase64: '' });
     record('respondUnknown', unknown.ok === false && unknown.reason === 'UNKNOWN_REQUEST');
     const badBase64 = await LocalServer.respondToRequest({ requestId: 'req-does-not-exist', bodyBase64: '!!!' });
-    record('respondInvalidBase64', badBase64.ok === false && badBase64.reason === 'UNKNOWN_REQUEST');
+    record('respondInvalidBase64', badBase64.ok === false && badBase64.reason === 'INVALID_BASE64');
     record('eventsRegistered', typeof requestEvents === 'number' && stateEvents >= 2);
 
     // ---------------------------------------------------------------- WebView fetch（信息性）
