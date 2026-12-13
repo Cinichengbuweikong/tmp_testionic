@@ -183,7 +183,7 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
                         }
                         Route route = routes.byId(routeId);
                         if (route == null) {
-                            throw new IllegalArgumentException("NOT_FOUND: disabledRoutes[" + i + "] -> " + routeId);
+                            throw new IllegalArgumentException("E_NOT_FOUND: disabledRoutes[" + i + "] -> " + routeId);
                         }
                         route.setEnabled(false);
                     }

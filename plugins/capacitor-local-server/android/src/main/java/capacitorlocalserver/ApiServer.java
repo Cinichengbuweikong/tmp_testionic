@@ -257,7 +257,7 @@ final class ApiServer implements HttpServerCore.Handler, HttpServerCore.Observer
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             broker.complete(requestId, JsRequestBroker.JsResponse.failure("CANCELLED"));
-            response.sendError(503, "E_SERVER_STOPPING", "server is stopping");
+            response.sendError(503, "E_SERVER_STOPPED", "server is stopping");
             return;
         }
 

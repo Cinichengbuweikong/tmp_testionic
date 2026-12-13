@@ -278,7 +278,7 @@ const handle = await LocalServer.addListener('requestLog', (entry) => {
 
 const { routes, summary } = await LocalServer.listRoutes();
 console.table(routes.map((r) => ({
-  id: r.id, method: r.method, path: r.path,
+  id: r.id, method: r.method, path: r.path,     // path 是"路由路径"，不是请求路径
   source: r.source, enabled: r.enabled,
   requests: r.requests, failures: r.failures,
 })));
@@ -286,6 +286,57 @@ console.table(routes.map((r) => ({
 // 用完记得移除
 await handle.remove();
 ```
+
+## 7.5 请求头 / 响应头
+
+**原生路由**（Android，`NativeRoutes.java`）：
+
+```java
+registry.addNative("headers.demo", "GET", "/api/headers", "读请求头 + 写响应头", (req, res) -> {
+    String tag = req.header("x-client-tag");          // 读（键小写、大小写不敏感）
+    Map<String, String> all = req.headers();           // 全部请求头
+    res.setHeader("X-Response-From", "native");        // 写一个
+    res.setHeader("X-Echo-Tag", tag == null ? "" : tag);
+    res.setHeaders(java.util.Collections.singletonMap("X-All-Count", String.valueOf(all.size())));
+    res.sendJson(Json.object("tag", tag == null ? "" : tag));
+});
+```
+
+**原生路由**（iOS，`NativeRoutes.swift`）：
+
+```swift
+_ = try registry.addNative(id: "headers.demo", method: "GET", path: "/api/headers", detail: "读请求头 + 写响应头") { req, res in
+    let tag = req.header("x-client-tag") ?? ""
+    res.setHeader("X-Response-From", "native")
+    res.setHeader("X-Echo-Tag", tag)
+    _ = res.sendJson(Json.object(["tag": tag, "headers": req.headers]))
+}
+```
+
+**JS 处理**：
+
+```ts
+await LocalServer.addListener('requestReceived', async (req) => {
+  // req.headers 是 Record<string,string>（键小写）
+  await LocalServer.respondToRequest({
+    requestId: req.requestId,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Echo-Tag': req.headers['x-client-tag'] ?? '',
+    },
+    bodyBase64: textToBase64(JSON.stringify({ tag: req.headers['x-client-tag'] ?? '' })),
+  });
+});
+```
+
+```bash
+curl -i -H "X-Client-Tag: abc" http://127.0.0.1:8081/api/headers
+# X-Response-From: native
+# X-Echo-Tag: abc
+```
+
+> 响应头规则：同名覆盖（大小写不敏感）；`Connection` / `Content-Length` / `Transfer-Encoding` /
+> `Date` 由服务端管理（写了会被忽略）；JS 侧的键/值会校验（不能有 CR/LF）。
 
 ## 8. 目录列表 / SPA 回退 / 自定义响应头
 

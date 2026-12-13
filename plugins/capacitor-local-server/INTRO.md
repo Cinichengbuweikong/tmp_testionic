@@ -50,6 +50,10 @@
   特异性排序；`405 + Allow`；禁用即 404；
 - **JS 处理**：`requestReceived` 事件（base64 请求体）+ `respondToRequest`（base64 响应体），
   文本 / 二进制都支持；
+- **请求头 / 响应头**：原生处理函数和 JS 处理函数都能**读请求头**、**写响应头**
+  （键小写、同名覆盖，服务端保留头自动管理）；
+- **并发**：两个服务都**并发**处理多个请求（默认最多 16 个连接，可配 1–64；已实测 8 并发），
+  静态文件按 64 KiB 分块流式发送；
 - **路由管理**：`listRoutes` / `setRouteEnabled` / `addRoute` / `removeRoute`，
   带请求数 / 失败数 / 最近请求时间；
 - **访问控制**：Origin 白名单 + token（header 或 query），CORS 预检自动处理；

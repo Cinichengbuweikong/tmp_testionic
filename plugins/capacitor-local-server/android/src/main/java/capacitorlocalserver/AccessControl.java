@@ -98,7 +98,7 @@ final class AccessControl {
             }
         }
         if (requireToken && tokenSet.isEmpty()) {
-            throw new IllegalArgumentException("INVALID_ACCESS_CONTROL: requireToken needs at least one token");
+            throw new IllegalArgumentException("E_INVALID_ACCESS_CONTROL: requireToken needs at least one token");
         }
         String header = tokenHeader == null || tokenHeader.trim().isEmpty()
             ? DEFAULT_TOKEN_HEADER

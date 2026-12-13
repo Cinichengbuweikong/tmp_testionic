@@ -133,7 +133,12 @@ export interface LocalServerPlugin {
    * 启用 / 禁用某条路由。
    *
    * 被禁用的路由对客户端表现为 `404`（响应体里的 `code` 是 `E_ROUTE_DISABLED`，方便开发排查）。
-   * 状态跨启停保留。
+   *
+   * **状态保留规则**：
+   * - **原生路由**：启用状态**跨服务启停保留**（路由对象一直活在插件实例里）；
+   * - **JS 路由**：`stopApiServer()` 时会被**整体删除**（不是禁用），因此它的启用状态**不会保留**；
+   *   之后重新 `addRoute` / `startApiServer({ routes })` 时，`enabled` 由那次调用重新决定
+   *   （默认 `true`）。
    */
   setRouteEnabled(options: SetRouteEnabledOptions): Promise<RouteInfo>;
 
@@ -233,7 +238,7 @@ export interface StartStaticServerOptions {
   /** 额外的固定响应头（会覆盖同名的默认头）。 */
   headers?: Record<string, string>;
 
-  /** 并发连接上限（默认 16）。 */
+  /** 并发连接上限（1–64，默认 16）。两个服务都会**并发**处理多个连接。 */
   maxConnections?: number;
 
   /** 访问控制；不传 = 允许任何来源。说明见 {@link AccessControlOptions}。 */
@@ -287,10 +292,10 @@ export interface StartApiServerOptions {
   /** 访问控制；不传 = 允许任何来源。 */
   accessControl?: AccessControlOptions;
 
-  /** 单个请求体上限（字节），默认 32 MiB。`0` = 不限制（不推荐）。 */
+  /** 单个请求体上限（字节），默认 32 MiB。`0` = 只受 1 GiB 硬上限约束（不推荐）。 */
   maxBodyBytes?: number;
 
-  /** 并发连接上限（默认 16）。 */
+  /** 并发连接上限（1–64，默认 16）。两个服务都会**并发**处理多个连接。 */
   maxConnections?: number;
 
   /**
@@ -331,15 +336,16 @@ export interface ApiServerInfo {
 /**
  * 简单的访问控制（两个服务通用）。
  *
+ * **ACL 是什么**：Access Control List（访问控制列表），这里就是"谁可以访问这个本地服务"的
+ * 两条简单规则 —— **来源（Origin）白名单** 和 **token**。它不是 OAuth / 用户体系，
+ * 目的是挡住"同一台设备上的其它 App、或局域网里的浏览器随手访问"，够用就好。
+ *
  * 判定顺序（`OPTIONS` 预检除外，它只看来源）：
  * 1. **来源**：配了 `allowedOrigins` 就只放行这些 Origin；请求没有 `Origin` 头时看
  *    `allowMissingOrigin`（默认放行，方便 curl / 原生客户端）；
  * 2. **token**：`requireToken: true` 时必须携带 `tokens` 里的某一个——
  *    从 `tokenHeader`（默认 `authorization`，支持 `Bearer xxx` / `Token xxx` / 裸值）
  *    或 `tokenQueryParam`（默认 `access_token`）读取。
- *
- * 这是**够用就好**的机制，不是 OAuth：目标是挡住"同一个设备上的其它 App / 局域网里的
- * 浏览器随手访问"，而不是公网级鉴权。
  */
 export interface AccessControlOptions {
   /**
@@ -383,7 +389,11 @@ export interface RouteInfo {
   id: string;
   /** `GET` / `POST` / ... / `ANY`。 */
   method: string;
-  /** 路径模式，可能包含 `:param` 或结尾 `*`。 */
+  /**
+   * 路由路径（就是注册时写的 `path`，例如 `/api/users/:id`、`/api/js/*`）。
+   *
+   * 可能包含 `:param`（匹配单段）或结尾 `*`（匹配剩余全部），不是"请求的实际路径"。
+   */
   path: string;
   /** 路由来源：原生代码（`NativeRoutes`）或 JS（`addRoute` / `startApiServer({ routes })`）。 */
   source: 'native' | 'js';
@@ -392,7 +402,7 @@ export interface RouteInfo {
   description: string;
   /** 注册时间（epoch ms；原生路由为插件加载时间）。 */
   createdAt: number;
-  /** 命中次数 / 失败次数 / 最近一次请求时间（epoch ms，0 = 还没有）。 */
+  /** 命中次数 / 失败次数（5xx 响应或转交 JS 超时）/ 最近一次请求时间（epoch ms，0 = 还没有）。 */
   requests: number;
   failures: number;
   lastRequestAt: number;
@@ -460,7 +470,7 @@ export interface JsRequestPayload {
   /** 命中的路由 id。 */
   routeId: string;
 
-  /** 命中的路由路径模式（例如 `/api/users/:id`）。 */
+  /** 命中的路由路径（= `RouteInfo.path`，例如 `/api/users/:id`；不是实际请求路径）。 */
   routePath: string;
 
   /** 请求方法（大写）。 */
@@ -475,16 +485,21 @@ export interface JsRequestPayload {
   /** 查询参数（已 URL 解码；重复键取第一个）。 */
   query: Record<string, string>;
 
-  /** 请求头（键小写）。 */
+  /**
+   * 请求头（**键一律小写**；同名头只保留最后一个）。
+   *
+   * 例：`User-Agent: curl/8` → `{ 'user-agent': 'curl/8' }`。
+   * 回应时想写响应头，用 `respondToRequest({ headers })`（见 {@link RespondToRequestOptions}）。
+   */
   headers: Record<string, string>;
 
-  /** 路径参数（`:param` 命中的部分）。 */
+  /** 路径参数（`:param` 命中的部分，例如 `{ id: '42' }`）。 */
   params: Record<string, string>;
 
-  /** 请求体（base64，可能为空串）。 */
+  /** 请求体（**只包含请求体**，base64 编码；没有请求体时是空串）。字节数见 `bodyBytes`。 */
   bodyBase64: string;
 
-  /** 请求体字节数。 */
+  /** 请求体字节数（= base64 解码后的长度；没有请求体时为 0）。 */
   bodyBytes: number;
 
   /** `Content-Type`（没有则为空串）。 */
@@ -507,7 +522,14 @@ export interface RespondToRequestOptions {
   /** HTTP 状态码，默认 `200`。 */
   status?: number;
 
-  /** 额外响应头；会与默认头合并（同名覆盖）。 */
+  /**
+   * 额外响应头（键大小写不敏感，同名覆盖默认头 / 前面设置的头）。
+   *
+   * - 键/值会被校验：**值里不能有 CR/LF**，键只能用 `A-Za-z0-9-_`，否则整次回应失败
+   *   （`reason: 'INVALID_HEADER'`，不会写出任何响应，客户端最终会拿到 504）；
+   * - `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略；
+   * - CORS 头默认由插件按 ACL 追加；自己写同名头会覆盖它（自己负责正确性）。
+   */
   headers?: Record<string, string>;
 
   /** 响应体（**base64**，省略 = 空响应体）。文本请用 `textToBase64()` / `jsonResponse()`。 */
@@ -521,14 +543,25 @@ export interface RespondToRequestOptions {
 export interface RespondToRequestResult {
   ok: boolean;
   /** `ok: false` 的原因。 */
-  reason?: 'UNKNOWN_REQUEST' | 'TIMED_OUT' | 'SERVER_STOPPED' | 'INVALID_BASE64' | 'INVALID_STATUS' | 'INVALID_HEADER';
+  reason?:
+    | 'UNKNOWN_REQUEST'
+    | 'TIMED_OUT'
+    | 'ALREADY_RESPONDED'
+    | 'SERVER_STOPPED'
+    | 'INVALID_BASE64'
+    | 'INVALID_STATUS'
+    | 'INVALID_HEADER';
 }
 
 // ==================================================================== 事件
 
 /** `requestLog` 事件。 */
 export interface RequestLogEntry {
-  /** `static` 或 `api`。 */
+  /**
+   * 哪个服务处理了这次请求：`static` = 静态文件服务，`api` = API 服务。
+   *
+   * **两个服务都会派发 `requestLog`**（不只是 API 服务）。
+   */
   server: 'static' | 'api';
   method: string;
   path: string;

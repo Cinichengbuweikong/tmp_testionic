@@ -56,8 +56,11 @@ enum NativeRoutes {
             id: "native.health",
             method: "GET",
             path: "/api/health",
-            detail: "健康检查：服务是否活着（原生直接响应）"
+            detail: "健康检查：服务是否活着（原生直接响应 + 写响应头）"
         ) { _, res in
+            // 写响应头：客户端（curl / fetch / JS）都能读到
+            res.setHeader("X-Server-Platform", "ios")
+            res.setHeader("X-Route-Id", "native.health")
             _ = res.sendJson(
                 Json.object([
                     "ok": true,
@@ -124,7 +127,24 @@ enum NativeRoutes {
             )
         }
 
-        // ------------------------------------------------------------ 示例 5：交给 JS 处理（通配）
+        // ------------------------------------------------------------ 示例 5：请求头 / 响应头
+        //
+        // 原生处理函数既能**读请求头**（req.headers / req.header("x-client-tag")），
+        // 也能**写响应头**（res.setHeader / res.setHeaders / res.setHeaderIfAbsent）。
+        _ = try registry.addNative(
+            id: "native.headers",
+            method: "GET",
+            path: "/api/native/headers",
+            detail: "读请求头 + 写响应头（原生）"
+        ) { req, res in
+            let tag = req.header("x-client-tag") ?? ""
+            res.setHeaders(["X-Route-Id": "native.headers"])
+            res.setHeader("X-Response-From", "native")
+            res.setHeader("X-Echo-Tag", tag)
+            _ = res.sendJson(Json.object(["tag": tag, "headers": req.headers]))
+        }
+
+        // ------------------------------------------------------------ 示例 6：交给 JS 处理（通配）
         //
         // 这是"原生路由把请求转交 JS"的演示：所有 /api/js/... 都转交给 WebView 里的
         // requestReceived 监听者处理。JS 侧可以用 createJsRouter 再细分具体路径，

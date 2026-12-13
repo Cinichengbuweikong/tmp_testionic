@@ -156,7 +156,7 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
                 if let routeArray = call.getArray("routes") {
                     for (index, raw) in routeArray.enumerated() {
                         guard let item = raw as? [String: Any] else {
-                            throw LocalServerError(code: "E_INVALID_ROUTE", message: "routes[\(index)] must be an object")
+                            throw LocalServerError(code: "INVALID_ROUTE", message: "routes[\(index)] must be an object")
                         }
                         let route = try self.routes.addJs(
                             id: item["id"] as? String,
@@ -623,7 +623,7 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
             return (Self.codePrefix(routeError.message), routeError.message)
         }
         if let configError = error as? AccessControl.ConfigError {
-            return ("E_INVALID_ACCESS_CONTROL", configError.message)
+            return ("INVALID_ACCESS_CONTROL", configError.message)
         }
         if let serverError = error as? HttpServerCore.ServerError {
             let message = serverError.errorDescription ?? "\(serverError)"
@@ -639,7 +639,7 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
 
     private static func codePrefix(_ message: String) -> String {
         guard let colon = message.firstIndex(of: ":") else {
-            return "E_ROUTE_INVALID"
+            return "INVALID_ROUTE"
         }
         return String(message[..<colon])
     }

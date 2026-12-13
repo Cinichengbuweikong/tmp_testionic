@@ -3,7 +3,9 @@ package capacitorlocalserver;
 import android.os.Process;
 import android.os.SystemClock;
 
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * ============================================================================
@@ -64,8 +66,11 @@ final class NativeRoutes {
             "native.health",
             "GET",
             "/api/health",
-            "健康检查：服务是否活着（原生直接响应）",
-            (req, res) ->
+            "健康检查：服务是否活着（原生直接响应 + 写响应头）",
+            (req, res) -> {
+                // 写响应头：客户端（curl / fetch / JS）都能读到
+                res.setHeader("X-Server-Platform", "android");
+                res.setHeader("X-Route-Id", "native.health");
                 res.sendJson(
                     Json.object(
                         "ok",
@@ -79,7 +84,8 @@ final class NativeRoutes {
                         "now",
                         System.currentTimeMillis()
                     )
-                )
+                );
+            }
         );
 
         // ------------------------------------------------------------ 示例 2：回显请求
@@ -148,7 +154,27 @@ final class NativeRoutes {
                 )
         );
 
-        // ------------------------------------------------------------ 示例 5：交给 JS 处理（通配）
+        // ------------------------------------------------------------ 示例 5：请求头 / 响应头
+        //
+        // 原生处理函数既能**读请求头**（req.headers() / req.header("x-client-tag")），
+        // 也能**写响应头**（res.setHeader / res.setHeaders / res.setHeaderIfAbsent）。
+        registry.addNative(
+            "native.headers",
+            "GET",
+            "/api/native/headers",
+            "读请求头 + 写响应头（原生）",
+            (req, res) -> {
+                String tag = req.header("x-client-tag");
+                Map<String, String> extra = new LinkedHashMap<>();
+                extra.put("X-Route-Id", "native.headers");
+                res.setHeaders(extra);
+                res.setHeader("X-Response-From", "native");
+                res.setHeader("X-Echo-Tag", tag == null ? "" : tag);
+                res.sendJson(Json.object("tag", tag == null ? "" : tag, "headers", req.headers()));
+            }
+        );
+
+        // ------------------------------------------------------------ 示例 6：交给 JS 处理（通配）
         //
         // 这是"原生路由把请求转交 JS"的演示：所有 /api/js/... 都转交给 WebView 里的
         // requestReceived 监听者处理。JS 侧可以用 createJsRouter 再细分具体路径，

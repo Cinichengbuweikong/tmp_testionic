@@ -425,7 +425,16 @@ private final class HttpConnection {
                 self.consume(data)
             }
             if isComplete {
-                self.finish()
+                // 对端半关闭：请求还没收完就回 400（与 Android 端一致）；
+                // 已经交给处理函数（.handling）时**不要**取消连接，否则响应写不回去。
+                switch self.phase {
+                case .headers:
+                    self.fail(400, "E_BAD_REQUEST", "unexpected EOF in request headers")
+                case .body:
+                    self.fail(400, "E_BAD_BODY", "unexpected EOF in request body: \(self.bodyData.count)/\(self.bodyExpected)")
+                case .handling, .done:
+                    break
+                }
                 return
             }
             // 逗号分隔的 if 条件是"并且"，所以这里是 !finished && (headers || body)

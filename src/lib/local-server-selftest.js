@@ -151,6 +151,17 @@ export async function runLocalServerProbe(options = {}) {
         });
       },
       'GET /api/js/dynamic': () => textResponse('dynamic-route-ok'),
+      // 请求头 → 响应头：JS 既能看到请求头，也能写响应头
+      'GET /api/js/headers': (req) =>
+        jsonResponse(
+          { from: 'js', tag: req.headers['x-client-tag'] || '', headers: req.headers },
+          {
+            headers: {
+              'X-Js-Source': 'router',
+              'X-Echo-Tag': req.headers['x-client-tag'] || '',
+            },
+          },
+        ),
       // 故意不回应：宿主侧应拿到 504 E_JS_TIMEOUT
       'GET /api/js/slow': (req) => {
         slowRequests.push(req.requestId);

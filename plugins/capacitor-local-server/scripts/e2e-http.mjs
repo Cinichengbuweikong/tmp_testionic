@@ -324,6 +324,9 @@ async function runApiTests() {
     assertEqual(body.server, 'capacitor-local-server', 'server');
     assert(['android', 'ios'].includes(body.platform), `platform: ${body.platform}`);
     assert(typeof body.uptimeMs === 'number' && body.uptimeMs >= 0, 'uptimeMs');
+    // 原生路由写的响应头
+    assertEqual(res.headers['x-server-platform'], body.platform, 'x-server-platform');
+    assertEqual(res.headers['x-route-id'], 'native.health', 'x-route-id');
   });
 
   await check('api/token-query', async () => {
@@ -387,6 +390,39 @@ async function runApiTests() {
     assertEqual(res.status, 405, 'status');
     assertIncludes(res.headers.allow, 'POST', 'allow');
     assertEqual(json(res).code, 'E_METHOD_NOT_ALLOWED', 'code');
+  });
+
+  await check('api/native-request-response-headers', async () => {
+    const res = await request(apiPort, {
+      path: '/api/native/headers',
+      headers: { ...auth, 'X-Client-Tag': 'native-tag' },
+    });
+    assertEqual(res.status, 200, 'status');
+    // 原生处理函数写的响应头
+    assertEqual(res.headers['x-response-from'], 'native', 'x-response-from');
+    assertEqual(res.headers['x-echo-tag'], 'native-tag', 'x-echo-tag');
+    assertEqual(res.headers['x-route-id'], 'native.headers', 'x-route-id');
+    // 原生处理函数读到的请求头
+    const body = json(res);
+    assertEqual(body.tag, 'native-tag', 'body.tag');
+    assertEqual(body.headers['x-client-tag'], 'native-tag', 'body.headers.x-client-tag');
+    assertEqual(body.headers['authorization'], `Bearer ${TOKEN}`, 'body.headers.authorization');
+  });
+
+  await check('api/js-request-response-headers', async () => {
+    const res = await request(apiPort, {
+      path: '/api/js/headers',
+      headers: { ...auth, 'X-Client-Tag': 'js-tag' },
+    });
+    assertEqual(res.status, 200, 'status');
+    // JS 在 respondToRequest({ headers }) 里写的响应头
+    assertEqual(res.headers['x-js-source'], 'router', 'x-js-source');
+    assertEqual(res.headers['x-echo-tag'], 'js-tag', 'x-echo-tag');
+    // JS 在 requestReceived 载荷里读到的请求头
+    const body = json(res);
+    assertEqual(body.tag, 'js-tag', 'body.tag');
+    assertEqual(body.headers['x-client-tag'], 'js-tag', 'body.headers.x-client-tag');
+    assertEqual(body.headers['authorization'], `Bearer ${TOKEN}`, 'body.headers.authorization');
   });
 
   await check('api/disabled-route', async () => {

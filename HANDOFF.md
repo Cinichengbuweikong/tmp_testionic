@@ -5,7 +5,130 @@
 > 当前事实：**原生只发原始字节；纯文本由调用方用 `capacitor-linux/utils` 的 `ansiStrip`
 > 自行过滤；xterm 插件用通用 `connect()` 接线**。若与各插件 README 冲突，以本节 + README 为准。
 
+---
+
+## 2026-12-13（晚）：新插件 capacitor-local-server（本地 HTTP 服务模板）
+
+> 本节是**最新**交接。代码已 push 到 `origin/main`（`34aa7b0`），本文件只写本地（未提交）。
+> 其它插件本轮没有改动。
+
+### 1. 一句话
+
+新增 `plugins/capacitor-local-server/`（npm `capacitor-local-server`，jsName `LocalServer`，
+11 个方法）：在设备上起**两个独立 HTTP 服务** ——
+**静态文件服务**（把一个绝对路径目录通过 HTTP 暴露）和 **API 服务**
+（路由在原生侧 `NativeRoutes` 扩展，可把请求转交给 WebView JS，响应体 base64）。
+定位是**插件模板**：服务内核 / 协议 / ACL / 错误码 / 测试都已完成，业务路由留给使用者。
+
+### 2. 文件与职责
+
+| 位置 | 作用 |
+| --- | --- |
+| `src/definitions.ts` | 完整 API 契约（11 方法 + 3 事件 + 所有类型/TSDoc） |
+| `src/helpers.ts` | base64、路径匹配（与原生同一套规则）、`createJsRouter`、响应构造 |
+| `android/.../HttpServerCore.java` | `ServerSocket` + 线程池 + 请求解析 / 响应写出 |
+| `android/.../StaticFileServer.java` / `ApiServer.java` | 两个服务（路由/ACL/CORS/日志） |
+| `android/.../RouteRegistry.java` / `Route.java` / `AccessControl.java` / `JsRequestBroker.java` | 路由表 / 路由 / ACL / 原生↔JS 等待 |
+| `android/.../NativeRoutes.java` | **模板扩展点**（5 条示例路由，含 `forwardToJs`） |
+| `ios/Sources/LocalServerPlugin/*.swift` | 与 Java 一一对应的 Swift 实现（`NWListener`/`NWConnection`） |
+| `ios/.../NativeRoutes.swift` | **模板扩展点**（与 Java 侧路由保持一致） |
+| `scripts/e2e-http.mjs` | 宿主侧 HTTP E2E（41 项；真机/模拟器/CI 共用） |
+| `scripts/selftest-helpers.mjs` | JS 工具单测（22 项，Node 直接跑 `.ts`） |
+| `src/lib/local-server-selftest.js` | App 内探针（32 项，结束时**故意不停止**服务，留给宿主 E2E） |
+| `src/views/LocalServerPlayground.vue` | 测试页 `/#/local-server` |
+| `.github/workflows/ios.yml` | 新增 "Local server HTTP E2E" 步骤（宿主 curl/node 直连模拟器里的 App） |
+
+### 3. 关键设计
+
+- 两个服务各持有一个 `HttpServerCore` 实例，完全独立（端口由调用方保证不同）；
+- 路由匹配：`:param` 匹配单段、结尾 `*` 通配、特异性 = `字面量×2 + 参数段`，同分取先注册；
+  路径匹配但方法不匹配 → `405 + Allow`；禁用 → `404 E_ROUTE_DISABLED`；
+- 转交 JS：工作线程 `notifyListeners("requestReceived")` → JS `respondToRequest`
+  → `CountDownLatch` / `DispatchSemaphore` 唤醒 → 写回响应；
+  无监听 → `503 E_NO_JS_LISTENER`，超时 → `504 E_JS_TIMEOUT`，停服 → `503 E_SERVER_STOPPED`；
+- 响应体 base64，**不设上限**（256 KiB 二进制回环实测；1 MiB 静态文件校验），
+  文档明确提醒不要用它搬大文件；
+- ACL：Origin 白名单 + token（header / query），顺序 origin → token → 路由，预检免 token；
+- 默认只绑 `127.0.0.1`；`host:'0.0.0.0'` 才对外（iOS 需要 `NSLocalNetworkUsageDescription`）；
+- 两端的错误码 / 匹配规则 / 超时语义完全对齐（`npm run audit:plugins` 无告警）。
+
+### 4. 测试结果（三端全绿）
+
+| 环境 | App 内探针 | 宿主 HTTP E2E |
+| --- | --- | --- |
+| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | **32/32** | **41/41** |
+| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | **32/32** | **41/41** |
+| **iOS 模拟器**（GitHub Actions `ios.yml` run **`49090725866`** → **success**） | **32/32**（`PLUGIN_LOCALSERVER`） | **41/41**（`LOCAL_SERVER_E2E`） |
+
+E2E 覆盖：静态 index / HEAD / Range（含 suffix、416）/ 404 / 路径穿越（原文 + `%2e%2e`）/
+隐藏文件 / 中文路径 / 1 MiB 文件 SHA-256 / 405 / CORS 放行与拒绝；API 的 token（header + query）/
+Origin 白名单 / 预检 / 405+Allow / 禁用路由 / 404 / JS 转发 JSON / 动态路由 / UTF-8 / 204 /
+**256 KiB 二进制回环** / JS 超时 504 / 411 / 413 / 8 并发。
+
+复现命令：
+
+```powershell
+# 1) 构建插件 + web（autotest 模式）+ 装到设备
+npm run build:plugins
+$env:VITE_AUTOTEST='1'; $env:VITE_AUTOTEST_ONLY='localserver'; npx vite build
+npx cap sync android
+cd android; $env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr'
+.\gradlew.bat assembleDebug --console=plain
+adb -s 32e93a6d install -r app/build/outputs/apk/debug/app-debug.apk
+
+# 2) 等 App 里探针跑完（PLUGIN_LOCALSERVER / window.__pluginTestResult.ok===true）后：
+adb -s 32e93a6d forward tcp:18090 tcp:18090
+adb -s 32e93a6d forward tcp:18091 tcp:18091
+node plugins/capacitor-local-server/scripts/e2e-http.mjs
+
+# 3) 纯 JS 工具自测（不需要设备）
+cd plugins/capacitor-local-server; npm run selftest
+```
+
+CI 里 `ios.yml` 的流程：`VITE_AUTOTEST_ONLY=linux` → App 启动后先跑 local-server 探针
+（把服务留在 18090/18091）→ 再跑 Linux 探针 → 步骤 17 从宿主跑 `e2e-http.mjs`
+（iOS 模拟器与宿主共享 loopback，所以能直连）。
+
+### 5. 本轮踩过的坑（下次别再踩）
+
+1. **WebView 自己的 origin 必须进 ACL**：页面里 `fetch('http://127.0.0.1:...')` 如果
+   `allowedOrigins` 不含 `https://localhost`（Android）/ `capacitor://localhost`（iOS），
+   浏览器只会报 `Failed to fetch`（真实原因是 403）。探针白名单已包含这四个。
+2. **`startStaticServer` / `startApiServer` 是幂等的**：服务已运行就直接返回现有信息，
+   所以"非法参数必须被拒绝"的检查必须在启动**之前**做（探针第一版就踩了这个）。
+3. **Android 的 `Base64.decode` 很宽松**（`"!!!"` → 空内容），iOS 的 `Data(base64Encoded:)` 严格
+   → 同一个非法请求两端结果不同。现在 Android 走 `Base64Util.decodeStrict`，两端都回
+   `INVALID_BASE64`。
+4. **iOS 的 internal 协议 witness 不能声明 `public`**：`ApiServer.JsBridge` / `Observer`、
+   `StaticFileServer.Observer` 都是 internal，第一次 CI 编译就挂在
+   `public func onRequestLog(_ entry: ServerLog)`（`method cannot be declared public ...`）。
+5. **模拟器/真机都很慢**：宿主 E2E 之前必须轮询 `/hello.txt` 直到 200（CI 步骤已实现），
+   否则会 `socket hang up`。
+6. **Swift 单表达式闭包返回 `ApiResponse`** 时不要赌类型推断 —— `NativeRoutes` 里统一写
+   `_ = res.sendJson(...)`。
+7. `indexFiles` 命中目录时不能当文件服务（已加 `!isDirectory` 判断）。
+
+### 6. 已知边界 / 下一步
+
+- **iOS 真机未回归**（CI 只跑模拟器）；`host:'0.0.0.0'` 在 iOS 上还需要
+  `NSLocalNetworkUsageDescription` 才会弹本地网络权限；
+- HTTP/1.1 **keep-alive 未实现**（每连接一个请求，`Connection: close`）；
+- 只支持**单段 Range**；无 gzip；无 WebSocket / HTTP/2（要的话扩展 `HttpServerCore`，两端各一份）；
+- 请求体必须带 `Content-Length`（chunked → 411）；`maxBodyBytes=0` 也有 1 GiB 硬上限；
+- **Activity / bridge 重建**会丢 JS 路由、原生路由启用状态回默认（插件实例随 bridge 重建）；
+- 后台时 WebView 挂起 → 转交 JS 的请求会超时；iOS 进程挂起后端口不可用。
+
+### 7. 页面与调试入口
+
+- 测试页：`#/local-server`（启停 / 路由表开关 / 动态增删 / 请求日志 / JS 转发列表 / 自检）；
+- `window.__localServer = { LocalServer, runLocalServerProbe, stopLocalServerProbe }`
+  （`PluginTestView` 里注册，CDP 可直接驱动）；
+- `window.__localServerPlayground`（测试页里注册）。
+
+---
+
 ## 2026-12-13：capacitor-linux 收尾 / 清理 / 当前交接
+
 
 > 本节是本次会话的最新状态；下面的 2026-12-10、12-05、12-02 等都是历史记录。
 > **本次 HANDOFF 更新没有提交 GitHub**（用户要求只写本地交接）；代码已经直接 push 到

@@ -274,12 +274,13 @@ final class HttpServerCore {
         HttpRequest request = null;
         HttpResponse response = new HttpResponse();
         long bytesSent = 0;
+        OutputStream out = null;
         openSockets.add(socket);
         try {
             socket.setSoTimeout(READ_TIMEOUT_MS);
             socket.setTcpNoDelay(true);
             InputStream in = new BufferedInputStream(socket.getInputStream(), 16 * 1024);
-            OutputStream out = new BufferedOutputStream(socket.getOutputStream(), 32 * 1024);
+            out = new BufferedOutputStream(socket.getOutputStream(), 32 * 1024);
             try {
                 request = readRequest(in, out, socket);
             } catch (ProtocolException e) {
@@ -301,6 +302,15 @@ final class HttpServerCore {
             }
             bytesSent = writeResponse(out, request, response);
         } catch (SocketTimeoutException e) {
+            // 读请求超时：尽量回一个 408（和 iOS 端一致），再关闭连接
+            if (out != null && !response.isSent()) {
+                try {
+                    response.sendError(408, "E_REQUEST_TIMEOUT", "request timed out");
+                    bytesSent = writeResponse(out, null, response);
+                } catch (IOException ignored) {
+                    // 对端已断开
+                }
+            }
             reportError("read timeout", e);
         } catch (IOException e) {
             if (isPeerDisconnect(e)) {

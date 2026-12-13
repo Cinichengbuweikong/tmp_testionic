@@ -1,30 +1,31 @@
 # capacitor-local-server
 
-在设备上启动**两个独立的 HTTP 服务**，并把它做成一个**可以继续扩展的插件模板**：
+在设备上启动**两个独立的 HTTP 服务**，并把插件做成一个**可以继续扩展的模板**：
 
 | 服务 | 启动方法 | 能力 |
 | --- | --- | --- |
-| **静态文件服务** | `startStaticServer` | 把设备上的**绝对路径目录**通过 HTTP 暴露（index / Range / 目录列表 / SPA 回退） |
-| **API 服务** | `startApiServer` | 原生路由 + 把请求**转交给 WebView 里的 JS** 处理（base64 响应体） |
+| **静态文件服务** | `startStaticServer` | 把设备上的**绝对路径目录**通过 HTTP 暴露（index / 目录列表 / SPA 回退 / Range） |
+| **API 服务** | `startApiServer` | **原生路由** + 把请求**转交给 WebView 里的 JS** 处理（base64 请求/响应体） |
 
-两个服务可以**分别启停、同时运行**（端口由调用方保证不同），默认只监听 `127.0.0.1`。
+两个服务可以**分别启停、同时运行**（端口由调用方保证不同），默认只监听 `127.0.0.1`，
+都会**并发**处理多个请求，都能读请求头 / 写响应头。
 
 > 📖 先看"这个插件能干什么、适不适合我"：[插件介绍（INTRO.md）](INTRO.md)
-> 🧩 想要可复制粘贴的完整代码：[使用示例（EXAMPLES.md）](EXAMPLES.md)
+> 🧩 可复制粘贴的完整代码：[使用示例（EXAMPLES.md）](EXAMPLES.md)
+
+**对外 API**：11 个插件方法 + 3 个事件（见 [API 参考](#api-参考)）。
 
 ## 这是一个"模板"插件
 
-本插件**不是**一个开箱即用的成品 API，而是给你/你的 AI 一个**已经跑通的骨架**：
+本插件**不是**开箱即用的成品 API，而是给你/你的 AI 一个**已经跑通的骨架**：
 
 - **服务内核**（HTTP 解析、连接管理、CORS、ACL、日志、错误码）已经写好；
-- **静态服务**已经完整可用，直接传目录就能跑；
+- **静态服务**完整可用，传目录就能跑；
 - **API 路由**由你在原生侧继续添加 —— 入口文件：
   - Android：`android/src/main/java/capacitorlocalserver/NativeRoutes.java`
   - iOS：`ios/Sources/LocalServerPlugin/NativeRoutes.swift`
-  - 两个文件里都有示例路由和逐步注释（原生直接响应 / 原生判断后转交 JS）；
+  - 两个文件里都有示例路由（原生直接响应 / 原生判断后转交 JS / 读请求头 + 写响应头）；
 - JS 侧可以启停服务、开关路由、动态增删**只转发给 JS** 的路由、查看路由表与统计。
-
-也就是说：**插件本体提供"平台能力"，你的业务接口写在模板留出的位置**。
 
 ## 快速开始
 
@@ -35,7 +36,13 @@ npx cap sync
 ```
 
 ```ts
-import { LocalServer, createJsRouter, jsonResponse, textToBase64, base64ToText } from 'capacitor-local-server';
+import {
+  LocalServer,
+  createJsRouter,
+  jsonResponse,
+  textToBase64,
+  base64ToText,
+} from 'capacitor-local-server';
 
 // ---------------------------------------------------------------- 静态服务
 const stat = await LocalServer.startStaticServer({
@@ -43,44 +50,117 @@ const stat = await LocalServer.startStaticServer({
   port: 8080,
 });
 console.log(stat.baseUrl); // http://127.0.0.1:8080
-// 电脑上访问：adb forward tcp:8080 tcp:8080 && 浏览器打开 http://127.0.0.1:8080/
 
 // ---------------------------------------------------------------- API 服务
-// 1) 先注册 JS 处理函数（必须在请求到达之前）
 const router = createJsRouter({
   'GET /api/js/hello': (req) => jsonResponse({ ok: true, path: req.path }),
-  'POST /api/js/echo': (req) =>
-    jsonResponse({ echo: base64ToText(req.bodyBase64) }),
+  'GET /api/js/headers': (req) =>
+    jsonResponse(
+      { tag: req.headers['x-client-tag'] ?? '' },        // 读请求头（键小写）
+      { headers: { 'X-Js-Source': 'router' } },          // 写响应头
+    ),
+  'POST /api/js/echo': (req) => jsonResponse({ echo: base64ToText(req.bodyBase64) }),
 });
-const handle = await LocalServer.addListener('requestReceived', async (req) => {
+
+await LocalServer.addListener('requestReceived', async (req) => {
   const options = await router.respond(req);
   if (options) await LocalServer.respondToRequest(options);
 });
 
-// 2) 启动服务（原生路由 + 一条 JS 路由）
 const api = await LocalServer.startApiServer({
   port: 8081,
-  routes: [{ id: 'hello', method: 'GET', path: '/api/js/hello' }],
-  accessControl: { allowedOrigins: ['https://localhost'], requireToken: true, tokens: ['my-token'] },
+  routes: [
+    { id: 'hello', method: 'GET', path: '/api/js/hello' },
+    { id: 'headers', method: 'GET', path: '/api/js/headers' },
+    { id: 'echo', method: 'POST', path: '/api/js/echo' },
+  ],
+  accessControl: {
+    allowedOrigins: ['https://localhost', 'capacitor://localhost'],
+    requireToken: true,
+    tokens: ['my-token'],
+  },
 });
 
-// 3) 路由管理
+// ---------------------------------------------------------------- 路由管理
 const { routes, summary } = await LocalServer.listRoutes();
 await LocalServer.setRouteEnabled({ routeId: 'native.user', enabled: false });
 await LocalServer.addRoute({ id: 'ping', method: 'GET', path: '/api/js/ping' });
 await LocalServer.removeRoute({ routeId: 'ping' });
 
-// 4) 停止
+// ---------------------------------------------------------------- 停止
 await LocalServer.stopApiServer();
 await LocalServer.stopStaticServer();
 ```
 
 **目录从哪来？** 本插件不提供目录选择器 —— 用
 [`capacitor-native-files`](../capacitor-native-files/) 选目录 / 拿 App 私有目录，把
-**绝对路径**传进来即可（本仓库的 [LocalServerPlayground](../../src/views/LocalServerPlayground.vue)
+**绝对路径**传进来（本仓库的 [LocalServerPlayground](../../src/views/LocalServerPlayground.vue)
 就是这么做的）。
 
-## API
+## 支持的 HTTP 方法与并发
+
+### 请求方法
+
+| 场景 | 支持的方法 | 说明 |
+| --- | --- | --- |
+| API 路由的 `method` | `GET` `POST` `PUT` `PATCH` `DELETE` `HEAD` `OPTIONS` `ANY` | `ANY` 匹配任意方法；其它自定义方法名会被**解析**但**匹配不到**路由 |
+| 静态文件服务 | `GET` `HEAD` | 其它方法 → `405` + `Allow: GET, HEAD` |
+| CORS 预检 | `OPTIONS` | **在处理路由之前**统一返回 `204`（或来源不允许时 `403`），所以 `OPTIONS` 路由永远不会被命中 |
+| 其它方法（如 `PROPFIND`） | — | 请求会被正常解析；API 服务里没有匹配路由 → `404 E_NO_ROUTE` |
+
+**`HEAD` 的语义**（问题 8 的答案）：
+
+`HEAD` 是 HTTP 里"和 `GET` 一样、但不要响应体"的方法。插件的处理方式是：
+
+1. **路由匹配时把 `HEAD` 当成 `GET`**：所以 `GET /api/x` 这条路由能响应 `HEAD /api/x`，
+   不需要单独注册 HEAD 路由；
+2. **处理函数照常执行**（它会算出状态码和 `Content-Length` 等响应头），
+3. **但服务端不发送响应体**（`Content-Length` 仍然是真实长度，客户端可以用来判断资源大小）。
+
+所以 curl `-I` / 浏览器探测资源时，拿到的是"头 + 没有 body"。如果你的原生处理函数很重，
+可以在函数里判断 `req.method`（Java）/ `req.method`（Swift）是 `HEAD` 时跳过耗时逻辑。
+
+### 并发
+
+- **两个服务都支持并发处理多个请求**（不是一次只能处理一个）：
+  - Android：每个连接一个工作线程（`ThreadPoolExecutor`）+ 连接数信号量；
+  - iOS：连接解析在串行队列，**处理函数派发到全局并发队列**（否则阻塞等 JS 会卡死其它请求）；
+- 并发上限 `maxConnections`（默认 **16**，范围 1–64），超出时新连接被直接关闭；
+- **每个连接只处理一个请求**，响应完就关闭（`Connection: close`）。浏览器/curl 会开多个
+  连接来并发请求，所以不影响正常使用；
+- **转交 JS 的请求会占用一个工作线程**等待回应（`pendingJsRequests` 会显示当前等待数），
+  所以 JS 路由的并发度同样受 `maxConnections` 限制；`jsTimeoutMs` 到了就释放并回 `504`；
+- 静态文件按 **64 KiB 分块流式发送**，不会把整个文件读进内存；
+- 已实测：8 个并发 `/api/js/hello` 全部 200（Android 真机 / 模拟器 / iOS 模拟器）。
+
+## 安装与接入
+
+```bash
+npm install ./plugins/capacitor-local-server
+npx cap sync
+```
+
+- Android：插件模块由 `cap sync` 自动加入 `android/capacitor.settings.gradle`；
+- iOS：`cap sync ios` 会把 `CapacitorLocalServer` 加入 `ios/App/CapApp-SPM/Package.swift`；
+- Web：服务相关方法全部抛 `UNAVAILABLE`（浏览器不能监听端口），纯 JS 工具仍然可用。
+
+## API 参考
+
+### 方法总览
+
+| 方法 | 用途 |
+| --- | --- |
+| `startStaticServer(options)` | 启动静态文件服务 |
+| `stopStaticServer()` | 停止静态文件服务 |
+| `getStaticServerInfo()` | 读静态服务状态 |
+| `startApiServer(options?)` | 启动 API 服务 |
+| `stopApiServer()` | 停止 API 服务 |
+| `getApiServerInfo()` | 读 API 服务状态 |
+| `listRoutes()` | 列出路由 + 统计 |
+| `setRouteEnabled(options)` | 启用/禁用一条路由 |
+| `addRoute(options)` | 动态添加一条 **JS 路由** |
+| `removeRoute(options)` | 删除一条 **JS 路由** |
+| `respondToRequest(options)` | 回应一个转交给 JS 的请求 |
 
 ### 静态文件服务
 
@@ -88,47 +168,50 @@ await LocalServer.stopStaticServer();
 
 | 参数 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `rootDir` | `string` | **必填** | 设备上的**绝对路径**目录（支持 `file://` 前缀）；不存在 / 不是目录 / 不可读都会 `reject` |
-| `port` | `number` | `0` | `0` = 系统分配 |
-| `host` | `string` | `'127.0.0.1'` | 只允许 `127.0.0.1` / `::1` / `localhost` / `0.0.0.0` |
-| `indexFiles` | `string[]` | `['index.html']` | 目录下按顺序找 index |
+| `rootDir` | `string` | **必填** | 设备上的**绝对路径**目录（支持 `file://` 前缀）；不存在 / 不是目录 / 不可读都会 `reject`（`E_INVALID_ROOT`） |
+| `port` | `number` | `0` | `0` = 系统分配一个空闲端口 |
+| `host` | `string` | `'127.0.0.1'` | 只允许 `127.0.0.1` / `::1` / `localhost` / `0.0.0.0`（别的值 → `E_INVALID_HOST`） |
+| `indexFiles` | `string[]` | `['index.html']` | 目录下按顺序找 index 文件（命中目录会跳过） |
 | `directoryListing` | `boolean` | `false` | 没有 index 时输出 HTML 目录列表 |
-| `spaFallback` | `boolean` | `false` | 文件不存在时回退到 `<rootDir>/index.html` |
-| `enableRange` | `boolean` | `true` | 支持单段 `Range`（视频拖动进度条） |
+| `spaFallback` | `boolean` | `false` | 文件不存在时回退到 `<rootDir>/index.html`（单页应用） |
+| `enableRange` | `boolean` | `true` | 支持单段 `Range`（视频拖动进度条 → `206`） |
 | `showHidden` | `boolean` | `false` | 是否输出 `.` 开头的文件/目录 |
-| `cacheControl` | `string` | `'no-store'` | 响应头 `Cache-Control` |
-| `headers` | `Record<string,string>` | `{}` | 额外固定响应头（同名不覆盖已设置的） |
+| `cacheControl` | `string` | `'no-store'` | 响应头 `Cache-Control` 的值 |
+| `headers` | `Record<string,string>` | `{}` | 额外的固定响应头（用 `setHeaderIfAbsent` 应用：不会覆盖已设置的同名头） |
 | `maxConnections` | `number` | `16` | 并发连接上限（1–64） |
-| `accessControl` | `AccessControlOptions` | 允许所有 | 见 [访问控制](#访问控制) |
+| `accessControl` | `AccessControlOptions` | 允许所有 | 见 [访问控制](#访问控制acl) |
 
 **幂等**：服务已在运行时调用会**直接返回现有信息**（不会用新参数重启）。要换参数请先 `stop`。
 
-#### `stopStaticServer(): Promise<StaticServerInfo>` / `getStaticServerInfo(): Promise<StaticServerInfo>`
+**`StaticServerInfo` 返回字段**：
 
-停止后仍然可以从 `info` 里看到上次的 `rootPath` / 参数（`running: false`、`port: 0`）。
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `running` | `boolean` | 是否正在运行 |
+| `port` | `number` | 实际端口（未运行为 `0`） |
+| `baseUrl` | `string` | 例如 `http://127.0.0.1:8080`（未运行为空串；`host: '0.0.0.0'` 时仍给 loopback，方便本机访问） |
+| `host` | `string` | 启动时传的监听地址 |
+| `rootPath` | `string` | 规范化后的服务根目录绝对路径 |
+| `indexFiles` | `string[]` | 生效的 index 文件列表 |
+| `directoryListing` | `boolean` | 是否开启目录列表 |
+| `spaFallback` | `boolean` | 是否开启 SPA 回退 |
+| `enableRange` | `boolean` | 是否支持 Range |
+| `showHidden` | `boolean` | 是否输出隐藏文件 |
+| `cacheControl` | `string` | 生效的 `Cache-Control` |
+| `maxConnections` | `number` | 并发连接上限 |
+| `accessControl` | `ResolvedAccessControl` | 解析后的 ACL（**token 原文不会回传**，只回传数量） |
+| `requests` | `number` | 已处理请求数（包括失败的） |
+| `bytesServed` | `number` | 已发送的响应体字节数（只统计 <400 的响应） |
+| `startedAt` | `number` | 启动时间（epoch ms；未运行为 `0`） |
 
-#### `StaticServerInfo`
+#### `stopStaticServer(): Promise<StaticServerInfo>`
 
-```ts
-{
-  running: boolean;
-  port: number;
-  baseUrl: string;            // http://127.0.0.1:8080（未运行为空串）
-  host: string;
-  rootPath: string;           // 规范化后的绝对路径
-  indexFiles: string[];
-  directoryListing: boolean;
-  spaFallback: boolean;
-  enableRange: boolean;
-  showHidden: boolean;
-  cacheControl: string;
-  maxConnections: number;
-  accessControl: ResolvedAccessControl;
-  requests: number;           // 已处理请求数
-  bytesServed: number;        // 已发送响应体字节数
-  startedAt: number;          // epoch ms
-}
-```
+停止（中断进行中的连接）。返回停止后的信息：`running: false`、`port: 0`，
+但 `rootPath` / 参数仍然保留，方便展示"上次用的配置"。未启动时调用也安全。
+
+#### `getStaticServerInfo(): Promise<StaticServerInfo>`
+
+只读当前状态，不会启动服务。
 
 ### API 服务
 
@@ -139,85 +222,117 @@ await LocalServer.stopStaticServer();
 | `port` | `number` | `0` | `0` = 系统分配 |
 | `host` | `string` | `'127.0.0.1'` | 同静态服务 |
 | `routes` | `AddRouteOptions[]` | `[]` | 启动时注册的 **JS 路由**（原生路由不需要列） |
-| `disabledRoutes` | `string[]` | `[]` | 启动时要禁用的路由 id（原生路由常用）；未知 id 会 `reject` |
-| `accessControl` | `AccessControlOptions` | 允许所有 | 见 [访问控制](#访问控制) |
-| `maxBodyBytes` | `number` | `33554432`（32 MiB） | 请求体上限；`0` = 只受 1 GiB 硬上限约束（不推荐） |
+| `disabledRoutes` | `string[]` | `[]` | 启动时要**禁用**的路由 id（原生路由常用）；未知 id 会 `reject`（`E_NOT_FOUND`） |
+| `accessControl` | `AccessControlOptions` | 允许所有 | 见 [访问控制](#访问控制acl) |
+| `maxBodyBytes` | `number` | `33554432`（32 MiB） | 请求体上限；`0` = 只受 **1 GiB 硬上限**约束（不推荐） |
 | `maxConnections` | `number` | `16` | 并发连接上限（1–64） |
 | `jsTimeoutMs` | `number` | `30000` | 转交 JS 后等待回应的超时（最小 1000） |
-| `headers` | `Record<string,string>` | `{}` | 额外固定响应头 |
+| `headers` | `Record<string,string>` | `{}` | 额外固定响应头（`setHeaderIfAbsent`） |
 
-**幂等**：已在运行 → 直接返回现有信息。
+**幂等**：已在运行 → 直接返回现有信息（不会重新注册 `routes`）。
+
+**`ApiServerInfo` 返回字段**：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `running` | `boolean` | 是否正在运行 |
+| `port` | `number` | 实际端口（未运行为 `0`） |
+| `baseUrl` | `string` | 例如 `http://127.0.0.1:8081` |
+| `host` | `string` | 监听地址 |
+| `routeCount` | `number` | 路由总数（原生 + JS） |
+| `enabledRouteCount` | `number` | 已启用的路由数 |
+| `nativeRouteCount` | `number` | 原生路由数 |
+| `jsRouteCount` | `number` | JS 路由数 |
+| `requests` | `number` | 已处理请求数 |
+| `pendingJsRequests` | `number` | 正在等 JS 回应的请求数 |
+| `maxBodyBytes` | `number` | 生效的请求体上限 |
+| `maxConnections` | `number` | 并发连接上限 |
+| `jsTimeoutMs` | `number` | 转交 JS 的超时 |
+| `accessControl` | `ResolvedAccessControl` | 解析后的 ACL |
+| `startedAt` | `number` | 启动时间（epoch ms；未运行为 `0`） |
 
 #### `stopApiServer(): Promise<ApiServerInfo>`
 
-停止时：中断进行中的连接、让还在等 JS 的请求立即收到 `503 E_SERVER_STOPPED`，
-并**移除所有 JS 路由**（原生路由与它们的启用状态保留）。
+停止时：
 
-#### `ApiServerInfo`
+- 中断进行中的连接；
+- 让还在等 JS 的请求立即收到 `503 E_SERVER_STOPPED`；
+- **移除所有 JS 路由**（原生路由与它们的启用状态保留）。
 
-```ts
-{
-  running: boolean;
-  port: number;
-  baseUrl: string;
-  host: string;
-  routeCount: number;
-  enabledRouteCount: number;
-  nativeRouteCount: number;
-  jsRouteCount: number;
-  requests: number;
-  pendingJsRequests: number;   // 正在等 JS 回应的请求数
-  maxBodyBytes: number;
-  maxConnections: number;
-  jsTimeoutMs: number;
-  accessControl: ResolvedAccessControl;
-  startedAt: number;
-}
-```
+#### `getApiServerInfo(): Promise<ApiServerInfo>`
+
+只读当前状态。服务未启动也能调用（路由统计来自路由表）。
 
 ### 路由
 
-#### `listRoutes(): Promise<{ routes: RouteInfo[]; summary: {...} }>`
+#### `listRoutes(): Promise<ListRoutesResult>`
 
 服务**没启动也能调用**（原生路由在插件加载时已经注册）。
 
 ```ts
-interface RouteInfo {
-  id: string;
-  method: string;        // GET / POST / ... / ANY
-  path: string;          // 路径模式，可能含 :param 或结尾 *
-  source: 'native' | 'js';
-  enabled: boolean;
-  description: string;
-  createdAt: number;
-  requests: number;
-  failures: number;      // 5xx / 转发超时次数
-  lastRequestAt: number;
+{
+  routes: RouteInfo[];
+  summary: { total: number; enabled: number; native: number; js: number };
 }
 ```
 
+**`RouteInfo` 字段**：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `id` | `string` | 路由 id（唯一；原生路由在 `NativeRoutes` 里写死，JS 路由默认 `js-N`） |
+| `method` | `string` | 注册的方法：`GET` / `POST` / ... / `ANY` |
+| `path` | `string` | **路由路径**（就是注册时写的 `path`，例如 `/api/users/:id`、`/api/js/*`）。可能含 `:param`（匹配单段）或结尾 `*`（匹配剩余全部），**不是**本次请求的实际路径 |
+| `source` | `'native' \| 'js'` | 路由从哪来 |
+| `enabled` | `boolean` | 是否启用 |
+| `description` | `string` | 注册时给的说明（默认空串） |
+| `createdAt` | `number` | 注册时间（epoch ms；原生路由是插件加载时间） |
+| `requests` | `number` | 命中次数 |
+| `failures` | `number` | 失败次数（响应 5xx 或转交 JS 超时） |
+| `lastRequestAt` | `number` | 最近一次命中的时间（epoch ms；`0` = 还没命中过） |
+
 #### `setRouteEnabled({ routeId, enabled }): Promise<RouteInfo>`
 
-启用状态**跨服务启停保留**。被禁用的路由对客户端表现为 `404`（`code: 'E_ROUTE_DISABLED'`）。
+启用 / 禁用一条路由。被禁用的路由对客户端表现为 `404`（`code: 'E_ROUTE_DISABLED'`）。
+
+**启用状态的保留规则**（问题 2 的答案）：
+
+| 路由类型 | `stopApiServer()` 之后 |
+| --- | --- |
+| **原生路由** | 路由对象一直活在插件实例里，**启用/禁用状态跨启停保留** |
+| **JS 路由** | 会被**整体删除**（不是禁用），所以**启用状态不保留**；以后重新 `addRoute` / `startApiServer({ routes })` 时，由那次调用重新决定（默认 `enabled: true`） |
+
+> 另外：Activity/bridge 重建（例如旋转屏幕）会让插件实例重建，此时**所有**路由状态
+> （包括原生路由的启用状态）都会回到默认。
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `routeId` | `string` | ✅ | 路由 id；不存在 → `reject`（`E_NOT_FOUND`） |
+| `enabled` | `boolean` | ✅ | `true` 启用 / `false` 禁用（不传按 `true`） |
 
 #### `addRoute(options): Promise<RouteInfo>`
 
-只能添加 **JS 路由**，需要 API 服务已启动。
+只能添加 **JS 路由**，需要 API 服务已启动（否则 `reject` `E_SERVER_NOT_RUNNING`）。
 
 | 参数 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `id` | `string` | 自动 `js-N` | 唯一；重复会 `reject`（`DUPLICATE_ROUTE_ID`） |
-| `method` | `string` | `'GET'` | `GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS/ANY` |
-| `path` | `string` | **必填** | 必须以 `/` 开头；支持 `:param` 与结尾 `*` |
-| `enabled` | `boolean` | `true` | |
-| `description` | `string` | `''` | |
+| `id` | `string` | 自动 `js-N` | 唯一；重复 → `DUPLICATE_ROUTE_ID` |
+| `method` | `string` | `'GET'` | `GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS/ANY`；其它值 → `INVALID_ROUTE_METHOD` |
+| `path` | `string` | **必填** | 必须以 `/` 开头；支持 `:param` 与结尾 `*`；非法 → `INVALID_ROUTE_PATH` |
+| `enabled` | `boolean` | `true` | 初始是否启用 |
+| `description` | `string` | `''` | 会出现在 `listRoutes()` 里 |
 
-`method + path` 完全重复也会被拒绝（`DUPLICATE_ROUTE`）。
+`method + path` 与已有路由完全重复 → `DUPLICATE_ROUTE`。
 
-#### `removeRoute({ routeId }): Promise<{ removed: boolean; reason?: ... }>`
+#### `removeRoute({ routeId }): Promise<RemoveRouteResult>`
+
+| 结果字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `removed` | `boolean` | 是否真的删除了 |
+| `reason` | `'NOT_FOUND' \| 'NATIVE_ROUTE' \| 'SERVER_NOT_RUNNING'` | 没删除时的原因 |
 
 - JS 路由 → `{ removed: true }`；
-- 原生路由 → `{ removed: false, reason: 'NATIVE_ROUTE' }`（只能禁用）；
+- 原生路由 → `{ removed: false, reason: 'NATIVE_ROUTE' }`（只能禁用，不能删）；
 - 不存在 → `{ removed: false, reason: 'NOT_FOUND' }`；
 - 服务未运行 → `{ removed: false, reason: 'SERVER_NOT_RUNNING' }`。
 
@@ -226,83 +341,199 @@ interface RouteInfo {
 #### 事件 `requestReceived`
 
 ```ts
-const payload = await new Promise((resolve) => {
-  LocalServer.addListener('requestReceived', resolve);
+const handle = await LocalServer.addListener('requestReceived', (req) => {
+  // req 的字段见下表
 });
 ```
 
-| 字段 | 说明 |
-| --- | --- |
-| `requestId` | 回应时必须带上 |
-| `routeId` / `routePath` | 命中的路由 id 与路径模式 |
-| `method` / `path` / `url` | 方法、解码后的路径、原始 target（含查询串） |
-| `query` / `headers` / `params` | 查询参数 / 请求头（键小写）/ 路径参数 |
-| `bodyBase64` / `bodyBytes` | 请求体（**base64**）与字节数 |
-| `contentType` | `Content-Type`（没有则为空串） |
-| `remoteAddress` / `receivedAt` / `timeoutMs` | 对端地址 / 收到时间 / 剩余超时 |
+**`JsRequestPayload` 字段**（16 个）：
 
-#### `respondToRequest(options): Promise<{ ok: boolean; reason?: string }>`
-
-| 参数 | 类型 | 说明 |
+| 字段 | 类型 | 含义 |
 | --- | --- | --- |
-| `requestId` | `string` | **必填** |
-| `status` | `number` | 默认 `200`（100–599） |
-| `headers` | `Record<string,string>` | 额外响应头（键/值会校验，防头注入） |
-| `bodyBase64` | `string` | 响应体，**base64**；`textToBase64()` / `jsonResponse()` 帮你转 |
-| `contentType` | `string` | 便捷字段；`headers` 里给了 `Content-Type` 则以 headers 为准 |
+| `requestId` | `string` | 本次请求的 id；`respondToRequest` 时必须带上 |
+| `routeId` | `string` | 命中的路由 id |
+| `routePath` | `string` | 命中的**路由路径**（= `RouteInfo.path`，例如 `/api/users/:id`），不是实际请求路径 |
+| `method` | `string` | 请求方法（大写） |
+| `path` | `string` | 解码后的实际请求路径（例如 `/api/users/42`） |
+| `url` | `string` | 原始请求目标（含查询串，例如 `/api/users/42?x=1`） |
+| `query` | `Record<string,string>` | 查询参数（已 URL 解码；重复键取第一个） |
+| `headers` | `Record<string,string>` | **请求头（键全部小写**，同名头只保留最后一个）。例：`{'user-agent': 'curl/8'}` |
+| `params` | `Record<string,string>` | 路径参数（`:param` 命中的部分，例如 `{id: '42'}`） |
+| `bodyBase64` | `string` | **请求体本身**（base64 编码；没有请求体时是空串）。**不含字节数** |
+| `bodyBytes` | `number` | 请求体字节数（单独字段，= base64 解码后的长度） |
+| `contentType` | `string` | 请求的 `Content-Type`（没有则为空串） |
+| `remoteAddress` | `string` | 对端地址（例如 `127.0.0.1`） |
+| `receivedAt` | `number` | 收到请求的时间（epoch ms） |
+| `timeoutMs` | `number` | 距离超时还有多久（毫秒） |
 
-`reason`：`UNKNOWN_REQUEST`（id 不认识，通常是超时之后才回应）、`TIMED_OUT`、
-`SERVER_STOPPED`、`INVALID_BASE64`、`INVALID_STATUS`、`INVALID_HEADER`、`ALREADY_RESPONDED`。
+#### `respondToRequest(options): Promise<RespondToRequestResult>`
 
-> **体积**：插件对 base64 响应体**不设上限**（1 MiB 的二进制回环已实测通过），
+| 参数 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `requestId` | `string` | **必填** | 事件里给的 id；缺失 → `reject`（`E_INVALID_REQUEST_ID`） |
+| `status` | `number` | `200` | HTTP 状态码（100–599；越界 → `reason: 'INVALID_STATUS'`） |
+| `headers` | `Record<string,string>` | `{}` | **响应头**：键大小写不敏感、同名覆盖默认头；键/值会校验（见下） |
+| `bodyBase64` | `string` | `''` | 响应体，**base64**；文本用 `textToBase64()`，JSON 用 `jsonResponse()` |
+| `contentType` | `string` | — | 便捷字段：等价于 `headers['Content-Type']`（`headers` 里已有则以 headers 为准） |
+
+**响应头校验**：键只能 `A-Za-z0-9-_`；值不能含 `\r` / `\n` / NUL；违规 → 整次回应失败
+（`reason: 'INVALID_HEADER'`，不会写出任何响应，客户端最终拿到 `504 E_JS_TIMEOUT`）。
+`Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略。
+
+**`RespondToRequestResult` 字段**：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `ok` | `boolean` | 是否成功把回应交给了原生 |
+| `reason` | `string?` | 失败原因（见下表） |
+
+| `reason` | 含义 |
+| --- | --- |
+| `UNKNOWN_REQUEST` | `requestId` 不认识（拼错 / 服务重启过 / 早已处理完） |
+| `TIMED_OUT` | 该请求已经因为 `jsTimeoutMs` 超时被回了 `504`（现在回应太晚） |
+| `ALREADY_RESPONDED` | 同一个 `requestId` 已经回应过一次 |
+| `SERVER_STOPPED` | 服务已停止 |
+| `INVALID_BASE64` | `bodyBase64` 不是合法 base64（两端都严格校验） |
+| `INVALID_STATUS` | `status` 不在 100–599 |
+| `INVALID_HEADER` | `headers` / `contentType` 非法 |
+
+> **体积**：插件对 base64 响应体**不设上限**（256 KiB 二进制回环、1 MiB 静态文件都已实测），
 > 但请求/响应都要经过桥 + 内存里的 base64 编解码（约 +33%）。
 > **不要用它搬运大文件** —— 大文件用静态文件服务或 `capacitor-data-channel` 的流式通道。
 
-### 事件
+## 事件
 
-| 事件 | 载荷 | 说明 |
+| 事件 | 载荷类型 | 何时派发 |
 | --- | --- | --- |
-| `requestReceived` | `JsRequestPayload` | 需要 JS 处理的请求（见上） |
-| `requestLog` | `RequestLogEntry` | 每个请求处理完后的日志（两个服务都有） |
-| `stateChanged` | `{ staticServer: StaticServerInfo \| null, apiServer: ApiServerInfo \| null }` | 启停 / 路由状态变化 |
+| `requestReceived` | `JsRequestPayload` | 有一个请求需要 JS 处理（原生路由 `forwardToJs()`，或命中 JS 路由） |
+| `requestLog` | `RequestLogEntry` | **每个请求处理完后**；**API 服务和静态文件服务都会派发** |
+| `stateChanged` | `LocalServerState` | 服务启停、路由启用状态变化时 |
 
-`requestLog` 的高频请求会产生大量事件 —— 生产环境建议不注册。
+> `requestLog` 的"两个服务都有"指的是：**API 服务**（`server: 'api'`）和
+> **静态文件服务**（`server: 'static'`）都会发这个事件，用 `server` 字段区分。
+> 高频请求会产生大量事件 —— 生产环境建议不注册，或只在调试时注册。
+
+**`RequestLogEntry` 字段**：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `server` | `'static' \| 'api'` | 哪个服务处理的 |
+| `method` | `string` | 请求方法 |
+| `path` | `string` | 解码后的请求路径 |
+| `status` | `number` | 响应状态码（解析失败时也会尽量给出，例如 400 / 431） |
+| `bytes` | `number` | 实际写出的字节数（**含响应头**） |
+| `durationMs` | `number` | 从收到请求到写完响应的时间 |
+| `routeId` | `string` | API 服务命中的路由 id；静态服务为空串 |
+| `forwardedToJs` | `boolean` | 这次请求是否走了 JS 转发 |
+| `remoteAddress` | `string` | 对端地址 |
+| `timestamp` | `number` | 事件时间（epoch ms） |
+
+**`LocalServerState` 字段**：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `staticServer` | `StaticServerInfo \| null` | 静态服务运行时是信息对象，未运行是 `null` |
+| `apiServer` | `ApiServerInfo \| null` | API 服务运行时是信息对象，未运行是 `null` |
+
+## 请求头与响应头
+
+**两端都支持**：原生处理函数和 JS 处理函数都能**读请求头**、**写响应头**。
+
+### 读请求头
+
+| 端 | 方式 |
+| --- | --- |
+| Android 原生 | `req.headers()`（`Map<String,String>`，键小写）、`req.header("x-tag")`（大小写不敏感） |
+| iOS 原生 | `req.headers`（`[String:String]`，键小写）、`req.header("x-tag")`（大小写不敏感） |
+| JS | `requestReceived` 载荷的 `headers` 字段（`Record<string,string>`，键小写） |
+
+> 同名请求头只保留**最后一个**；键统一转小写（HTTP 头本来就不区分大小写）。
+
+### 写响应头
+
+| 端 | 方式 |
+| --- | --- |
+| Android 原生 | `res.setHeader(name, value)`、`res.setHeaders(map)`、`res.setHeaderIfAbsent(name, value)`、`res.setContentType(v)` |
+| iOS 原生 | `res.setHeader(_:_:)`、`res.setHeaders(_:)`、`res.setHeaderIfAbsent(_:_:)`、`res.setContentType(_:)` |
+| JS | `respondToRequest({ headers: { ... } })`，或用便捷字段 `contentType` |
 
 ```ts
-interface RequestLogEntry {
-  server: 'static' | 'api';
-  method: string;
-  path: string;
-  status: number;
-  bytes: number;          // 实际写出的字节（含响应头）
-  durationMs: number;
-  routeId: string;        // 静态服务为空串
-  forwardedToJs: boolean;
-  remoteAddress: string;
-  timestamp: number;
-}
+// JS：把请求头里的 tag 回写到响应头
+await LocalServer.respondToRequest({
+  requestId: req.requestId,
+  status: 200,
+  headers: {
+    'Content-Type': 'application/json; charset=utf-8',
+    'X-Echo-Tag': req.headers['x-client-tag'] ?? '',
+  },
+  bodyBase64: textToBase64(JSON.stringify({ ok: true })),
+});
 ```
 
-### 访问控制
+```bash
+# 客户端就能读到响应头
+curl -i -H "X-Client-Tag: abc" http://127.0.0.1:8081/api/js/headers
+# < HTTP/1.1 200 OK
+# < X-Js-Source: router
+# < X-Echo-Tag: abc
+```
 
-两个服务共用同一套简单 ACL（**在启动服务时传一次**）：
+### 响应头规则
+
+- `setHeader` **同名覆盖**（大小写不敏感）；`setHeaderIfAbsent` 只在没有同名头时写；
+- `sendText` / `sendJson` / `sendHtml` 会自动补 `Content-Type`（**没有设置过才补**，
+  所以你可以先 `setContentType` 覆盖）；
+- **服务端保留头**（写了会被忽略）：`Connection`、`Content-Length`、`Transfer-Encoding`、`Date`；
+- CORS 头（`Access-Control-Allow-*`）默认由插件按 ACL 追加；自己写同名头会覆盖它；
+- 原生侧直接写头时请自行保证值里没有 `\r` / `\n`（否则响应报文会被破坏）；
+  JS 侧由插件校验（见 `respondToRequest`）。
+
+## 访问控制（ACL）
+
+**ACL 是什么**：Access Control List（访问控制列表）。在本插件里就是两条简单规则 ——
+**来源（Origin）白名单** 和 **token**，用来决定"这个请求能不能访问本地服务"。
+它不是 OAuth / 用户体系，目的是挡住"同一台设备上的其它 App、或局域网里的浏览器随手访问"，
+**够用就好**，不要拿它当公网级鉴权。
+
+两个服务共用同一套 ACL（**在启动服务时传一次**）：
 
 ```ts
 interface AccessControlOptions {
   allowedOrigins?: string[];    // 精确匹配；空/不传 = 允许所有来源（并回显 CORS 头）
   requireToken?: boolean;       // 默认 false
-  tokens?: string[];            // requireToken 时至少一个
+  tokens?: string[];            // requireToken 时至少一个（否则 reject E_INVALID_ACCESS_CONTROL）
   tokenHeader?: string;         // 默认 'authorization'（支持 Bearer x / Token x / 裸值）
   tokenQueryParam?: string;     // 默认 'access_token'；空串 = 不读查询参数
-  allowMissingOrigin?: boolean; // 默认 true（curl / 原生客户端没有 Origin）
+  allowMissingOrigin?: boolean; // 默认 true（curl / 原生客户端没有 Origin 头）
 }
 ```
 
-判定顺序：
+| 字段 | 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `allowedOrigins` | `string[]` | `[]` | 允许的 `Origin` **精确列表**（小写比较、忽略结尾 `/`）；空 = 允许任何来源 |
+| `requireToken` | `boolean` | `false` | 是否要求 token |
+| `tokens` | `string[]` | `[]` | 允许的 token 列表（常量时间比较） |
+| `tokenHeader` | `string` | `'authorization'` | 从哪个请求头读 token；值里 `Bearer ` / `Token ` 前缀会被去掉 |
+| `tokenQueryParam` | `string` | `'access_token'` | 从哪个查询参数读 token；空串 = 不读 |
+| `allowMissingOrigin` | `boolean` | `true` | 没有 `Origin` 头的请求（curl / 原生客户端）是否放行 |
 
-1. `OPTIONS` 预检只看来源（浏览器预检不带 `Authorization`），来源不允许 → `403`；
-2. 有 `Origin` 头：不在白名单 → `403 E_ORIGIN_DENIED`；没有 `Origin` 头：`allowMissingOrigin`
-   为 `false` 时同样拒绝；
+**解析后的 `ResolvedAccessControl`**（出现在各种 `info` 里，token 原文不回传）：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `allowedOrigins` | `string[]` | 规范化后的白名单 |
+| `requireToken` | `boolean` | 是否要求 token |
+| `tokenCount` | `number` | 配置了几个 token（只给数量） |
+| `tokenHeader` | `string` | 生效的 token 请求头名 |
+| `tokenQueryParam` | `string` | 生效的 token 查询参数名 |
+| `allowMissingOrigin` | `boolean` | 是否放行无 Origin 的请求 |
+
+**判定顺序**：
+
+1. `OPTIONS` 预检：只检查来源（浏览器预检不带 `Authorization`），来源不允许 → `403 E_ORIGIN_DENIED`，
+   否则 `204`；
+2. 有 `Origin` 头：不在白名单 → `403 E_ORIGIN_DENIED`；
+   没有 `Origin` 头：`allowMissingOrigin` 为 `false` 时同样拒绝；
 3. `requireToken`：从 `tokenHeader` 或 `tokenQueryParam` 取值，不在 `tokens` 里 →
    `401 E_UNAUTHORIZED`（带 `WWW-Authenticate: Bearer`）；
 4. 全部通过才进入路由匹配。
@@ -311,19 +542,22 @@ interface AccessControlOptions {
 > origin（Android 默认 `https://localhost`，iOS 默认 `capacitor://localhost`），
 > 否则浏览器只会报 `Failed to fetch`（真实原因是 403）。
 
-## 原生侧（模板扩展点）
+## 原生侧扩展（模板）
 
 ### Android：`NativeRoutes.java`
 
 ```java
 static void register(RouteRegistry registry) {
-    // 方式 1：原生直接响应
+    // 1) 原生直接响应 + 写响应头
     registry.addNative("my.hello", "GET", "/api/my/hello", "示例", (req, res) -> {
         String name = req.query("name");
+        String tag = req.header("x-client-tag");              // 读请求头
+        res.setHeader("X-Server", "native");                   // 写响应头
+        res.setHeader("X-Echo-Tag", tag == null ? "" : tag);
         res.sendJson(Json.object("hello", name == null ? "world" : name));
     });
 
-    // 方式 2：原生判断后交给 JS（对应需求里的 res.send(sendToWebViewProcess(req))）
+    // 2) 原生判断后交给 JS（对应需求里的 res.send(sendToWebViewProcess(req))）
     registry.addNative("my.mixed", "ANY", "/api/my/mixed", "混合处理", (req, res) -> {
         if ("native".equals(req.query("mode"))) {
             res.sendText("handled by native");
@@ -332,87 +566,184 @@ static void register(RouteRegistry registry) {
         res.forwardToJs();   // 阻塞等待 JS 的 respondToRequest（超时自动 504）
     });
 
-    // 方式 3：读取请求体 / 路径参数
+    // 3) 请求体 / 路径参数 / 批量响应头
     registry.addNative("my.user", "POST", "/api/users/:id", "示例", (req, res) -> {
         String id = req.params().get("id");
         byte[] body = req.body();
         String text = req.bodyText();
+        java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        headers.put("X-Id", id == null ? "" : id);
+        res.setHeaders(headers);
         res.sendJson(Json.object("id", id, "bytes", body.length, "text", text));
     });
 }
 ```
-
-`ApiRequest` / `ApiResponse` 的完整方法见
-[`NativeRoutes.java`](android/src/main/java/capacitorlocalserver/NativeRoutes.java) 顶部注释。
 
 ### iOS：`NativeRoutes.swift`
 
 ```swift
 static func register(_ registry: RouteRegistry) throws {
     _ = try registry.addNative(id: "my.hello", method: "GET", path: "/api/my/hello", detail: "示例") { req, res in
-        res.sendJson(Json.object(["hello": req.queryValue("name") ?? "world"]))
-    }
-
-    _ = try registry.addNative(id: "my.mixed", method: "ANY", path: "/api/my/mixed", detail: "混合处理") { req, res in
-        if req.queryValue("mode") == "native" {
-            res.sendText("handled by native")
-            return
-        }
-        res.forwardToJs()
+        let name = req.queryValue("name") ?? "world"
+        let tag = req.header("x-client-tag") ?? ""      // 读请求头
+        res.setHeader("X-Server", "native")              // 写响应头
+        res.setHeader("X-Echo-Tag", tag)
+        _ = res.sendJson(Json.object(["hello": name]))
     }
 }
 ```
 
+### `ApiRequest` 完整参考（处理函数的入参）
+
+| 能力 | Android（`ApiRequest`） | iOS（`ApiRequest`） | 类型 | 说明 |
+| --- | --- | --- | --- | --- |
+| 底层请求 | `http()` | `http` | `HttpRequest` | 需要更细控制时用 |
+| 路由 | `route()` | `route` | `Route` | 命中的路由对象 |
+| 方法 | `method()` | `method` | `String` | 大写，例如 `GET` |
+| 实际路径 | `path()` | `path` | `String` | 解码后、以 `/` 开头 |
+| 原始 URL | `url()` | `url` | `String` | 含查询串 |
+| 对端地址 | `remoteAddress()` | `remoteAddress` | `String` | |
+| 收到时间 | `receivedAt()` | `receivedAt` | `Int64` | epoch ms |
+| 查询参数（全部） | `query()` | `query` | Map / Dictionary | 已 URL 解码 |
+| 请求头（全部） | `headers()` | `headers` | Map / Dictionary | **键小写** |
+| 路径参数（全部） | `params()` | `params` | Map / Dictionary | `:param` 命中部分 |
+| 单个查询参数 | `query(name)` | `queryValue(_:)` | `String?` | 不存在返回 null/nil |
+| 单个请求头 | `header(name)` | `header(_:)` | `String?` | 大小写不敏感 |
+| Content-Type | `contentType()` | `contentType` | `String` | 没有则为空串 |
+| 请求体（字节） | `body()` | `body` | `byte[]` / `Data` | 空请求体长度 0 |
+| 请求体（文本） | `bodyText()` | `bodyText` | `String` | UTF-8 解码 |
+| 请求体（base64） | `bodyBase64()` | `bodyBase64` | `String` | 空请求体为空串 |
+| 请求体大小 | `bodyBytes()` | `bodyBytes` | `int` / `Int` | = body 长度 |
+
+### `ApiResponse` 完整参考（处理函数的出参）
+
+| 能力 | Android（`ApiResponse`） | iOS（`ApiResponse`） | 说明 |
+| --- | --- | --- | --- |
+| 底层响应 | `raw()` | `raw` | 更细控制时用 |
+| 本次请求 | `request()` | `request` | `ApiRequest` |
+| 是否已响应 | `isSent()` | `isSent` | `send*` / `forwardToJs` 后为 true |
+| 当前状态码 | `status()` | `status` | 默认 200 |
+| 设置状态码 | `setStatus(int)` | `setStatus(_:)` | 100–599，越界忽略 |
+| 写一个头 | `setHeader(name, value)` | `setHeader(_:_:)` | 同名覆盖（大小写不敏感） |
+| 批量写头 | `setHeaders(map)` | `setHeaders(_:)` | 逐项覆盖 |
+| 不存在才写 | `setHeaderIfAbsent(name, value)` | `setHeaderIfAbsent(_:_:)` | 保留默认值 |
+| 设置 Content-Type | `setContentType(v)` | `setContentType(_:)` | 已设置则不变 |
+| 响应字节体 | `send(byte[])` | `send(Data)` | 二进制安全 |
+| 响应文本 | `sendText(String)` | `sendText(_:)` | 补 `text/plain; charset=utf-8` |
+| 响应 HTML | `sendHtml(String)` | `sendHtml(_:)` | 补 `text/html; charset=utf-8` |
+| 响应 JSON | `sendJson(String)` | `sendJson(_:)` | `json` 必须合法；补 `application/json; charset=utf-8` |
+| 空响应 | `sendEmpty(int)` | `sendEmpty(_:)` | 例如 `sendEmpty(204)` |
+| 统一错误 | `sendError(status, code, message)` | `sendError(_:_:_:)` | `{"error","code"}` |
+| 转交 JS | `forwardToJs()` | `forwardToJs()` | 阻塞等待；调用后不用再 `send*` |
+
 **注意**：
 
-- 处理函数在**独立工作线程**（Android：HTTP 工作线程；iOS：全局并发队列），可以放心做阻塞 IO；
+- 处理函数跑在**独立工作线程**（Android：HTTP 工作线程；iOS：全局并发队列），可以放心做阻塞 IO；
 - 处理函数必须写出响应（`send*` 或 `forwardToJs()`），否则服务自动回 `500 E_ROUTE_NO_RESPONSE`；
+- `forwardToJs()` **之前**设置的响应头会保留；JS 回应里的同名头会覆盖它，状态码/响应体以 JS 为准；
 - 原生路由**不能从 JS 删除**，只能开关 —— 要"删掉"就删 `NativeRoutes` 里的注册。
+
+## JS 工具函数
+
+除了 `LocalServer`，插件还导出一组纯 JS 工具（不依赖原生，Web 端也能用）。
+
+### base64
+
+| 函数 | 签名 | 说明 |
+| --- | --- | --- |
+| `textToBase64` | `(text: string) => string` | UTF-8 文本 → base64（发给 `respondToRequest` 前用） |
+| `base64ToText` | `(base64: string) => string` | base64 → UTF-8 文本（非法字节用 U+FFFD） |
+| `bytesToBase64` | `(bytes: Uint8Array) => string` | 字节 → base64 |
+| `base64ToBytes` | `(base64: string) => Uint8Array` | base64 → 字节（非法输入抛 `INVALID_BASE64`） |
+| `jsonToBase64` | `(value: unknown) => string` | `JSON.stringify` + UTF-8 → base64 |
+
+### 路由匹配（与原生同一套规则）
+
+| 函数 | 说明 |
+| --- | --- |
+| `compileRoutePath(pattern)` | 编译 `/api/users/:id` 这类模式，返回 `{ pattern, segments, score }` |
+| `matchRoutePath(compiled, path)` | 匹配；命中返回 `params`（可能空对象），不命中返回 `null` |
+
+规则：`/` 分段；`:name` 匹配**一段**；结尾 `*` 匹配**剩余全部**（可 0 段）；其它字面量精确匹配（区分大小写）。
+
+### `createJsRouter(definitions, options?)`
+
+```ts
+const router = createJsRouter(
+  {
+    'GET /api/js/hello': (req) => jsonResponse({ ok: true }),   // 方法 + 路径
+    '/api/js/any': (req) => textResponse('any method'),          // 不写方法 = ANY
+    'GET /api/js/users/:id': (req) => jsonResponse({ id: req.params.id }),
+  },
+  { fallback: (req) => textResponse('fallback') },               // 可选：都没命中时
+);
+
+router.size;             // 路由数
+router.routes;           // 定义键列表
+router.match(method, path);      // → { route, method, path, params, handler } | null
+await router.respond(payload);   // → RespondToRequestOptions | undefined（undefined = 不自动回应）
+```
+
+- 匹配规则与原生一致；`HEAD` 按 `GET` 匹配；字面量优先于参数、参数优先于通配；
+- `respond()` 会把 `payload` 合并上 JS 路由自己解析出的 `params` 再交给 handler；
+- handler 返回 `undefined` / `null` = "我不自动回应"（你可以稍后自己调 `respondToRequest`）。
+
+### 响应构造器
+
+| 函数 | 说明 |
+| --- | --- |
+| `jsonResponse(body, init?)` | JSON 响应；`init: { status?, headers? }` |
+| `textResponse(text, init?)` | 文本响应（`text/plain; charset=utf-8`） |
+| `binaryResponse(bytes, contentType, init?)` | 二进制响应（必须给 `contentType`） |
+| `emptyResponse(status?)` | 空响应（默认 204） |
+| `toRespondOptions(requestId, response)` | 把 `JsRouteResponse` 转成 `respondToRequest` 的参数 |
+
+`JsRouteResponse.body` 支持 `string`（UTF-8）/ `Uint8Array` / `ArrayBuffer` / `null`。
 
 ## HTTP 行为
 
 ### 路由匹配
 
-- 路径段按 `/` 切分；`:name` 匹配**一段**，结尾 `*` 匹配**剩余全部**（可 0 段），其它字面量精确匹配
+- 路径按 `/` 分段；`:name` 匹配**一段**，结尾 `*` 匹配**剩余全部**（可 0 段），其它字面量精确匹配
   （区分大小写）；
 - 多条都匹配时按**特异性**取最优：`字面量段×2 + 参数段`，同分取注册更早的；
-- `HEAD` 按 `GET` 匹配，响应不带 body；
-- 路径匹配但方法不匹配 → `405` + `Allow` 头
-  （例：`Allow: GET, HEAD`）；
+- `HEAD` 按 `GET` 匹配（详见 [请求方法](#请求方法)）；
+- 路径匹配但方法不匹配 → `405` + `Allow` 头（例：`Allow: GET, HEAD`）；
 - 路径不匹配 → `404 E_NO_ROUTE`；路由被禁用 → `404 E_ROUTE_DISABLED`。
 
-示例路由（`NativeRoutes` 里带的）：
+插件自带的示例路由（`NativeRoutes`）：
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `GET` | `/api/health` | 健康检查（原生） |
-| `ANY` | `/api/echo` | 回显方法/路径/查询/头/请求体（原生，调试用） |
+| `GET` | `/api/health` | 健康检查（原生，写 `X-Server-Platform` / `X-Route-Id` 响应头） |
+| `ANY` | `/api/echo` | 回显方法/路径/查询/**请求头**/请求体（原生，调试用） |
 | `POST` | `/api/native/upper` | 请求体转大写（原生） |
 | `GET` | `/api/users/:id` | 路径参数示例（原生） |
+| `GET` | `/api/native/headers` | 读请求头 + 写响应头（原生） |
 | `ANY` | `/api/js/*` | 转交给 JS（原生路由 → `forwardToJs`） |
 
-### 静态服务
+### 静态文件服务
 
 - 目录请求会自动补 `/`（`302`）；
 - 只支持 `GET` / `HEAD`（其它 → `405` + `Allow: GET, HEAD`）；
-- `Range` 只支持单段；非法区间 → `416` + `Content-Range: bytes */<size>`；
+- `Range` 只支持**单段**；非法区间 → `416` + `Content-Range: bytes */<size>`；
 - 隐藏文件（`.` 开头）默认不输出；
-- 路径会解码 + 规范化 + 解析软链，**逃出根目录的一律 404**（`..` 直接 400）；
+- 路径会解码 + 规范化 + 解析软链，**逃出根目录的一律 404**（`..` 直接 `400 E_BAD_PATH`）；
 - 响应头：`Content-Type`、`Content-Length`、`Cache-Control`、`Accept-Ranges`、`Last-Modified`；
-- 每个连接只处理一个请求（`Connection: close`）—— 实现简单、行为可预测。
+- 每个连接只处理一个请求（`Connection: close`），但**多个连接并发**处理。
 
 ### 请求体
 
 - 只支持 `Content-Length`；`Transfer-Encoding: chunked` → `411 E_LENGTH_REQUIRED`；
 - 超过 `maxBodyBytes` → `413 E_PAYLOAD_TOO_LARGE`（读 body 之前就拒绝）；
-- 请求体以 base64 交给 JS（二进制安全）。
+- 请求体以 base64 交给 JS（二进制安全），同时给出 `bodyBytes`。
 
 ### JS 转发
 
 ```
 原生工作线程 ── notifyListeners("requestReceived") ──▶ JS
       ▲                                                │
-      └──────── respondToRequest({ bodyBase64 }) ◀─────┘
+      └──────── respondToRequest({ bodyBase64, headers }) ◀──┘
 ```
 
 - 没有 `requestReceived` 监听者 → `503 E_NO_JS_LISTENER`（不用等 30s）；
@@ -422,67 +753,99 @@ static func register(_ registry: RouteRegistry) throws {
 
 ## 错误码
 
-### 插件方法（`reject` 的 `code`）
+### 1）插件方法 `reject` 的 `code`
 
-| code | 场景 |
+`startStaticServer` / `startApiServer` / `addRoute` / `setRouteEnabled` / `removeRoute` /
+`respondToRequest` 失败时，`catch` 到的 `error.code` 是下面之一：
+
+| code | 触发场景 |
 | --- | --- |
 | `E_INVALID_ROOT` | `rootDir` 缺失 / 不是绝对路径 / 不存在 / 不是目录 / 不可读 |
 | `E_INVALID_HOST` | `host` 不是 `127.0.0.1` / `::1` / `localhost` / `0.0.0.0` |
 | `E_INVALID_PORT` | 端口不在 0–65535 |
-| `E_PORT_IN_USE` | 端口被占用 |
-| `E_INVALID_ACCESS_CONTROL` | 例如 `requireToken: true` 但没给 token |
-| `E_INVALID_HEADER` | `headers` / `contentType` 里有非法字符 |
-| `E_SERVER_NOT_RUNNING` | 服务没启动就调用需要运行中的 API（如 `addRoute`） |
-| `E_NOT_FOUND` | 路由 id 不存在（`setRouteEnabled`） |
-| `E_INVALID_ROUTE_ID` | 缺少 `routeId` / `requestId` |
-| `INVALID_ROUTE_PATH` / `INVALID_ROUTE_METHOD` / `INVALID_ROUTE` | 路由定义非法 |
-| `DUPLICATE_ROUTE` / `DUPLICATE_ROUTE_ID` | 路由重复 |
-| `E_START_FAILED` | 其它启动失败 |
+| `E_PORT_IN_USE` | 端口被占用（bind 失败） |
+| `E_INVALID_ACCESS_CONTROL` | 例如 `requireToken: true` 但 `tokens` 为空 |
+| `E_INVALID_HEADER` | 启动参数里的 `headers` 键/值非法 |
+| `E_SERVER_NOT_RUNNING` | 调 `addRoute` 时 API 服务没启动 |
+| `E_NOT_FOUND` | `setRouteEnabled` 的 `routeId` 不存在；`startApiServer` 的 `disabledRoutes` 里有未知 id |
+| `E_INVALID_ROUTE_ID` | 缺少 `routeId` |
+| `E_INVALID_REQUEST_ID` | 缺少 `requestId` |
+| `INVALID_ROUTE` | `routes` 数组元素不是对象 |
+| `INVALID_ROUTE_PATH` | 路由 `path` 非法（不以 `/` 开头、`*` 不在最后、参数名不合法、太长） |
+| `INVALID_ROUTE_METHOD` | 路由 `method` 不在允许列表 |
+| `DUPLICATE_ROUTE_ID` | 路由 `id` 重复 |
+| `DUPLICATE_ROUTE` | `method + path` 与已有路由完全重复 |
+| `E_START_FAILED` | 其它启动失败（含 iOS 的监听器启动失败） |
 
-### HTTP 响应体（`{ "error": "...", "code": "..." }`）
+### 2）HTTP 响应体里的 `code`
 
-`E_NOT_FOUND`、`E_METHOD_NOT_ALLOWED`、`E_NO_ROUTE`、`E_ROUTE_DISABLED`、
-`E_ORIGIN_DENIED`、`E_UNAUTHORIZED`、`E_JS_TIMEOUT`、`E_NO_JS_LISTENER`、
-`E_SERVER_STOPPED`、`E_SERVER_STOPPING`、`E_JS_FORWARD_FAILED`、`E_PAYLOAD_TOO_LARGE`、
-`E_LENGTH_REQUIRED`、`E_BAD_PATH`、`E_BAD_REQUEST`、`E_RANGE_NOT_SATISFIABLE`、
-`E_REQUEST_TIMEOUT`、`E_ROUTE_NO_RESPONSE`、`E_ROUTE_FAILED`、`E_HANDLER_FAILED`。
+所有错误响应都是 `{ "error": "人类可读说明", "code": "E_..." }`。
+
+| code | HTTP 状态 | 含义 / 客户端怎么处理 |
+| --- | --- | --- |
+| `E_BAD_REQUEST` | 400 | 请求行/请求头/方法格式非法，或请求头在 EOF 前没读完 |
+| `E_BAD_PATH` | 400 | 路径的百分号编码非法，或含 `..`（路径穿越） |
+| `E_BAD_BODY` | 400 | 请求体没达到 `Content-Length` 就 EOF（客户端提前断开/少发） |
+| `E_HEADERS_TOO_LARGE` | 431 | 请求头行数 / 单行长度 / 总量超限 |
+| `E_LENGTH_REQUIRED` | 411 | 用了 `Transfer-Encoding: chunked`（不支持），请改用 `Content-Length` |
+| `E_PAYLOAD_TOO_LARGE` | 413 | 请求体超过 `maxBodyBytes`（或 1 GiB 硬上限） |
+| `E_REQUEST_TIMEOUT` | 408 | 读请求超过 20 秒（连接空闲/慢速攻击） |
+| `E_RANGE_NOT_SATISFIABLE` | 416 | Range 非法；响应带 `Content-Range: bytes */<size>`，可据此重发 |
+| `E_NOT_FOUND` | 404 | 静态文件不存在 / 目录没有 index（静态服务） |
+| `E_METHOD_NOT_ALLOWED` | 405 | 路径匹配但方法不允许；看 `Allow` 头 |
+| `E_NO_ROUTE` | 404 | API 服务没有匹配的路由（路径完全没命中） |
+| `E_ROUTE_DISABLED` | 404 | 路由存在但被 `setRouteEnabled(false)` 禁用 |
+| `E_ORIGIN_DENIED` | 403 | 请求的 `Origin` 不在白名单（预检也一样） |
+| `E_UNAUTHORIZED` | 401 | 缺少或错误的 token；看 `WWW-Authenticate: Bearer` |
+| `E_NO_JS_LISTENER` | 503 | 没有 `requestReceived` 监听者（先 `addListener` 再启服务） |
+| `E_JS_TIMEOUT` | 504 | JS 在 `jsTimeoutMs` 内没有 `respondToRequest` |
+| `E_JS_FORWARD_FAILED` | 503 | 转发被中止（非停服原因） |
+| `E_SERVER_STOPPED` | 503 | 服务停止时请求还没处理完 |
+| `E_ROUTE_NO_RESPONSE` | 500 | 原生处理函数没写响应（忘了 `send*` / `forwardToJs`） |
+| `E_FORWARD_UNAVAILABLE` | 503 | 该响应对象没有转交 JS 的能力（正常不会出现） |
+
+**平台专属**（只在 Android 出现，因为 Swift 的处理函数不会抛异常）：
+
+| code | HTTP 状态 | 含义 |
+| --- | --- | --- |
+| `E_HANDLER_FAILED` | 500 | 原生处理函数抛了异常（详细堆栈在 logcat） |
+| `E_SERVER_ERROR` | 500 | API/静态服务内部未捕获异常 |
+| `E_JS_DELIVERY_FAILED` | 503 | 向 WebView 派发事件失败 |
 
 ## 安全与边界
 
 - **默认只绑 `127.0.0.1`**：只有本机（本 App / 同设备的其它进程）能访问；
 - `host: '0.0.0.0'` 会**暴露到局域网**：Android 不需要额外权限；iOS 需要 Info.plist 里的
   `NSLocalNetworkUsageDescription`，首次连接会弹本地网络权限。**生产环境默认不要开**；
-- ACL 只是"够用就好"的隔离（防同设备其它 App / 局域网浏览器随手访问），不是公网级鉴权；
+- ACL 只是"够用就好"的隔离，不是公网级鉴权（见 [ACL](#访问控制acl)）；
 - iOS 的 `rootDir` 必须在 App 沙盒内（Documents / Library / tmp）—— 系统本身就不允许读外面；
 - 静态服务会解析软链并检查是否仍在根目录内，指向外面的软链不会被服务；
 - 请求头 / 请求体 / 并发连接都有上限；
 - **后台**：WebView 被挂起时 JS 处理器不会执行（转交 JS 的请求会超时）；原生路由不依赖 WebView，
   但 iOS 上整个进程被挂起后端口也不可用。
 
-## 验证状态
+## 验证状态与测试
 
-| 环境 | 结果 |
-| --- | --- |
-| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | 探针 **32/32**；宿主侧 HTTP E2E **41/41** |
-| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 探针 **32/32**；宿主侧 HTTP E2E **41/41** |
-| **iOS 模拟器**（GitHub Actions `ios.yml`） | 探针 + 宿主侧 HTTP E2E 见 CI 结果（`LOCALSERVER` / `LOCAL_SERVER_E2E` 注解） |
-| **Web 浏览器** | 服务相关方法全部抛 `UNAVAILABLE`（纯 JS 工具仍可用） |
+| 环境 | App 内探针 | 宿主 HTTP E2E |
+| --- | --- | --- |
+| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | 32/32 | 43/43 |
+| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 32/32 | 43/43 |
+| **iOS 模拟器**（GitHub Actions `ios.yml`：编译 + autotest + 宿主 HTTP E2E） | 32/32 | 43/43 |
+| **Web 浏览器** | 服务方法抛 `UNAVAILABLE`（纯 JS 工具可用） | — |
 
-E2E 覆盖：静态 index/HEAD/Range（含 suffix、416）/404/路径穿越（原文 + `%2e%2e`）/隐藏文件/
-中文路径/1 MiB 文件校验/405/CORS 放行与拒绝；API 的 token（header + query）/Origin 白名单/
-预检/405+Allow/禁用路由/404/JS 转发 JSON/动态路由/UTF-8/204/256 KiB 二进制回环/
-JS 超时 504/411/413/8 并发。
-
-跑测试（App 里的探针会先把两个服务留在 18090/18091）：
+E2E 覆盖：静态 index / HEAD / Range（含 suffix、416）/ 404 / 路径穿越（原文 + `%2e%2e`）/
+隐藏文件 / 中文路径 / 1 MiB 文件 SHA-256 / 405 / CORS 放行与拒绝；API 的 token（header + query）/
+Origin 白名单 / 预检 / 405+Allow / 禁用路由 / 404 / JS 转发 JSON / 动态路由 / UTF-8 / 204 /
+**请求头与响应头（原生 + JS 双向）** / 256 KiB 二进制回环 / JS 超时 504 / 411 / 413 / 8 并发。
 
 ```bash
-# Android 真机 / 模拟器
+# 只测 JS 工具（不需要设备）
+cd plugins/capacitor-local-server && npm run selftest
+
+# 宿主侧 HTTP E2E（App 里的探针会先把服务留在 18090/18091）
 adb -s <serial> forward tcp:18090 tcp:18090
 adb -s <serial> forward tcp:18091 tcp:18091
 node plugins/capacitor-local-server/scripts/e2e-http.mjs
-
-# 只测插件自身逻辑（不需要设备）
-cd plugins/capacitor-local-server && npm run selftest
 ```
 
 ## 已知限制 / 暂不修复
@@ -490,11 +853,12 @@ cd plugins/capacitor-local-server && npm run selftest
 - **HTTP/1.1 keep-alive 未实现**（每个连接一个请求，`Connection: close`）；
 - **只支持单段 Range**，不支持 multipart ranges / `If-Range`；
 - **没有 gzip / 压缩**（本地回环带宽足够）；
-- **不支持 WebSocket / HTTP/2**（需要的话在 `HttpServerCore` 上扩展）；
+- **不支持 WebSocket / HTTP/2**（需要的话在 `HttpServerCore` 上扩展，两端各一份）；
 - **请求体必须带 `Content-Length`**（chunked 不支持）；
 - **base64 走桥**：大响应体内存翻倍，插件不设上限但**不建议**超过几 MB；
 - **iOS 真机未回归**（CI 只跑模拟器）；
-- 路由表在**插件实例**里：Activity 重建（旋转等）后 JS 路由会丢、原生路由启用状态回到默认。
+- 路由表在**插件实例**里：Activity 重建（旋转等）后 JS 路由会丢、原生路由启用状态回到默认；
+- `OPTIONS` 被 CORS 预检占用，不能用作业务路由。
 
 ## 与其它插件的分工
 
