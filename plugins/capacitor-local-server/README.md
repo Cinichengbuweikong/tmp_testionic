@@ -326,6 +326,10 @@ npx cap sync
 
 #### `removeRoute({ routeId }): Promise<RemoveRouteResult>`
 
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `routeId` | `string` | ✅ | 要删除的路由 id |
+
 | 结果字段 | 类型 | 含义 |
 | --- | --- | --- |
 | `removed` | `boolean` | 是否真的删除了 |
@@ -692,11 +696,22 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 
 | 函数 | 说明 |
 | --- | --- |
-| `jsonResponse(body, init?)` | JSON 响应；`init: { status?, headers? }` |
-| `textResponse(text, init?)` | 文本响应（`text/plain; charset=utf-8`） |
-| `binaryResponse(bytes, contentType, init?)` | 二进制响应（必须给 `contentType`） |
+| `jsonResponse(body, init?)` | JSON 响应；`body` 会被 `JSON.stringify`；`init: { status?, headers? }` |
+| `textResponse(text, init?)` | 文本响应（`text/plain; charset=utf-8`）；`init: { status?, headers? }` |
+| `binaryResponse(bytes, contentType, init?)` | 二进制响应（必须给 `contentType`）；`bytes: Uint8Array \| ArrayBuffer` |
 | `emptyResponse(status?)` | 空响应（默认 204） |
 | `toRespondOptions(requestId, response)` | 把 `JsRouteResponse` 转成 `respondToRequest` 的参数 |
+
+**`JsRouteResponse` 字段**（这些构造器的返回值，也是自定义 handler 可以直接返回的对象）：
+
+| 字段 | 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `status` | `number` | `200` | HTTP 状态码 |
+| `headers` | `Record<string,string>` | `{}` | 响应头（同名覆盖） |
+| `contentType` | `string` | — | 便捷字段：`headers` 里没有 `Content-Type` 时用它 |
+| `body` | `string \| Uint8Array \| ArrayBuffer \| null` | — | `string` 按 UTF-8 编码，其它原样发送 |
+
+`createJsRouter` 的 handler 也可以直接返回这种对象（或返回 `undefined` 表示"我自己稍后回应"）。
 
 `JsRouteResponse.body` 支持 `string`（UTF-8）/ `Uint8Array` / `ArrayBuffer` / `null`。
 
