@@ -1879,7 +1879,7 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 | Android 真机 `VITE_AUTOTEST_ONLY=stress` | ✅ A 连续 20/20 exec（60.2s）；B 退出码 0/1/42 全对；C stdout/stderr 分离；D `seq 1 20000` = 108,894 字节 / 20,001 行、code 0；E 连续 5/5 次 Ctrl-C 后立即 exec 成功；F 并发两个 exec 都成功；G 3s 超时 `timedOut:true, code:-1`；H 超时后 `RECOVER-6` 恢复；`DONE` |
 | Android 端口转发数据面 | ✅ `start({forwardPorts:'28090:28081'})` 与运行时 `setPortForward` 两种路径都通：客户机 `nc -l -p 28081 -s 0.0.0.0`，宿主 `adb forward` + `curl http://127.0.0.1:28090/` 得到 `PORT_FWD_OK` |
 | Android x86_64 模拟器（Pixel_6，API 36） | ✅ 按设计**不支持**：`getCapabilities.supported:false`、`reasons` 指明无 arm64-v8a；`start()` → `UNSUPPORTED_DEVICE`，不崩溃；autotest `skipped:true` |
-| iOS CI（模拟器，Alpine 3.25） | ✅ 最新 normal run [`49080463722`](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49080463722) 全绿；`CHECKS` 14 项全 true（含 nativeBridge）；宿主侧 curl 端口转发 `PORT_FWD_OK`；CI 直接使用**入库的** 2026-12-13 `CapISH.xcframework`，不再下载/等待 `ios-ish` artifact |
+| iOS CI（模拟器，Alpine 3.25） | ✅ 最新 normal run [`49081468184`](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49081468184) 全绿；`CHECKS` 14 项全 true（含 nativeBridge）；宿主侧 curl 端口转发 `PORT_FWD_OK`；CI 直接使用**入库的**最新 2026-12-13 `CapISH.xcframework`，不再下载/等待 `ios-ish` artifact |
 | iOS CI `probe=stress` | ✅ run [`49076991592`](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49076991592) 全绿；A 20/20 exec（709ms）；B 0/1/42；C pty 合并模式 `merged:true, sep:true`；D 128,894 字节 / 20,001 行、code 0（iSH pty 较慢，超时给 120s）；E 5/5 中断；F iOS 单 exec：第二个正确 `BUSY` 拒绝，随后 `CONC-A`/`CONC-B` 都成功；G `code:-3, timedOut:true` 3.0s；H `RECOVER-6`；`PLUGIN_AUTOTEST_RESULT.ok:true` |
 
 **本轮修复中直接由这些测试暴露/回归的问题**：
