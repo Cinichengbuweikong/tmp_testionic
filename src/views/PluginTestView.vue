@@ -467,7 +467,9 @@ import { destroyEditor, getEditorValue, initEditor } from 'capacitor-python/edit
 import { Linux } from 'capacitor-linux';
 import { ansiStrip, AnsiStreamFilter } from 'capacitor-linux/utils';
 import { Xterm } from 'capacitor-xterm';
+import { LocalServer } from 'capacitor-local-server';
 import { setupLinuxNativeDemo, readLinuxNativeGuestAck } from '../lib/linux-native-demo';
+import { runLocalServerProbe, stopLocalServerProbe } from '../lib/local-server-selftest';
 import { LIVE_UPDATE_FIXTURE } from '../plugin-test-fixtures';
 
 /**
@@ -2743,6 +2745,8 @@ export default {
     window.__py = { Python, PythonNative, initEditor, getEditorValue, destroyEditor };
     // 调试/自动化入口：CDP 里直接操作 Linux VM（boot / exec / write / stop）
     window.__linux = { Linux };
+    // 调试/自动化入口：CDP 里直接操作本地服务（启停 / 路由 / 自检）
+    window.__localServer = { LocalServer, runLocalServerProbe, stopLocalServerProbe };
 
     // Python 实验台：编辑器先建好（会话懒创建，避免每次进页面都启动解释器）
     try {
@@ -2935,6 +2939,28 @@ export default {
       return;
     }
 
+    // capacitor-local-server 探针：VITE_AUTOTEST_ONLY=localserver
+    //
+    // 探针只做桥能证明的检查；HTTP 行为由宿主脚本（scripts/e2e-http.mjs）在
+    // 服务保持运行时验证（Android 走 adb forward，iOS 模拟器共享 loopback）。
+    if (probeMode === 'localserver') {
+      const probe = await runLocalServerProbe();
+      const result = {
+        ok: probe.ok === true,
+        platform: Capacitor.getPlatform(),
+        only: 'localserver',
+        failed: probe.failed || [],
+        fatal: probe.fatal || null,
+        staticBase: probe.staticBase,
+        apiBase: probe.apiBase,
+        checks: probe.checks,
+      };
+      window.__localServerProbe = probe;
+      window.__pluginTestResult = result;
+      console.log('PLUGIN_AUTOTEST_RESULT ' + JSON.stringify(result).slice(0, 3800));
+      return;
+    }
+
     // 综合验收探针：VITE_AUTOTEST_ONLY=final
     if (probeMode === 'final') {
       try {
@@ -2949,6 +2975,25 @@ export default {
     // CI 提速：VITE_AUTOTEST_ONLY=linux 时只跑 Linux 探针，跳过其它插件的用例
     if (probeMode === 'linux') {
       const onlyResults = { ok: true, platform: Capacitor.getPlatform(), only: 'linux' };
+      // 先跑 capacitor-local-server 探针：它会把两个 HTTP 服务留在 18090/18091 上，
+      // CI 的宿主步骤随后用 curl / node 脚本直连验证真实 HTTP 行为。
+      // 这里只放少量字段：iOS 模拟器会把过长的 PLUGIN_AUTOTEST_RESULT 截断，
+      // 详细结果看独立的 PLUGIN_LOCALSERVER 行。
+      try {
+        const localServer = await runLocalServerProbe();
+        onlyResults.localServer = {
+          ok: localServer.ok === true,
+          failed: localServer.failed || [],
+          staticBase: localServer.staticBase,
+          apiBase: localServer.apiBase,
+        };
+        if (localServer.ok !== true) {
+          onlyResults.ok = false;
+        }
+      } catch (err) {
+        onlyResults.ok = false;
+        onlyResults.localServer = { ok: false, fatal: String((err && err.message) || err).slice(0, 160) };
+      }
       try {
         const probe = await runLinuxOnlyProbe();
         onlyResults.linuxIos = probe;

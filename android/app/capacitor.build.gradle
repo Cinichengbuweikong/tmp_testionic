@@ -20,6 +20,7 @@ dependencies {
     implementation project(':capacitor-keyboard-avoiding')
     implementation project(':capacitor-linux')
     implementation project(':capacitor-live-update')
+    implementation project(':capacitor-local-server')
     implementation project(':capacitor-my-plugin')
     implementation project(':capacitor-native-basics')
     implementation project(':capacitor-native-files')

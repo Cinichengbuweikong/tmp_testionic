@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 监听本地端口（127.0.0.1 或 0.0.0.0）需要 INTERNET 权限。
+         Capacitor 应用模板通常已经声明，这里再声明一次保证插件独立可用。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+</manifest>

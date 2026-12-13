@@ -385,6 +385,12 @@ jobs:
           else
             echo "::notice::XTERM|(not found in simulator console)"
           fi
+          localserver_line=$(grep -o 'PLUGIN_LOCALSERVER .*' sim-console.log | tail -n 1 || true)
+          if [ -n "$localserver_line" ]; then
+            echo "::notice::LOCALSERVER|$(printf '%s' "$localserver_line" | cut -c1-900)"
+          else
+            echo "::notice::LOCALSERVER|(not found in simulator console)"
+          fi
 
           # ---- Linux <-> 原生 双向通信示例 ----
           # 原生侧由 `--ln-demo` 启动（AppDelegate），客机侧由 Linux 探针里的
@@ -433,6 +439,40 @@ jobs:
             fi
             echo "LN_DEMO ok: native <-> linux both directions"
           fi
+
+      # ---- capacitor-local-server：宿主侧 HTTP 端到端 ----
+      # App 里的探针把静态服务(18090) / API 服务(18091) 留在运行状态；iOS 模拟器与宿主共享
+      # loopback，所以这里用同一份 e2e 脚本（真机/模拟器也用它）验证真实 HTTP 行为：
+      # 静态文件 / Range / 404 / 路径穿越 / ACL&token / 原生路由 / JS 转发 / 504 等。
+      - name: Local server HTTP E2E (host -> simulator)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available --json \
+            | jq -r '[.devices[][] | select(.name | test("iPhone"))][0].udid')
+          if ! curl -fsS --max-time 2 http://127.0.0.1:18090/hello.txt >/dev/null 2>&1; then
+            echo "local server not reachable yet, relaunching app to re-run the probe"
+            xcrun simctl terminate "$UDID" com.myapp.testionic 2>/dev/null || true
+            sleep 1
+            xcrun simctl launch "$UDID" com.myapp.testionic >/dev/null 2>&1 || true
+          fi
+          ready=0
+          for i in $(seq 1 90); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18090/hello.txt >/dev/null 2>&1; then
+              echo "local server ready after ~$((i * 2))s"
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::LOCAL_SERVER|静态服务没有在 18090 上就绪（看 PLUGIN_LOCALSERVER / sim-console.log）"
+            exit 1
+          fi
+          node plugins/capacitor-local-server/scripts/e2e-http.mjs \
+            --static http://127.0.0.1:18090 \
+            --api http://127.0.0.1:18091 \
+            --token ls-e2e-token
 
       - name: Upload simulator artifacts
         if: always()

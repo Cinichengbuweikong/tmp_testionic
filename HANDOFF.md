@@ -1,9 +1,139 @@
-# HANDOFF（最新交接，2026-12-10 22:20 CST）
+# HANDOFF（最新交接，2026-12-13 16:10 CST）
 
 > **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
 > 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
 > 当前事实：**原生只发原始字节；纯文本由调用方用 `capacitor-linux/utils` 的 `ansiStrip`
 > 自行过滤；xterm 插件用通用 `connect()` 接线**。若与各插件 README 冲突，以本节 + README 为准。
+
+## 2026-12-13：capacitor-linux 收尾 / 清理 / 当前交接
+
+> 本节是本次会话的最新状态；下面的 2026-12-10、12-05、12-02 等都是历史记录。
+> **本次 HANDOFF 更新没有提交 GitHub**（用户要求只写本地交接）；代码已经直接 push 到
+> `origin/main`，当前本地/远端都是 `23305a7`，除本文件外工作区干净。
+
+### 1. 当前仓库和插件状态
+
+- 当前 `main` = `origin/main` = `23305a7 docs(linux): cite latest committed-engine CI run`。
+- 本轮之前的代码提交（已在 GitHub）：`92d0c80`（Linux 修复/测试）、`c16b0db`（iOS stress
+  语义）、`9e38d3d`（CI 用入库引擎 + README）、`e686280`（保存最新 CapISH artifact）、
+  `f4e3316`/`23305a7`（README 收尾）。本轮是**直接 `git push`**，没有再走 API 推送。
+- `plugins/capacitor-python` 清理后约 **0.34 MB / 35 文件**。
+- `plugins/capacitor-linux` 清理后约 **8.28 MB / 51 文件**。
+- 两边 `git status` 干净；`HANDOFF.md` 是唯一本地修改（未提交）。
+- 根项目 `node_modules`、Android App 的 `android/app/build` 等**没有**清理；只清了这两个
+  插件内部的生成物/依赖，方便整个插件目录移走。
+
+### 2. 清理明细（方便恢复）
+
+已删除（均为可重建生成物/依赖）：
+
+```text
+plugins/capacitor-python/dist/
+plugins/capacitor-python/node_modules/
+plugins/capacitor-python/android/build/
+plugins/capacitor-linux/dist/
+plugins/capacitor-linux/node_modules/
+plugins/capacitor-linux/android/build/
+plugins/capacitor-linux/runtime/        # Android kernel/rootfs/QEMU，~173 MB
+```
+
+注意：
+
+- `plugins/capacitor-python/runtime/worker.mjs` 是 **Git 跟踪的源码**，清理时误删后已恢复，
+  当前保留。不要把它当成生成物删掉。
+- Python 的 `android/build/` 里原本包含 Chaquopy/Python env、pip/site-packages；删除后
+  Android Python 首次构建会重新生成。
+- Linux 的 `runtime/` 删除后 Android 端会报 `ENGINE_MISSING`，需要重新 fetch：
+  `cd plugins/capacitor-linux && python3 scripts/fetch-linux-runtime.py`。
+- Python 各平台运行时（Android Pyodide / iOS Python-Apple-support）也不在插件内，需要按
+  `plugins/capacitor-python/README.md` 的 fetch 脚本重新下载。
+- 删除总量约 **904 MB**。
+
+### 3. iOS ISH 产物：必须保留，已入库
+
+**用户明确要求：只留这一份 ISH，不要删除，且 Linux 插件 clone 后 iOS 直接可用。**
+
+已保留并通过 sha256 校验：
+
+```text
+plugins/capacitor-linux/ios/CapISH.xcframework/                 # device arm64 + simulator arm64
+  ios-arm64/libcapish.a                 30DE97BF7D5DFF73DB0A042880DE4278A0C2A98DEB8AD632B778051E3436D55B
+  ios-arm64-simulator/libcapish.a       564C1F9E9C023BB1067FAAFAC87AA10BC0C51ADA6DA456B595D0050355E500BA
+plugins/capacitor-linux/ios/ish-headers/ISHShellExecutor.h
+plugins/capacitor-linux/ios/Sources/CapISHBridge/include/ISHShellExecutor.h
+plugins/capacitor-linux/ios/Sources/LinuxPlugin/Resources/rootfs.tar
+  rootfs sha256                         BEDC3A28DEDC8A868527B522D4C200529189603522B6008CD1C889BEC97572D0
+plugins/capacitor-linux/ios/CAPISH-LICENSE*.md
+plugins/capacitor-linux/ios/PREBUILT.md
+```
+
+- 最新 artifact 来源：`ios-ish` run `49080463767`（对应插件 commit `9e38d3d`，Xcode 16.4）。
+- `Package.swift` 检测 `ios/CapISH.xcframework` 存在即链接为 `CapISH` binaryTarget。
+- `.github/workflows/ios.yml` 已改为 **只校验入库 xcframework**，不再下载/等待 `ios-ish`
+  artifact；正常 CI run `49081468184` 已在“只用入库引擎”的情况下全绿。
+- 只有升级 iSH、改 `scripts/vm/*.c`、改 `scripts/patches/*` 或换 Xcode/SDK 才需要重建
+  引擎；重建后要更新 `ios/PREBUILT.md` 的 sha，并提交 xcframework。
+- 两版最新引擎的源码功能相同：逐个 object 比较只有 `kernel_uname.c.o` 不同，差异是
+  编译期 `__TIME__`（`06:17:06` vs `07:11:55`）；因此重建的 hash 会变，但功能一致。
+  要完全可复现需要固定 `__DATE__/__TIME__` 或 `SOURCE_DATE_EPOCH`。
+
+### 4. 本轮 Linux 插件修复/验证（已完成，不要再重复踩坑）
+
+已验证：
+
+- Android 真机（`32e93a6d`，arm64/Android 10）全量 `VITE_AUTOTEST_ONLY=linux`：
+  `PLUGIN_CHECKS` 13 项全 true，`PLUGIN_AUTOTEST_RESULT.ok:true`；包含
+  exec/bulkWrite/vmState/interrupt/mirror/persistence/modes/network/share/xterm/Python。
+- Android 真机 `VITE_AUTOTEST_ONLY=stress`：A 20/20 exec、B 退出码 0/1/42、C
+  stdout/stderr 分离、D 108,894 B/20,001 行、E 5/5 中断、F 并发、G 超时、H 恢复，
+  全 true。
+- Android x86_64 模拟器（Pixel_6）：`getCapabilities.supported:false`，
+  `start()` → `UNSUPPORTED_DEVICE`，不崩溃；这是**设计边界**。
+- Android 端口转发数据面：`adb forward` + 宿主 `curl` 拿到 `PORT_FWD_OK`；客户机服务
+  必须监听 IPv4 `0.0.0.0`（busybox `nc` 默认只监听 `::` 会失败）。
+- iOS CI normal run `49081468184`：`CHECKS` 14 项全 true，宿主 curl 端口转发通过；
+  最终文档 commit 的 CI `49082917445` 也 success。
+- iOS stress run `49076991592`：A 20/20（709ms）、B 0/1/42、C pty 合并模式
+  `merged:true,sep:true`、D 128,894 B/20,001 行、E 5/5、F 单 exec BUSY 拒绝后恢复、
+  G `code:-3,timedOut:true`、H `RECOVER-6`，`PLUGIN_AUTOTEST_RESULT.ok:true`。
+  **注意**：这条 stress 用的是上一版同源 engine（`6B16…/CB39…`）；最新入库二进制
+  `30DE…/564C…` 之后由 normal CI `49081468184` 验证，但没有用最新二进制重跑 stress。
+  如需严格复测：GitHub Actions → iOS → Run workflow → `probe=stress`。
+
+主要修复（细节见 README/提交历史）：
+
+- Android：`runId` generation 隔离旧 pump/waiter；STARTING 前移到解包前、准备失败回 ERROR；
+  干净 `poweroff -f` 不再误报 CRASHED；`WRITE_DROPPED` 不再谎报后台继续；QEMU stdout
+  排空、fd/socket 清理；磁盘只扩不截；镜像源 lines 模式；端口转发回滚；ABI/引擎能力；
+  INTERNET 权限；单线程 ioWorker；exec 输出上限。
+- Android exec-agent：每请求独立 `setsid`/进程组、`trap` + 父进程兜底清 req；启动清陈旧
+  `.alive`、等待 30s；修复 `exit/exec` 重执行、孙进程残留、首次 exec 偶发 unavailable。
+- iOS：`status.portForwards` JSON-safe；rootfs 内容 SHA256 标记（修复 App 升级清 rootfs）；
+  boot 中 reset/stop/restart 保护；exec onFinish 竞态补发；8MiB 字节上限；UTF-8 carry；
+  pty `-EAGAIN` 重试；sendKey 部分写拒绝；rootfs extractor 空文件/权限/失败处理；
+  PortForwarder loopback reuse。
+- stress/CI：探针平台感知；iOS pty 合并；iOS 单 exec BUSY 语义；stress 模式不启动
+  `--ln-demo`，避免 native demo 抢 collector；D iOS 120s；`probe=stress` dispatch。
+
+### 5. 继续工作时的第一步
+
+1. 先读 `plugins/capacitor-linux/README.md` 和 `ios/PREBUILT.md`（已按当前状态更新）。
+2. 如果只是用 iOS：保留 `ios/CapISH.xcframework`，直接 `npx cap sync ios`，**不要重新编译 iSH**。
+3. 如果要跑 JS/TS：先 `npm install` 并重新构建插件 `dist/`（两个插件的 `dist` 已被清理）。
+4. 如果要在 Android 跑 Linux：先重新生成 `runtime/`；否则会 `ENGINE_MISSING`。
+5. 如果要在 Android 跑 Python：按 Python README 重新 fetch 平台运行时。
+6. 改 iOS 引擎 C 代码后：`ios-ish` workflow 构建 → 下载 artifact → 更新 `ios/PREBUILT.md` 的
+   sha/日期并提交；普通 CI 现在只认入库产物，不会再自动下载。
+
+### 6. 已知边界
+
+- iOS 只在模拟器 CI 回归过，**iOS 真机尚未回归**。
+- Android x86_64 模拟器不支持是设计行为；arm64 才可用。
+- iOS pty 合并 stdout/stderr，`exec().stderr` 通常为空；iOS 单 exec，第二个并发 exec
+  返回 `BUSY`（与 Android 排队不同）。
+- 端口转发只支持 TCP，宿主只绑 127.0.0.1；客户机服务应监听 IPv4 `0.0.0.0`。
+- 自定义 iOS rootfs tar 仍应按可信输入处理（未做完整 symlink-parent sandbox）；内置 rootfs 安全。
+- `HANDOFF.md` 本次未提交；后续会话可直接追加/替换本节。
 
 ## 2026-12-10：Android 自动化插件 capacitor-automation
 

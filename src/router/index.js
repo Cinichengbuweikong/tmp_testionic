@@ -39,6 +39,11 @@ const router = new VueRouter({
       component: () => import('../views/AutomationPlayground.vue')
     },
     {
+      path: '/local-server',
+      name: 'local-server-playground',
+      component: () => import('../views/LocalServerPlayground.vue')
+    },
+    {
       path: '/about',
       name: 'about',
       // route level code-splitting

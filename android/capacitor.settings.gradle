@@ -35,6 +35,9 @@ project(':capacitor-linux').projectDir = new File('../plugins/capacitor-linux/an
 include ':capacitor-live-update'
 project(':capacitor-live-update').projectDir = new File('../plugins/capacitor-live-update/android')
 
+include ':capacitor-local-server'
+project(':capacitor-local-server').projectDir = new File('../plugins/capacitor-local-server/android')
+
 include ':capacitor-my-plugin'
 project(':capacitor-my-plugin').projectDir = new File('../plugins/capacitor-my-plugin/android')
 

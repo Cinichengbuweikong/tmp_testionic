@@ -1,0 +1,44 @@
+{
+  "name": "capacitor-local-server",
+  "version": "0.1.0",
+  "description": "Capacitor 本机 HTTP 服务插件（模板）：在设备上启动静态文件服务与 API 服务，路由逻辑在原生侧定义，也可把请求转交给 WebView 里的 JS 处理（base64 响应体）。",
+  "main": "dist/esm/index.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/esm/index.d.ts",
+  "files": [
+    "android/src/main/",
+    "android/build.gradle",
+    "ios/Sources",
+    "Package.swift",
+    "dist/"
+  ],
+  "keywords": [
+    "capacitor",
+    "plugin",
+    "local-server",
+    "http-server",
+    "static-server",
+    "api-server",
+    "template"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc",
+    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\"",
+    "selftest": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/selftest-helpers.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=8.0.0"
+  },
+  "capacitor": {
+    "android": {
+      "src": "android"
+    },
+    "ios": {
+      "src": "ios"
+    }
+  }
+}
