@@ -259,6 +259,16 @@ static int capish_shell_write_impl(const char *data, int len, bool echo) {
     int idle = 0;
     while (total < len) {
         ssize_t n = tty_input(tty, data + total, (size_t) (len - total), false);
+        if (n == -EAGAIN) {
+            // 输入缓冲满时 iSH 返回 -EAGAIN（不是 0）。等它排空后重试；
+            // 旧实现把任何负数当 fatal，大段粘贴 4ms 就截断。
+            if (++idle > 500) {
+                shell_log("tty_input blocked: wrote %d/%d bytes", total, len);
+                break;
+            }
+            usleep(1000);
+            continue;
+        }
         if (n < 0) {
             if (total > 0) {
                 break;

@@ -121,6 +121,8 @@ export interface LinuxInfo {
   rootfsBytes?: number;
   /** QEMU 二进制 + 依赖库字节数。 */
   qemuBytes?: number;
+  /** iOS：共享目录是否已挂到客户机 /mnt/host。 */
+  shareMounted?: boolean;
   state: LinuxVmState;
 }
 
@@ -157,6 +159,11 @@ export interface LinuxStartOptions {
    */
   rootfsMode?: 'ram' | 'disk';
   /**
+   * 旧版 Android 持久化开关；等价于 `rootfsMode:'disk'`（仅 Android）。
+   * @deprecated 请使用 `rootfsMode:'disk'`。
+   */
+  persistent?: boolean;
+  /**
    * 持久化数据盘大小（MB），默认：`rootfsMode:'disk'` 时 2048，否则 1024。
    * 范围 64..8192。`'ram'` 模式下只有 `persistent:true` 才会用到。
    */
@@ -184,9 +191,12 @@ export interface LinuxStartOptions {
 /** `getStatus()` 的返回。 */
 export interface LinuxStatus {
   state: LinuxVmState;
-  /** 是否处于 starting/running/stopping。 */
+  /**
+   * `running` 在 Android = state 为 starting/running/stopping；iOS 旧版只表示
+   * shell pid > 0（starting 时为 false）。跨平台判断请优先看 `state`。
+   */
   running: boolean;
-  /** QEMU 进程 pid。 */
+  /** QEMU 进程 pid（Android 当前不返回；保留字段兼容）。 */
   pid?: number;
   /** 启动时刻（Unix ms）。 */
   startedAt?: number;
@@ -204,7 +214,7 @@ export interface LinuxStatus {
   persistence?: 'none' | 'disk' | 'data-disk';
   /** 客户机 rootfs 形态（Android 有值，iOS 为 `disk`）。 */
   rootfsMode?: string;
-  /** 端口转发规则（Android）。 */
+  /** 当前端口转发规则（iOS/Android 都返回）。 */
   forwardPorts?: string;
   /** 客户机 shell 的 pid（iOS；Android 通常没有）。 */
   shellPid?: number;
@@ -395,8 +405,10 @@ export interface LinuxExecOptions {
   /** 在客户机里执行的 shell 命令（可以包含引号、换行、管道等）。 */
   command: string;
   /**
-   * 超时（ms），默认 30000。超时会向控制台发 Ctrl-C 并返回 `timedOut: true`。
-   * 超时时的 `code`：iOS 为 -3，Android 为进程退出码（通常 -1）；以 `timedOut` 为准。
+   * 超时（ms），默认 30000。
+   * - Android：超时会创建 kill 文件杀整组（不向 tty 写 Ctrl-C），返回 `timedOut:true`；
+   * - iOS：超时会向控制台发 Ctrl-C，返回 `timedOut:true`。
+   * 超时不会强杀宿主侧执行线程。
    */
   timeoutMs?: number;
 }
@@ -405,26 +417,27 @@ export interface LinuxExecOptions {
 export interface LinuxExecResult {
   /**
    * 命令退出码（被 Ctrl-C 中断时为 130）。
-   * 超时：iOS -3、Android -1（看 `timedOut`）；输出被 4MB 上限截断：Android -2。
+   * 超时：iOS -3、Android -1（看 `timedOut`）；Android 输出超限为 -2（看 `truncated`）。
    */
   code: number;
-  /** 标准输出。 */
+  /** 标准输出（Android/iOS 都保留原始 ANSI 控制序列）。 */
   stdout: string;
-  /** 标准错误（走 /dev/ttyAMA1，所以不会和 stdout 混在一起）。 */
+  /** 标准错误（Android 来自独立 err 文件；iOS 的 pty 合并到 stdout，通常为空）。 */
   stderr: string;
   /** 耗时（ms）。 */
   durationMs: number;
-  /** 是否超时（超时会先向控制台发 Ctrl-C）。 */
+  /** 是否超时。 */
   timedOut: boolean;
   /**
-   * 是否被 `sendKey('ctrl+c')` / `write('\u0003')` 中断（Android 立即检测；
-   * iOS 从 2026-12 起也支持，不再等满 timeout）。
+   * 是否被 `sendKey('ctrl+c')` / `write('\u0003')` 中断。
    *
    * 为什么需要这个字段：shell 在前台任务被 SIGINT 杀掉后会**中止整条命令列表**，
    * `exec()` 的结束标记因此永远不会打印。插件检测到这个情况会立即返回
    * （`code: 130`、`interrupted: true`），而不是干等到超时。
    */
   interrupted: boolean;
+  /** Android：输出超过宿主上限（每流 8 MiB，总计 16 MiB）被截断。 */
+  truncated?: boolean;
   /**
    * 是否因为 `stop()`（VM 停止）而被中止。
    * Android 会立刻返回并置 true（code=-1、timedOut=false）；
@@ -442,7 +455,7 @@ export interface LinuxConsoleEvent {
    * 要纯文本请用 `capacitor-linux/utils` 的 `ansiStrip()` / `AnsiStreamFilter`。
    */
   data: string;
-  /** `stdout` = 控制台（ttyAMA0）；`stderr` = 侧信道（ttyAMA1）。 */
+  /** Android: stdout=控制台(ttyAMA0)，stderr=侧信道(ttyAMA1)；iOS pty 合并，通常是 stdout。 */
   stream: 'stdout' | 'stderr';
 }
 

@@ -1,6 +1,7 @@
 import Foundation
 import Capacitor
 import CapISHBridge
+import CryptoKit
 
 /**
  * iOS 侧的 capacitor-linux：引擎是 **iSH-ARM64**（AArch64 用户态 Linux 模拟器，
@@ -150,6 +151,23 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         return nil
     }
 
+    /// rootfs.tar 的内容指纹。不能把 bundle 绝对路径写进 marker：iOS 每次安装/升级
+    /// 都会给 bundle 容器换 UUID，否则升级后会把 Documents 里正在使用的 rootfs 当成
+    /// “换了来源”重新解包，用户数据全丢。
+    private static func archiveFingerprint(_ path: String) -> String? {
+        guard let stream = InputStream(fileAtPath: path) else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var hasher = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let n = stream.read(&buffer, maxLength: buffer.count)
+            if n <= 0 { break }
+            hasher.update(data: Data(buffer[0..<n]))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
 
     // ------------------------------------------------------------ capabilities
 
@@ -228,6 +246,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let effectiveState = state
         // forwardRules 由 forwardQueue 写，这里必须加锁读快照（map 时锁已释放）。
         let rules = withRules { Array(forwardRules.values) }
+            .sorted { $0.hostPort < $1.hostPort }
+            .map(forwardRuleDict)
         var payload: [String: Any] = [
             "state": effectiveState,
             "running": shellPid > 0,
@@ -236,6 +256,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             "consoleTty": "",
             "stderrTty": "",
             "persistence": "disk",
+            "rootfsMode": "disk",
             "shellPid": Int(shellPid),
             "portForwards": rules
         ]
@@ -329,13 +350,27 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
             // 1) 首次启动：解包 rootfs。用 marker 文件判断，避免"解到一半也认为完成"。
             let marker = linuxDir.appendingPathComponent(".rootfs-ok").path
+            // 用内容指纹而不是 bundle 绝对路径：App 升级后 bundle 容器 UUID 会变。
+            let archiveFingerprint = LinuxPlugin.archiveFingerprint(archivePath)
             let needExtract: Bool = {
                 // rootfs 目录被手动删掉、但 marker 还在时也要重新解包。
                 guard FileManager.default.fileExists(atPath: rootDir) else { return true }
                 guard FileManager.default.fileExists(atPath: marker) else { return true }
-                // 注意别叫 done：外层有个 DispatchGroup 同名，容易遮蔽出错
-                let recorded = (try? String(contentsOfFile: marker, encoding: .utf8)) ?? ""
-                return recorded.trimmingCharacters(in: .whitespacesAndNewlines) != archivePath
+                let recorded = ((try? String(contentsOfFile: marker, encoding: .utf8)) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if let archiveFingerprint, recorded == archiveFingerprint {
+                    return false
+                }
+                // 兼容旧版本 marker（存的是 bundle/tar 绝对路径）：只要 rootfs 还在就
+                // 迁移到新指纹，避免升级后第一次 start 把用户数据重新解包掉。
+                if recorded.hasPrefix("/"), recorded.hasSuffix("rootfs.tar"),
+                   FileManager.default.fileExists(atPath: rootDir),
+                   let archiveFingerprint {
+                    try? archiveFingerprint.write(toFile: marker, atomically: true, encoding: .utf8)
+                    capishLog("migrated legacy rootfs marker -> content fingerprint")
+                    return false
+                }
+                return true
             }()
             if needExtract && capish_start_state() == 2 {
                 // iSH 已经 boot 过：此时删 ish-root 再解包会破坏正在使用的 mount/fd，
@@ -358,6 +393,14 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     return
                 }
+                guard let archiveFingerprint else {
+                    guard settle.claim() else { return }
+                    DispatchQueue.main.async {
+                        self.state = "error"
+                        call.reject("ROOTFS_READ_FAILED: 无法读取 \(archivePath)", "ROOTFS_READ_FAILED")
+                    }
+                    return
+                }
                 capishLog("extracting rootfs -> \(rootDir)")
                 // 重新解包前清掉旧目录，避免上次半成品残留
                 try? FileManager.default.removeItem(atPath: rootDir)
@@ -372,7 +415,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     return
                 }
-                try? archivePath.write(toFile: marker, atomically: true, encoding: .utf8)
+                try? archiveFingerprint.write(toFile: marker, atomically: true, encoding: .utf8)
             }
 
             // rootfs 就绪后补 DNS（apk 在线安装 python3 等依赖它）
@@ -436,25 +479,29 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             // 这里加一个"只生效一次"的闸门：主线程 3 秒内没发出结果，就从后台直接 resolve。
             capishLog("schedule resolve (main + 3s fallback)")
             DispatchQueue.main.async {
-                guard settle.claim() else { return }
+                let claimed = settle.claim()
+                // 如果 BOOT_TIMEOUT 已经 claims，boot 线程随后才成功：调用方已经收到
+                // reject，但真实 VM 是 running，状态/forwarder 仍要如实更新。
                 self.state = "running"
                 self.startedAt = Date()
                 // 端口转发在队列上恢复（start/stop 都要等 listener 就绪/释放，不占主线程）
                 self.forwardQueue.async { self.restoreForwarders() }
-                call.resolve([
-                    "state": self.state,
-                    "running": true,
-                    "memoryMb": 0,
-                    "cpus": 0,
-                    "consoleTty": "",
-                    "stderrTty": "",
-                    // realfs 的 rootfs 就落在 Documents 里，重启 App 也在 → 是持久的
-                    "persistence": "disk",
-                    "rootfsMode": "disk",
-                    "rootfsDir": rootDir,
-                    "shellPid": Int(shellPid),
-                    "booted": true
-                ])
+                if claimed {
+                    call.resolve([
+                        "state": self.state,
+                        "running": true,
+                        "memoryMb": 0,
+                        "cpus": 0,
+                        "consoleTty": "",
+                        "stderrTty": "",
+                        // realfs 的 rootfs 就落在 Documents 里，重启 App 也在 → 是持久的
+                        "persistence": "disk",
+                        "rootfsMode": "disk",
+                        "rootfsDir": rootDir,
+                        "shellPid": Int(shellPid),
+                        "booted": true
+                    ])
+                }
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3.0) {
                 if settle.claim() {
@@ -516,6 +563,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("BUSY_STARTING: 等 start() 完成后再 stop", "BUSY_STARTING")
             return
         }
+        if capish_start_state() == 1 {
+            call.reject("BUSY_STARTING: iSH boot 仍在进行，不能安全 stop", "BUSY_STARTING")
+            return
+        }
         ShellSink.shared.abort()
         _ = capish_shell_kill_wrapper(9)
         state = "stopped"
@@ -544,6 +595,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
 
         if state == "starting" {
             call.reject("BUSY_STARTING: 等 start() 完成后再 reset", "BUSY_STARTING")
+            return
+        }
+        if capish_start_state() == 1 {
+            call.reject("BUSY_STARTING: iSH boot 仍在进行，不能安全 reset", "BUSY_STARTING")
             return
         }
         let booted = capish_start_state() == 2
@@ -606,6 +661,10 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("BUSY_STARTING: 等 start() 完成后再 restart", "BUSY_STARTING")
             return
         }
+        if capish_start_state() == 1 {
+            call.reject("BUSY_STARTING: iSH boot 仍在进行，不能安全 restart", "BUSY_STARTING")
+            return
+        }
         ShellSink.shared.abort()
         // 先让队列把 listener 关掉，再 start()；两者都在同一个串行队列上，顺序有保证。
         forwardQueue.async { [weak self] in
@@ -629,21 +688,24 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         // 兼容两种入参：{data} 或 {text}
         let text = call.getString("data") ?? call.getString("text") ?? ""
-        if text.isEmpty {
-            call.reject("INVALID_ARGUMENT: data/text is required", "INVALID_ARGUMENT")
-            return
-        }
         // encoding: 'utf8'（默认）| 'base64'（传二进制）
         let encoding = (call.getString("encoding") ?? "utf8").lowercased()
         let bytes: [UInt8]
         if encoding == "base64" {
-            guard let data = Data(base64Encoded: text, options: [.ignoreUnknownCharacters]) else {
+            // 不用 .ignoreUnknownCharacters：否则非法 base64 会静默变成 0 字节，
+            // 调用方看到的是成功而不是 INVALID_ARGUMENT（和 Android 对齐）。
+            guard let data = Data(base64Encoded: text) else {
                 call.reject("INVALID_ARGUMENT: invalid base64 data", "INVALID_ARGUMENT")
                 return
             }
             bytes = Array(data)
         } else {
             bytes = Array(text.utf8)
+        }
+        if bytes.isEmpty {
+            // 和 Android 一致：空 data 是成功的 0 字节写入。
+            call.resolve(["written": 0])
+            return
         }
         let written = bytes.withUnsafeBufferPointer { buf -> Int32 in
             guard let base = buf.baseAddress else { return -1 }
@@ -654,7 +716,8 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
                         "WRITE_PARTIAL")
             return
         }
-        if bytes.count == 1 && (bytes[0] == 0x03 || bytes[0] == 0x1c) {
+        // 和 Android 一样扫描整个 buffer：`x\u0003` 也应中断当前 exec。
+        if bytes.contains(0x03) || bytes.contains(0x1c) {
             ShellSink.shared.interruptActiveExec()
         }
         call.resolve(["written": Int(written)])
@@ -684,6 +747,11 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             if n < 0 { break }
             written += Int(n)
+        }
+        if written != bytes.count * repeatCount {
+            call.reject("WRITE_PARTIAL: 只写入 \(written)/\(bytes.count * repeatCount) 字节（客户机没及时消费 pty）",
+                        "WRITE_PARTIAL")
+            return
         }
         if written > 0 && (key == "ctrl+c" || key == "ctrl+\\" || key == "break") {
             ShellSink.shared.interruptActiveExec()
@@ -728,6 +796,7 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         case "f11": return Array("\u{1b}[23~".utf8)
         case "f12": return Array("\u{1b}[24~".utf8)
         default:
+            if key == "ctrl+\\" { return [0x1c] }
             if key.hasPrefix("ctrl+"), key.count == 6, let c = key.dropFirst(5).first {
                 if c == "@" || c == " " {
                     return [0x00]        // ctrl+@ / ctrl+space = NUL
@@ -751,12 +820,13 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         let share = (docs as NSString).appendingPathComponent("linuxvm/share")
         let exists = FileManager.default.fileExists(atPath: share)
         let mounted = capish_share_mounted_wrapper() != 0
+        let shellRunning = capish_shell_pid_wrapper() > 0
         call.resolve([
             "hostPath": share,
             "guestPath": "/mnt/host",
             "exists": exists,
             "mounted": mounted,
-            "available": capish_available() != 0 && mounted,
+            "available": capish_available() != 0 && mounted && shellRunning,
             "note": mounted
                 ? "iOS：realfs 把 hostPath 挂到客户机 /mnt/host（双向、实时）；在“文件”App 里也能看到 Documents"
                 : "iOS：共享目录尚未挂载（VM 未 boot 成功或 no_mount）；hostPath 已创建"
@@ -816,7 +886,13 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             try? fm.removeItem(at: mirrorConfigURL)
         }
-        let applied = applyApkMirror()
+        let applied: Bool
+        if capish_shell_pid_wrapper() > 0 {
+            applied = applyApkMirror()
+        } else {
+            // 仅写入配置，等下次 start() 应用；不能声称已在运行中的客户机立即生效。
+            applied = false
+        }
         var ret = apkMirrorPayload()
         ret["applied"] = applied
         call.resolve(ret)
@@ -1154,6 +1230,14 @@ public class LinuxPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let started = Date()
         if written < 0 || Int(written) < bytes.count {
+            // 半条包装命令可能留在 shell 行编辑器中；发 Ctrl-C 清掉，避免下一次
+            // exec 把新命令拼到旧行后面。
+            var ctrlC: [UInt8] = [0x03]
+            ctrlC.withUnsafeBufferPointer { buf in
+                if let base = buf.baseAddress {
+                    _ = capish_shell_write_wrapper(base, 1)
+                }
+            }
             // 一定要把收集器释放掉，否则后续所有 exec 都会一直 BUSY。
             ShellSink.shared.end()
             ShellSink.shared.clearEcho()
@@ -1276,6 +1360,8 @@ final class ShellSink {
     static let shared = ShellSink()
 
     private let lock = NSLock()
+    private let utf8Lock = NSLock()
+    private var utf8Carry = Data()
     private var collector: ExecCollector?
     private weak var plugin: LinuxPlugin?
     /// 等待从终端输出里吞掉的“输入回显”（exec 的包装命令行）。
@@ -1396,6 +1482,36 @@ final class ShellSink {
         }
         c?.feed(payload, isStderr: isStderr)
     }
+
+    /// C 回调给的是原始字节。PTY 输出/guest write 都可能把一个 UTF-8 多字节字符
+    /// 切到两个 chunk 里；每个 chunk 独立 `String(decoding:)` 会产生 U+FFFD。
+    /// 这里保留最后 ≤3 个未完成字节，与下一个 chunk 拼接后再解码。
+    func handleBytes(_ data: Data, isStderr: Bool) {
+        utf8Lock.lock()
+        var combined = utf8Carry
+        combined.append(data)
+        var decoded: String?
+        var consumed = combined.count
+        for cut in 0...min(3, combined.count) {
+            let prefix = combined.prefix(combined.count - cut)
+            if let text = String(data: prefix, encoding: .utf8) {
+                decoded = text
+                consumed = prefix.count
+                break
+            }
+        }
+        if let decoded {
+            utf8Carry = Data(combined.suffix(combined.count - consumed))
+            utf8Lock.unlock()
+            handle(decoded, isStderr: isStderr)
+        } else {
+            // 真正的非法 UTF-8：按 replacement 解码，不能把 carry 永久卡住。
+            let text = String(decoding: combined, as: UTF8.self)
+            utf8Carry.removeAll()
+            utf8Lock.unlock()
+            handle(text, isStderr: isStderr)
+        }
+    }
 }
 
 /// 一次 `exec()` 的收集器：解析 `\x1fB<id>\x1f` / `\x1fE<id>:<code>\x1f` 标记。
@@ -1414,8 +1530,22 @@ final class ExecCollector {
     /// 输出超过上限被截断（8 MiB）
     private(set) var truncated = false
     private(set) var interrupted = false
-    /// 完成（找到结束标记或超时）时回调一次，参数 true=正常结束
-    var onFinish: ((Bool) -> Void)?
+    /// 完成（找到结束标记或超时）时回调一次，参数 true=正常结束。
+    /// 如果 finish 先于 onFinish 赋值（快速命令/iSH 输出线程），先把结果暂存，
+    /// 等 onFinish 安装后再补发，避免 Promise 永远不 settle。
+    private var pendingResult: Bool?
+    var onFinish: ((Bool) -> Void)? {
+        didSet {
+            lock.lock()
+            let pending = pendingResult
+            pendingResult = nil
+            let cb = onFinish
+            lock.unlock()
+            if let pending, let cb {
+                cb(pending)
+            }
+        }
+    }
 
     init(id: Int) {
         beginMark = "\u{1f}B\(id)\u{1f}"
@@ -1440,10 +1570,12 @@ final class ExecCollector {
             return
         }
         buffer += chunk
-        // 上限 8 MiB：超了丢掉**前面**、保留尾部（结束标记一定在尾部），
-        // 否则 `cat` 一个大文件就能把 App 内存吃光。
+        // 上限按 **UTF-8 字节** 算；之前用 String.suffix(4M)（Characters），
+        // CJK/emoji 可能一个字符占 3–4 字节，8MiB 实际只有 ~2-3M 字符，
+        // suffix 永远不裁剪，缓冲区会无限增长（O(n²) 拷贝）。
         if buffer.utf8.count > 8 * 1024 * 1024 {
-            buffer = String(buffer.suffix(4 * 1024 * 1024))
+            let tail = Array(buffer.utf8.suffix(4 * 1024 * 1024))
+            buffer = String(decoding: tail, as: UTF8.self)
             truncated = true
         }
         // 结束标记 `\x1fE<id>:<code>\x1f` 可能被拆成多个 chunk：
@@ -1479,6 +1611,9 @@ final class ExecCollector {
 
         finished = true
         done.signal()
+        if onFinish == nil {
+            pendingResult = true
+        }
         let cb = onFinish
         lock.unlock()
         cb?(true)
@@ -1491,6 +1626,9 @@ final class ExecCollector {
         finished = true
         interrupted = true
         code = 130
+        if onFinish == nil {
+            pendingResult = false
+        }
         let cb = onFinish
         lock.unlock()
         cb?(false)
@@ -1501,6 +1639,9 @@ final class ExecCollector {
         lock.lock()
         if finished { lock.unlock(); return }
         finished = true
+        if onFinish == nil {
+            pendingResult = false
+        }
         let cb = onFinish
         lock.unlock()
         cb?(false)
@@ -1516,7 +1657,7 @@ final class ExecCollector {
 /// C -> Swift 的全局回调（不能捕获上下文，走单例转发）。
 private let capishShellOutput: @convention(c) (UnsafePointer<CChar>?, Int32, Int32) -> Void = { ptr, len, isStderr in
     guard let ptr = ptr, len > 0 else { return }
-    let data = String(decoding: UnsafeBufferPointer(start: UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self),
-                                                   count: Int(len)), as: UTF8.self)
-    ShellSink.shared.handle(data, isStderr: isStderr != 0)
+    let buffer = UnsafeBufferPointer(start: UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self),
+                                     count: Int(len))
+    ShellSink.shared.handleBytes(Data(buffer: buffer), isStderr: isStderr != 0)
 }

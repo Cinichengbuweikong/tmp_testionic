@@ -22,6 +22,17 @@ if [ "${1:-}" = "--reset" ]; then
 fi
 
 F=/mnt/host/.capinux-mirror
+
+# lines 模式：内容是完整 repositories，原样写入；不能再按 single base URL 展开。
+# （单行完整 URL 例如 .../v3.23/main 与单行 base URL 从内容上无法区分，所以用 mode 文件。）
+if [ "${1:-}" = "--file" ] || [ -f /mnt/host/.capinux-mirror-lines ]; then
+    [ -s "$F" ] || exit 0
+    cat "$F" > /etc/apk/repositories
+    echo "apk repositories (lines):"
+    cat /etc/apk/repositories 2>/dev/null
+    exit 0
+fi
+
 [ -s "$F" ] || exit 0
 
 content=$(cat "$F" 2>/dev/null) || exit 0

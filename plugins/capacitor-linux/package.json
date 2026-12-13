@@ -22,8 +22,13 @@
     "android/src/main/",
     "android/build.gradle",
     "ios/Sources",
+    "ios/CapISH.xcframework/",
+    "ios/ish-headers/",
+    "ios/CAPISH-LICENSE*",
+    "ios/PREBUILT.md",
     "Package.swift",
     "runtime/",
+    "runtime.lock.json",
     "scripts/",
     "dist/"
   ],

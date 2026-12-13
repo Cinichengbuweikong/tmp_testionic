@@ -70,6 +70,9 @@ final class PortForwarder {
             let parameters = NWParameters.tcp
             // 只监听 loopback，避免把 guest 服务暴露到局域网。
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: localPort)
+            // 替换同 hostPort 规则时 listener.cancel() 是异步释放；允许 reuse 避免
+            // 已建立连接处于 TIME_WAIT 时重新 bind 撞 EADDRINUSE。
+            parameters.allowLocalEndpointReuse = true
             let listener = try NWListener(using: parameters)
             listener.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }

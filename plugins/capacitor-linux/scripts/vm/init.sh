@@ -195,19 +195,14 @@ while :; do
     for req in "$DIR"/req-*; do
         [ -f "$req" ] || continue
         id=${req##*/req-}
-        # 不再 mv 到 running-（9p 上一次 rename 就要几十毫秒），直接读并删除；
-        # 若删除失败说明已被处理，跳过。
-        # 请求文件本身就是一段 shell 代码（宿主直接写命令，省掉 base64 解码那次进程启动）。
-        # 用 ( . file ) 在子 shell 里 source：`exit` 只结束子 shell，不会带走代理。
-        # 配合 set -m，后台作业自成进程组，中断时 kill -9 -$child 能整组带走
-        # （sleep 之类的子进程不会残活把代理堵住）。
-        set -m
-        # 删除必须放进子 shell：父进程立刻 rm 会撞上"子 shell 还没打开文件"的竞态
-        # 必须在子 shell 里先把命令的退出码存下来，否则后面的 rm 会把 $? 覆盖成 0
-        (. "$req"; rc=$?; rm -f "$req" 2>/dev/null; exit $rc) \
+        # 每个请求用独立 session/进程组：setsid 后子 shell 是 group leader，
+        # 超时/中断时 kill -9 -$child 才能真正带走 sleep/nc/apk 等孙进程。
+        # 不能依赖 set -m：exec-agent 本身没有控制终端，job control 会静默失效。
+        # trap 负责 source 正常返回/exit 时清理 req；父进程 wait 后再 rm 一次，
+        # 覆盖命令调用 exec（trap 不执行）的情况。
+        setsid sh -c 'req=$1; trap "rm -f \"$req\"" EXIT; . "$req"' sh "$req" \
             > "$DIR"/out-"$id" 2> "$DIR"/err-"$id" &
         child=$!
-        set +m
         while kill -0 "$child" 2>/dev/null; do
             if [ -f "$DIR"/kill-"$id" ]; then
                 kill -9 -"$child" 2>/dev/null
@@ -219,9 +214,9 @@ while :; do
         wait "$child" 2>/dev/null
         # 原子写：先写 .tmp 再 mv，宿主不会读到"存在但还没写完"的空文件
         rc=$?
+        rm -f "$req" 2>/dev/null
         echo $rc > "$DIR"/code-"$id".tmp
         mv "$DIR"/code-"$id".tmp "$DIR"/code-"$id"
-        rm -f "$script"
     done
     sleep 0.02
 done

@@ -86,7 +86,7 @@ import java.util.regex.Pattern;
  *      └───────────────────────────── 崩溃 ──&gt; CRASHED
  * </pre>
  * {@link #setState} 负责发 {@code vmState}；{@link #waitForExit} 负责
- * {@code readyLatch.countDown()}（否则 start 会干等满超时）。
+ * 唤醒 start() 的 ready latch（否则 start 会干等满超时）。
  *
  * <h3>线程模型</h3>
  * <ul>
@@ -151,7 +151,7 @@ public class LinuxVm {
      * they did, typing into an interactive program would block until that
      * program exits (or its exec() times out).
      */
-    private final ExecutorService ioWorker = Executors.newCachedThreadPool(r -> {
+    private final ExecutorService ioWorker = Executors.newFixedThreadPool(1, r -> {
         Thread t = new Thread(r, "caphinux-io");
         t.setDaemon(true);
         return t;
@@ -179,6 +179,9 @@ public class LinuxVm {
     };
 
     private volatile Process process;
+    /** 每次 start() 递增；旧 pump/waiter 用它与当前运行实例隔离。 */
+    private final AtomicLong runSeq = new AtomicLong();
+    private volatile long runId;
     private volatile State state = State.STOPPED;
     private volatile long startedAt = 0L;
     private volatile long stoppedAt = 0L;
@@ -210,10 +213,9 @@ public class LinuxVm {
             this.enabled = enabled;
         }
     }
-    private final java.util.LinkedHashMap<Integer, PortForward> portForwards = new java.util.LinkedHashMap<>();
+    private final java.util.Map<Integer, PortForward> portForwards = new java.util.TreeMap<>();
     private final Object portForwardLock = new Object();
     private volatile int diskSizeMb = 1024;
-    private volatile CountDownLatch readyLatch = new CountDownLatch(1);
 
     private LocalSocket stderrSocket;
     private LocalSocket consoleSocket;
@@ -224,6 +226,7 @@ public class LinuxVm {
     private Thread stdoutPump;
     private Thread stderrPump;
     private Thread enginePump;
+    private Thread engineOutPump;
     private Thread waiter;
 
     /** Serialises exec(): the guest console is a single foreground process slot. */
@@ -539,11 +542,18 @@ public class LinuxVm {
                     monitorForwardAdd(hostPort, guestPort);
                 } catch (Exception e) {
                     // 新规则加不上时，尽量把旧规则恢复，避免“改一下端口转发就全没了”。
+                    boolean restored = false;
                     if (old != null && old.enabled && isRunning()) {
                         try {
                             monitorForwardAdd(old.hostPort, old.guestPort);
+                            restored = true;
                         } catch (Exception ignored) {
                         }
+                    }
+                    if (old != null && old.enabled && !restored) {
+                        // 回滚也失败：不能继续让 status 报 active:true。
+                        portForwards.remove(hostPort);
+                        staticForwardHosts.remove(hostPort);
                     }
                     throw e;
                 }
@@ -637,6 +647,7 @@ public class LinuxVm {
             }
             portForwards.clear();
             staticForwardHosts.clear();
+            forwardPorts = null;
         }
     }
 
@@ -730,9 +741,11 @@ public class LinuxVm {
                 return;
             }
             if (current > want) {
-                // truncate 会直接把客户机的 ext4 镜像截断，数据必坏。
-                throw new IOException("refusing to shrink disk.img from " + current
-                        + " to " + want + " bytes; reset({deleteDisk:true}) first");
+                // 绝不截断正在使用的 ext4；保留现有更大的磁盘（status.diskBytes 会显示实际大小）。
+                // 旧实现直接 throw，导致用默认 diskSizeMb 重启大磁盘 VM 永远失败。
+                Log.w(TAG, "disk.img is larger than requested (" + current + " > " + want
+                        + "); keeping existing size");
+                return;
             }
         }
         try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(disk, "rw")) {
@@ -814,10 +827,6 @@ public class LinuxVm {
         if (lastError != null) {
             ret.put("lastError", lastError);
         }
-        Process p = process;
-        if (p != null) {
-            ret.put("pid", pidOf(p));
-        }
         return ret;
     }
 
@@ -881,7 +890,30 @@ public class LinuxVm {
                     + "(android.packaging.jniLibs.useLegacyPackaging = true) and the plugin's "
                     + "runtime/ must have been generated with `npm run fetch-runtime`.");
         }
-        ensureRuntimeExtracted();
+        // 先进入 STARTING 再解包/建盘：首次启动要复制几十 MB，期间 stop() 必须
+        // 能看到 VM 是“启动中”，而不是静默 no-op。
+        try {
+        long thisRun = runSeq.incrementAndGet();
+        this.runId = thisRun;
+        CountDownLatch thisReady = new CountDownLatch(1);
+        this.stopRequested = false;
+        this.exitCode = Integer.MIN_VALUE;
+        this.lastError = null;
+        this.startedAt = 0L;
+        this.stoppedAt = 0L;
+        setState(State.STARTING, null);
+        try {
+            ensureRuntimeExtracted();
+        } catch (Exception e) {
+            lastError = "runtime extraction failed: " + e.getMessage();
+            setState(State.ERROR, lastError);
+            throw e;
+        }
+        if (stopRequested) {
+            lastError = "start aborted by stop() before QEMU launch";
+            setState(State.STOPPED, lastError);
+            throw new IllegalStateException("START_ABORTED: " + lastError);
+        }
 
         this.memoryMb = memoryMb;
         this.cpus = cpus;
@@ -892,11 +924,6 @@ public class LinuxVm {
         // 必须在 netDevSpec() 之前执行。
         applyStartForwardPorts(forwardPorts);
         this.diskSizeMb = diskSizeMb;
-        this.stopRequested = false;
-        this.exitCode = Integer.MIN_VALUE;
-        this.lastError = null;
-        this.stoppedAt = 0L;
-        this.readyLatch = new CountDownLatch(1);
 
         File dir = workDir();
         if (!dir.isDirectory() && !dir.mkdirs()) {
@@ -993,6 +1020,13 @@ public class LinuxVm {
         cmd.add("-no-reboot");            // panic=1 reboots -> QEMU exits, app survives
         configSummary = "qemu " + joinArgs(cmd);
 
+        // 解包/建盘期间可能被 stop()：不要再启动 QEMU。
+        if (stopRequested) {
+            lastError = "start aborted by stop() before QEMU launch";
+            setState(State.STOPPED, lastError);
+            throw new IllegalStateException("START_ABORTED: " + lastError);
+        }
+
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.directory(dir);
         java.util.Map<String, String> env = pb.environment();
@@ -1002,7 +1036,6 @@ public class LinuxVm {
         env.put("TZ", "UTC");
         new File(dir, "tmp").mkdirs();
 
-        setState(State.STARTING, null);
         Process p;
         try {
             p = pb.start();
@@ -1016,17 +1049,18 @@ public class LinuxVm {
         this.startedAt = System.currentTimeMillis();
 
         try {
-            startPumps(p);
+            startPumps(p, thisRun, thisReady);
         } catch (RuntimeException e) {
             // 控制台 socket 不可用（不能交互）——直接收尾，别让它干等 bootTimeout。
             lastError = e.getMessage();
             setState(State.ERROR, lastError);
             killProcess();
+            closeQuietly();
             throw e;
         }
 
         // Wait for /init's readiness marker; a TCG boot takes ~10-20 s on a phone.
-        boolean ready = readyLatch.await(bootTimeoutMs, TimeUnit.MILLISECONDS);
+        boolean ready = thisReady.await(bootTimeoutMs, TimeUnit.MILLISECONDS);
         if (!ready) {
             String detail = "VM did not become ready within " + (bootTimeoutMs / 1000) + "s";
             if (!isAlive(p)) {
@@ -1050,9 +1084,20 @@ public class LinuxVm {
         if (state == State.STARTING) {
             setState(State.RUNNING, null);
         }
+        } catch (Exception startError) {
+            // 解包/建盘/参数校验等准备阶段失败时，必须把 STARTING 收尾成 ERROR，
+            // 否则状态会永久卡在 STARTING。
+            if (state == State.STARTING) {
+                lastError = startError.getMessage() == null ? startError.toString() : startError.getMessage();
+                setState(State.ERROR, lastError);
+                killProcess();
+                closeQuietly();
+            }
+            throw startError;
+        }
     }
 
-    private void startPumps(Process p) {
+    private void startPumps(Process p, long generation, CountDownLatch ready) {
         // QEMU creates the listening sockets during chardev setup; connect with
         // a short retry loop before reading from them.
         consoleSocket = connectSocket(consoleSocketFile(), "console");
@@ -1067,11 +1112,13 @@ public class LinuxVm {
             throw new IllegalStateException("CONSOLE_UNAVAILABLE: /dev/ttyAMA0 socket did not appear");
         }
 
-        stdoutPump = new Thread(() -> pump(consoleSocket, false), "caphinux-console");
-        stderrPump = new Thread(() -> pump(stderrSocket, true), "caphinux-ttyS1");
-        enginePump = new Thread(() -> pumpEngine(p.getErrorStream()), "caphinux-qemu-stderr");
-        waiter = new Thread(() -> waitForExit(p), "caphinux-wait");
-        for (Thread t : new Thread[]{stdoutPump, stderrPump, enginePump, waiter}) {
+        stdoutPump = new Thread(() -> pump(consoleSocket, false, generation, ready), "caphinux-console");
+        stderrPump = new Thread(() -> pump(stderrSocket, true, generation, ready), "caphinux-ttyS1");
+        enginePump = new Thread(() -> pumpEngine(p.getErrorStream(), generation), "caphinux-qemu-stderr");
+        // QEMU stdout 也必须排空：ProcessBuilder 默认 PIPE，超过管道容量会把 QEMU 卡死。
+        engineOutPump = new Thread(() -> pumpEngine(p.getInputStream(), generation), "caphinux-qemu-stdout");
+        waiter = new Thread(() -> waitForExit(p, generation, ready), "caphinux-wait");
+        for (Thread t : new Thread[]{stdoutPump, stderrPump, enginePump, engineOutPump, waiter}) {
             t.setDaemon(true);
             t.start();
         }
@@ -1091,12 +1138,16 @@ public class LinuxVm {
                 Log.w(TAG, "qemu exited before the " + label + " socket appeared");
                 return null;
             }
+            LocalSocket s = new LocalSocket();
             try {
-                LocalSocket s = new LocalSocket();
                 s.connect(new LocalSocketAddress(path.getAbsolutePath(),
                         LocalSocketAddress.Namespace.FILESYSTEM));
                 return s;
             } catch (IOException e) {
+                try {
+                    s.close();
+                } catch (IOException ignored) {
+                }
                 try {
                     Thread.sleep(50);
                 } catch (InterruptedException ie) {
@@ -1110,7 +1161,7 @@ public class LinuxVm {
     }
 
     /** Reads one chardev socket. {@code socket == null} -> nothing to read. */
-    private void pump(LocalSocket socket, boolean isStderrChannel) {
+    private void pump(LocalSocket socket, boolean isStderrChannel, long generation, CountDownLatch ready) {
         if (socket == null) {
             return;
         }
@@ -1127,7 +1178,7 @@ public class LinuxVm {
         StringBuilder readyTail = new StringBuilder();
         try {
             InputStream src = socket.getInputStream();
-            while (true) {
+            while (generation == runId) {
                 int n = src.read(buf);
                 if (n < 0) {
                     break;
@@ -1146,14 +1197,17 @@ public class LinuxVm {
                     chunk = chars.toString();
                     utf8In.compact();
                 }
-                if (!isStderrChannel && readyLatch.getCount() > 0) {
+                if (!isStderrChannel && ready.getCount() > 0) {
                     readyTail.append(chunk);
                     if (readyTail.length() > 4096) {
                         readyTail.delete(0, readyTail.length() - 4096);
                     }
                     if (readyTail.indexOf(READY_MARKER) >= 0) {
-                        readyLatch.countDown();
+                        ready.countDown();
                     }
+                }
+                if (generation != runId) {
+                    break;
                 }
                 synchronized (captureLock) {
                     ExecCapture cap = isStderrChannel ? errCapture : outCapture;
@@ -1161,7 +1215,12 @@ public class LinuxVm {
                         cap.append(chunk);
                     }
                 }
-                listener.onOutput(isStderrChannel, chunk);
+                try {
+                    listener.onOutput(isStderrChannel, chunk);
+                } catch (Throwable dispatchError) {
+                    // 单个监听器异常不能杀死 pump，否则 QEMU 的输出没人读，终端会假死。
+                    Log.w(TAG, "console listener failed: " + dispatchError);
+                }
             }
         } catch (Exception e) {
             // Socket/stream closed when the VM stops; not an error.
@@ -1169,17 +1228,22 @@ public class LinuxVm {
         }
     }
 
-    private void pumpEngine(InputStream in) {
+    private void pumpEngine(InputStream in, long generation) {
         byte[] buf = new byte[4096];
         StringBuilder line = new StringBuilder();
         try {
             int n;
-            while ((n = in.read(buf)) >= 0) {
+            while (generation == runId && (n = in.read(buf)) >= 0) {
                 for (int i = 0; i < n; i++) {
                     char c = (char) (buf[i] & 0xff);
                     if (c == '\n') {
                         if (line.length() > 0) {
-                            listener.onEngineLog(line.toString());
+                            if (generation == runId) {
+                                try {
+                                    listener.onEngineLog(line.toString());
+                                } catch (Throwable ignored) {
+                                }
+                            }
                             line.setLength(0);
                         }
                     } else if (c != '\r') {
@@ -1189,27 +1253,41 @@ public class LinuxVm {
             }
         } catch (IOException ignored) {
         }
-        if (line.length() > 0) {
-            listener.onEngineLog(line.toString());
+        if (line.length() > 0 && generation == runId) {
+            try {
+                listener.onEngineLog(line.toString());
+            } catch (Throwable ignored) {
+            }
         }
     }
 
-    private void waitForExit(Process p) {
+    private void waitForExit(Process p, long generation, CountDownLatch ready) {
         int code = 0;
         try {
             code = p.waitFor();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        // 旧进程的 waiter 不能影响新一代 VM：不 countDown 新 latch、不 close 新 socket、
+        // 不覆盖新状态。旧 socket 随旧进程退出关闭。
+        if (generation != runId) {
+            Log.d(TAG, "stale waiter ignored (run " + generation + ", current " + runId + ")");
+            return;
+        }
         exitCode = code;
         stoppedAt = System.currentTimeMillis();
         long uptime = startedAt > 0 ? stoppedAt - startedAt : 0;
         boolean requested = stopRequested;
         State prevState = state;
-        readyLatch.countDown();   // 进程已经退出，别让 start() 干等到 bootTimeout
+        ready.countDown();   // 进程已经退出，别让 start() 干等到 bootTimeout
         closeQuietly();
         String reason = requested ? "requested" : (code == 0 ? "guest-exit" : "engine-exit");
-        if (!requested) {
+        if (!requested && code == 0) {
+            // guest 自己 `poweroff -f`：PSCI SYSTEM_OFF 正常退出，不是崩溃。
+            // （panic 也会以 0 退出，这是 -no-reboot + panic=1 的已知取舍。）
+            lastError = null;
+            setState(State.STOPPED, null);
+        } else if (!requested) {
             // 启动阶段失败（BOOT_TIMEOUT / QEMU 起不来）时 start() 已经 setState(ERROR)，
             // 这里不要把更明确的 error 覆盖成 crashed —— 否则用户会看到“没开机却 crashed”。
             if (prevState == State.ERROR) {
@@ -1269,7 +1347,8 @@ public class LinuxVm {
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException e) {
-            return false;
+            // 队列满 = 这条数据压根没排队，不能告诉调用方“仍在后台继续写”。
+            throw new IOException("WRITE_DROPPED: console writer queue is full; data was not queued", e);
         }
         try {
             future.get(Math.max(100, timeoutMs), TimeUnit.MILLISECONDS);
@@ -1380,7 +1459,7 @@ public class LinuxVm {
             String name = f.getName();
             if (name.startsWith("req-") || name.startsWith("out-") || name.startsWith("err-")
                     || name.startsWith("code-") || name.startsWith("kill-")
-                    || name.startsWith("running-")) {
+                    || name.startsWith("running-") || name.startsWith("tmp-")) {
                 //noinspection ResultOfMethodCallIgnored
                 f.delete();
             }
@@ -1437,9 +1516,15 @@ public class LinuxVm {
 
     /** 宿主侧的 apk 源配置文件名（放在 9p 共享目录里，客户机开机时读取）。 */
     public static final String MIRROR_FILE = ".capinux-mirror";
+    /** 存在 = .capinux-mirror 是完整 repositories 内容（lines 模式），否则是 base URL。 */
+    private static final String MIRROR_MODE_FILE = ".capinux-mirror-lines";
 
     private File mirrorFile() {
         return new File(shareDir(), MIRROR_FILE);
+    }
+
+    private File mirrorModeFile() {
+        return new File(shareDir(), MIRROR_MODE_FILE);
     }
 
     /**
@@ -1474,17 +1559,31 @@ public class LinuxVm {
         }
 
         boolean applied = false;
+        boolean fullLines = lines != null && lines.length > 0 && content != null;
         if (content == null) {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
+            //noinspection ResultOfMethodCallIgnored
+            mirrorModeFile().delete();
         } else {
             writeTextFile(f, content);
+            if (fullLines) {
+                writeTextFile(mirrorModeFile(), "");
+            } else {
+                //noinspection ResultOfMethodCallIgnored
+                mirrorModeFile().delete();
+            }
         }
         if (isRunning()) {
             try {
-                exec("sh /etc/capinux/apply-mirror.sh " + (content == null ? "--reset" : "")
-                        + " 2>&1", 30000);
-                applied = true;
+                String arg = content == null ? "--reset" : (fullLines ? "--file" : "");
+                JSObject result = exec("sh /etc/capinux/apply-mirror.sh " + arg + " 2>&1",
+                        30000);
+                applied = result.optInt("code", -1) == 0;
+                if (!applied) {
+                    Log.w(TAG, "apply mirror returned code " + result.optInt("code", -1)
+                            + ": " + result.optString("stdout", ""));
+                }
             } catch (Exception e) {
                 Log.w(TAG, "apply mirror failed: " + e.getMessage());
             }
@@ -1549,6 +1648,9 @@ public class LinuxVm {
         long t0 = System.currentTimeMillis();
         execInFlightId = id;
         execInterrupted = false;
+        // 先写临时文件再原子 rename：客户机轮询 req-*，直接写 req-<id> 时可能
+        // source 到只写了一半的命令（大命令尤其明显）。
+        File reqTmp = new File(dir, "tmp-req-" + id);
         try {
             //noinspection ResultOfMethodCallIgnored
             out.delete();
@@ -1557,9 +1659,13 @@ public class LinuxVm {
             //noinspection ResultOfMethodCallIgnored
             code.delete();
             try {
-                // 请求文件内容就是命令本身（客户机直接 source 执行），省一次 base64 解码
-                writeTextFile(req, command + "\n");
+                writeTextFile(reqTmp, command + "\n");
+                if (!reqTmp.renameTo(req)) {
+                    throw new IOException("atomic rename failed");
+                }
             } catch (IOException e) {
+                //noinspection ResultOfMethodCallIgnored
+                reqTmp.delete();
                 throw new IllegalStateException("EXEC_DROP_FAILED: " + e.getMessage());
             }
             final long tAfterReq = System.currentTimeMillis();
@@ -1567,10 +1673,22 @@ public class LinuxVm {
             long deadline = t0 + Math.max(1000, timeoutMs);
             boolean interrupted = false;
             boolean aborted = false;
+            boolean outputLimit = false;
             long tSeen = 0L;
             while (System.currentTimeMillis() < deadline) {
                 if (code.isFile()) {
                     tSeen = System.currentTimeMillis();
+                    break;
+                }
+                // 防止 `yes`/`cat /dev/zero` 把宿主 9p 目录写到爆盘：到 2×8MiB
+                // 就杀整组并返回 -2（读取时每个流仍各自截断到 8MiB）。
+                if (out.length() + err.length() > MAX_EXEC_OUTPUT_BYTES * 2L) {
+                    outputLimit = true;
+                    try {
+                        //noinspection ResultOfMethodCallIgnored
+                        kill.createNewFile();
+                    } catch (Exception ignored) {
+                    }
                     break;
                 }
                 if (execInterrupted) {
@@ -1586,7 +1704,7 @@ public class LinuxVm {
                 Thread.sleep(20);
             }
 
-            boolean timedOut = !code.isFile() && !interrupted && !aborted;
+            boolean timedOut = !code.isFile() && !interrupted && !aborted && !outputLimit;
             int exitCode = -1;
             if (code.isFile()) {
                 // 文件刚出现时内容可能还没落盘（9p + 客户机 flush），最多再等 1s
@@ -1624,6 +1742,13 @@ public class LinuxVm {
                     Thread.sleep(20);
                 }
             }
+            if (outputLimit) {
+                exitCode = -2;
+                long waitUntil = System.currentTimeMillis() + 3000;
+                while (System.currentTimeMillis() < waitUntil && !code.isFile() && isRunning()) {
+                    Thread.sleep(20);
+                }
+            }
             if (timedOut) {
                 long waitUntil = System.currentTimeMillis() + 3000;
                 while (System.currentTimeMillis() < waitUntil && !code.isFile() && isRunning()) {
@@ -1648,6 +1773,9 @@ public class LinuxVm {
             ret.put("durationMs", System.currentTimeMillis() - t0);
             ret.put("timedOut", timedOut);
             ret.put("interrupted", interrupted);
+            if (outputLimit) {
+                ret.put("truncated", true);
+            }
             if (aborted) {
                 ret.put("aborted", true);
             }
@@ -1800,6 +1928,7 @@ public class LinuxVm {
         killProcess();
         worker.shutdownNow();
         ioWorker.shutdownNow();
+        consoleWriter.shutdownNow();
     }
 
     /**
@@ -2021,15 +2150,6 @@ public class LinuxVm {
     private void setState(State next, String detail) {
         state = next;
         listener.onStateChanged(next, detail);
-    }
-
-    private static int pidOf(Process p) {
-        try {
-            // Process.pid() is API 26+; fall back to reflection-free parsing.
-            return (int) Process.class.getMethod("pid").invoke(p);
-        } catch (Exception e) {
-            return -1;
-        }
     }
 
     private static int exitValueOf(Process p) {

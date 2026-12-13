@@ -113,12 +113,6 @@ const char *capish_rootfs_install_error(void);
 /** 引擎缺失时给调用方看的说明（静态字符串，不要释放）。 */
 const char *capish_unavailable_reason(void);
 
-#ifdef __cplusplus
-}
-#endif
-
-#endif /* CAPISH_BRIDGE_H */
-
 /* ---- Swift 侧只看到这些包装（stub 安全） ---- */
 int capish_shell_start_wrapper(void);
 void capish_shell_set_output_wrapper(capish_shell_out_cb cb);
@@ -127,3 +121,9 @@ int capish_shell_write_quiet_wrapper(const char *data, int len);
 int capish_shell_pid_wrapper(void);
 int capish_shell_kill_wrapper(int sig);
 int capish_share_mounted_wrapper(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CAPISH_BRIDGE_H */

@@ -10,6 +10,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
@@ -92,6 +93,8 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
                 sharedVm.detachListener(this);
             }
         }
+        // keyWorker 是 per-plugin 实例的；Activity 重建时旧实例必须释放线程。
+        keyWorker.shutdownNow();
         super.handleOnDestroy();
     }
 
@@ -145,11 +148,23 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         return false;
     }
 
+    /** 宿主是否真的打包了 QEMU（不是只看设备 ABI）。 */
+    private boolean enginePresent() {
+        try {
+            File qemu = new File(getContext().getApplicationInfo().nativeLibraryDir,
+                    "libqemu-system-aarch64.so");
+            return qemu.isFile();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private JSObject capabilities() {
         boolean abi = isSupportedAbi();
+        boolean engine = abi && enginePresent();
         JSObject ret = new JSObject();
         ret.put("platform", "android");
-        ret.put("supported", abi);
+        ret.put("supported", abi && engine);
         ret.put("engine", "qemu-tcg");
         ret.put("architecture", "aarch64");
         ret.put("nativeExecution", false);
@@ -168,6 +183,9 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
         JSArray reasons = new JSArray();
         if (!abi) {
             reasons.put("this device has no arm64-v8a ABI; the bundled QEMU emulator is arm64 only");
+        } else if (!engine) {
+            reasons.put("libqemu-system-aarch64.so is missing from nativeLibraryDir; "
+                    + "the app must package extractNativeLibs=true and the plugin runtime assets");
         }
         ret.put("reasons", reasons);
         return ret;
@@ -292,7 +310,9 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
             try {
                 vm.stop(force);
                 // Give the waiter thread a moment to publish the final state.
-                for (int i = 0; i < 100 && vm.isRunning(); i++) {
+                // LinuxVm.stop 最多等 8s poweroff + kill 3s/2s；旧循环只等 5s，
+                // 会在“stop 成功”后返回 state=stopping。
+                for (int i = 0; i < 300 && vm.isRunning(); i++) {
                     Thread.sleep(50);
                 }
                 call.resolve(vm.status());
@@ -335,7 +355,7 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
             call.reject("INVALID_OPTION: cpus must be 1..8", "INVALID_OPTION");
             return;
         }
-        if (diskSizeMb < 64 || diskSizeMb > 8192) {
+        if (persistent && (diskSizeMb < 64 || diskSizeMb > 8192)) {
             call.reject("INVALID_OPTION: diskSizeMb must be 64..8192", "INVALID_OPTION");
             return;
         }
@@ -400,7 +420,8 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
                 ok.put("written", bytes.length);
                 call.resolve(ok);
             } catch (Exception e) {
-                call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "WRITE_FAILED");
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                call.reject(msg, msg.startsWith("WRITE_DROPPED") ? "WRITE_DROPPED" : "WRITE_FAILED");
             }
         });
     }
@@ -581,7 +602,8 @@ public class LinuxPlugin extends Plugin implements LinuxVm.Listener {
                 ret.put("written", bytes.length * repeat);
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject(e.getMessage() == null ? e.toString() : e.getMessage(), "SEND_KEY_FAILED");
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                call.reject(msg, msg.startsWith("WRITE_DROPPED") ? "WRITE_DROPPED" : "SEND_KEY_FAILED");
             }
         });
     }

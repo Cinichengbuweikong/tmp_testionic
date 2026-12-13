@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- QEMU SLIRP/hostfwd 通过宿主 socket 走网络；INTERNET 是 normal 权限，不会弹窗。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!--
       插件不需要任何危险权限：
       - QEMU 在 App 沙箱里运行，客户机的网络走 QEMU 自带 SLIRP（NAT），

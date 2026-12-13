@@ -215,6 +215,12 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
         /* ---- 统一读数据：先拿 size 字节（只有要写文件时才留着），再跳 padding ---- */
         unsigned long long padded = (size + TAR_BLOCK - 1) / TAR_BLOCK * TAR_BLOCK;
         int want_file = (type == '0' || type == '\0') && !dir_hint && rel_len > 0 && size > 0;
+        int is_file = (type == '0' || type == '\0') && !dir_hint && rel_len > 0;
+        if (is_file && size > CAPISH_MAX_ENTRY) {
+            set_error("tar entry too large: %s (%llu bytes)", rel, size);
+            rc = -1;
+            goto out;
+        }
         unsigned char *data = NULL;
 
         if (want_file && size <= CAPISH_MAX_ENTRY) {
@@ -236,6 +242,11 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
                 goto out;
             }
         }
+        if (is_file && size > 0 && data == NULL) {
+            set_error("out of memory reading %s (%llu bytes)", rel, size);
+            rc = -1;
+            goto out;
+        }
         if (padded > size) {
             if (skip_bytes(gz, padded - size) != 0) {
                 set_error("short padding in %s", rel);
@@ -248,46 +259,68 @@ int capish_extract_rootfs(const char *tar_gz_path, const char *dest_dir) {
 
         char *path = join_path(dest_dir, rel);
         if (path == NULL) {
-            skipped++;            /* 不安全的名字：数据已经跳过了，继续 */
-            continue;
+            set_error("unsafe tar path: %s", rel);
+            rc = -1;
+            goto out;
         }
 
         if (type == '5' || dir_hint) {
-            mkdir_p(path);
+            if (mkdir_p(path) != 0) {
+                set_error("mkdir(%s) failed", rel);
+                free(path);
+                rc = -1;
+                goto out;
+            }
+            if (mode != 0) chmod(path, (mode_t) (mode & 07777));
         } else if (type == '2') {
             unlink(path);
             char rel_link[512];
             make_link_relative(rel, linkname, rel_link, sizeof(rel_link));
-            symlink(rel_link, path);   /* 失败就算了（目标可能已存在） */
-        } else if (want_file) {
+            if (symlink(rel_link, path) != 0) {
+                set_error("symlink(%s) failed", rel);
+                free(path);
+                rc = -1;
+                goto out;
+            }
+        } else if (is_file) {
             char parent[CAPISH_PATH_MAX];
             snprintf(parent, sizeof(parent), "%s", path);
             char *slash = strrchr(parent, '/');
-            if (slash != NULL) { *slash = '\0'; mkdir_p(parent); }
+            if (slash != NULL) {
+                *slash = '\0';
+                if (mkdir_p(parent) != 0) {
+                    set_error("mkdir(%s) failed", parent);
+                    free(path);
+                    rc = -1;
+                    goto out;
+                }
+            }
 
             int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (fd >= 0 && data != NULL) {
-                if (write(fd, data, (size_t) size) != (ssize_t) size) {
-                    close(fd);
-                    set_error("write(%s) failed", rel);
-                    free(path);
-                    skipped++;
-                    continue;
-                }
-                if (mode != 0) chmod(path, (mode_t) (mode & 07777));
-                entries++;
-                written_total += (long long) size;
-            } else if (fd >= 0) {
-                close(fd);   /* size==0 的普通文件：建个空文件 */
-                if (mode != 0) chmod(path, (mode_t) (mode & 07777));
-                entries++;
-            } else {
-                if (skipped < 10) {
-                    fprintf(stderr, "capish: skip %s (open failed, errno=%d)\n", rel, errno);
-                    fflush(stderr);
-                }
-                skipped++;
+            if (fd < 0) {
+                set_error("open(%s) failed (errno=%d)", rel, errno);
+                free(path);
+                rc = -1;
+                goto out;
             }
+            if (data != NULL && write(fd, data, (size_t) size) != (ssize_t) size) {
+                set_error("write(%s) failed (errno=%d)", rel, errno);
+                close(fd);
+                free(path);
+                rc = -1;
+                goto out;
+            }
+            close(fd);
+            if (mode != 0) chmod(path, (mode_t) (mode & 07777));
+            entries++;
+            written_total += (long long) size;
+        } else if (type != '5' && type != '2') {
+            // 当前 extractor 只支持普通文件/目录/符号链接；遇到 hardlink/pax 等
+            // 明确失败，避免静默得到不完整 rootfs。
+            set_error("unsupported tar entry type '%c' for %s", type, rel);
+            free(path);
+            rc = -1;
+            goto out;
         }
         free(path);
     }
