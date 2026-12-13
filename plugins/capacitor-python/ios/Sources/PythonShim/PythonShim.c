@@ -314,6 +314,27 @@ char *cp_run_native(const char *session, const char *name, const char *args_json
     return result;
 }
 
+void cp_reset_session(const char *session) {
+    if (session == NULL || g_runtime_dict == NULL || !Py_IsInitialized()) {
+        return;
+    }
+    PyGILState_STATE gil = PyGILState_Ensure();
+    PyObject *reset = PyDict_GetItemString(g_runtime_dict, "reset_session");
+    if (reset != NULL) {
+        PyObject *arg = PyUnicode_FromString(session);
+        if (arg != NULL) {
+            PyObject *result = PyObject_CallFunctionObjArgs(reset, arg, NULL);
+            if (result == NULL) {
+                PyErr_Clear();  // cleanup 失败不能影响插件/后续会话
+            } else {
+                Py_DECREF(result);
+            }
+            Py_DECREF(arg);
+        }
+    }
+    PyGILState_Release(gil);
+}
+
 void cp_shutdown(void) {
     if (Py_IsInitialized()) {
         /* Finalize 必须在持有 GIL 的线程上做；结束后不再 Release。 */

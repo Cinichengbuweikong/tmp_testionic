@@ -49,6 +49,12 @@ char *cp_run(const char *session, const char *source);
 /** 原生 -> Python：调用 capython.native 注册的 handler，返回 JSON（malloc，调用方 free）。 */
 char *cp_run_native(const char *session, const char *name, const char *args_json);
 
+/**
+ * 清理一个已停止会话的 Python globals / native handler。
+ * 调用方必须保证该会话当前没有 run/run_native 在执行；运行中的会话应由执行结束路径清理。
+ */
+void cp_reset_session(const char *session);
+
 /** 解释器版本（静态字符串，如 "3.11.18"）。 */
 const char *cp_version(void);
 

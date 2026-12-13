@@ -40,6 +40,9 @@ public final class PythonEngineIOS {
         var closed = false
         /// 同一会话的 exec / native call 串行化（JS 侧的 execChains 只覆盖 JS 调用）。
         let execLock = NSRecursiveLock()
+        /// 终止标记；用于 terminate 与正在执行的 run 协调 cleanup。
+        let stateLock = NSLock()
+        var terminated = false
 
         init(id: String, name: String) {
             self.id = id
@@ -188,10 +191,24 @@ public final class PythonEngineIOS {
         lock.lock()
         let session = sessions.removeValue(forKey: id)
         lock.unlock()
-        session?.condition.lock()
-        session?.closed = true
-        session?.condition.broadcast()
-        session?.condition.unlock()
+        guard let session else {
+            return
+        }
+        session.condition.lock()
+        session.closed = true
+        session.condition.broadcast()
+        session.condition.unlock()
+
+        session.stateLock.lock()
+        session.terminated = true
+        session.stateLock.unlock()
+
+        // 不在运行：立即清理 Python globals/handlers。
+        // 正在运行：由 runSync/runNativeSync 结束时清理，避免在 Python 执行中 reset。
+        if session.execLock.try() {
+            cp_reset_session(session.id)
+            session.execLock.unlock()
+        }
     }
 
     func terminateAll() {
@@ -208,7 +225,23 @@ public final class PythonEngineIOS {
             return "{\"ok\":false,\"type\":\"SESSION_NOT_FOUND\",\"message\":\"SESSION_NOT_FOUND\"}"
         }
         targetSession.execLock.lock()
-        defer { targetSession.execLock.unlock() }
+        targetSession.stateLock.lock()
+        let terminated = targetSession.terminated
+        targetSession.stateLock.unlock()
+        if terminated {
+            cp_reset_session(sessionId)
+            targetSession.execLock.unlock()
+            return "{\"ok\":false,\"type\":\"SESSION_TERMINATED\",\"message\":\"SESSION_TERMINATED\"}"
+        }
+        defer {
+            targetSession.stateLock.lock()
+            let shouldReset = targetSession.terminated
+            targetSession.stateLock.unlock()
+            if shouldReset {
+                cp_reset_session(sessionId)
+            }
+            targetSession.execLock.unlock()
+        }
         let json: UnsafeMutablePointer<CChar>? = source.withCString { src in
             sessionId.withCString { sid in
                 cp_run(sid, src)
@@ -227,7 +260,23 @@ public final class PythonEngineIOS {
             return "{\"ok\":false,\"type\":\"SESSION_NOT_FOUND\",\"message\":\"SESSION_NOT_FOUND\"}"
         }
         targetSession.execLock.lock()
-        defer { targetSession.execLock.unlock() }
+        targetSession.stateLock.lock()
+        let terminated = targetSession.terminated
+        targetSession.stateLock.unlock()
+        if terminated {
+            cp_reset_session(sessionId)
+            targetSession.execLock.unlock()
+            return "{\"ok\":false,\"type\":\"SESSION_TERMINATED\",\"message\":\"SESSION_TERMINATED\"}"
+        }
+        defer {
+            targetSession.stateLock.lock()
+            let shouldReset = targetSession.terminated
+            targetSession.stateLock.unlock()
+            if shouldReset {
+                cp_reset_session(sessionId)
+            }
+            targetSession.execLock.unlock()
+        }
         let json: UnsafeMutablePointer<CChar>? = sessionId.withCString { sid in
             name.withCString { fn in
                 argsJson.withCString { args in
