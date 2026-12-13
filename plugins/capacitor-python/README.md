@@ -744,6 +744,59 @@ let token = PythonNative.shared.addEventListener { topic, payload in
 > 纯 JS 用户开箱即用，插件作者应在 `PythonPlugin.initialize()` 里补一次
 > `PythonNative.shared.initialize()`，或明确要求 App 启动时调用它。
 
+### 自定义 Python 包：`import aaa` 到底能不能直接 import？
+
+**结论**：能，但前提不是“建了目录”，而是这个目录最终进了该平台的 Python `sys.path`。
+在本仓库里，把包放到**插件的 Python 源码根**，并在对应平台重新构建，Android/iOS 的 Python
+代码里都可以直接：
+
+```python
+import aaa
+```
+
+| 平台 | 放在这里 | 为什么能 import |
+| --- | --- | --- |
+| Android | `plugins/capacitor-python/android/src/main/python/aaa/__init__.py` | Chaquopy 的 `src/main/python` 源集会打进 AAR/APK；解释器启动后该根在 `sys.path` |
+| iOS | `plugins/capacitor-python/ios/Sources/PythonPlugin/python/aaa/__init__.py` | `Package.swift` 的 `.copy("python")` 把整个 `python/` 复制进 SPM 资源；`PythonEngineIOS.start()` 把资源根加入 `sys.path` |
+
+包的最小结构：
+
+```text
+aaa/
+└── __init__.py
+```
+
+```python
+# aaa/__init__.py
+VALUE = 42
+```
+
+验证：
+
+```python
+import sys
+print(sys.path)
+import aaa
+print(aaa.VALUE, aaa.__file__)
+```
+
+关键注意事项：
+
+- **两个平台是独立副本**：只放 Android 的目录时，iOS 会 `ModuleNotFoundError`；反之亦然。
+  要两边都能 `import aaa`，两边各放一份。
+- **不要只放 `android/app/src/main/python/`**：当前 App 模块没有 apply Chaquopy，这个目录不会
+  自动进 APK；除非你自己给 App 配 Chaquopy source set，否则应放插件目录。
+- **不要只放 `ios/App/App/python/`**：`ios/App/App` 是源码目录，不是 Python 运行时资源根。
+- **iOS 可能优先用 `App.app/python`**：如果宿主用 BeeWare `install_python` 生成了
+  `App.app/python`（里面有 `lib/`），`PythonEngineIOS.start()` 会优先用它；此时 `aaa` 要放到
+  那个目录，或确保 SPM 资源根也在 `sys.path`。当前本仓库直接使用 SPM 资源。
+- **要重新构建**：Android 重新 `./gradlew assembleDebug` 并安装 APK；iOS 重新 Xcode 构建
+  （必要时先 `npx cap sync ios`）。如果 App 依赖的是已经打好的 AAR/远端 SPM 包，还需要重新构建/
+  发布那个包，改源码目录不会自动更新已有产物。
+- **这是纯 Python 包**：不需要改 `capython.native`/Java/Swift，也不需要注册 bridge；包名不要和
+  已安装的第三方包重名。建议显式放 `__init__.py`（namespace package 也能用，但两端一致更稳）。
+- **仅原生引擎适用**：Web/Pyodide 不包含这两个目录，`import aaa` 不成立。
+
 ### 原生 → Python：完整规则
 
 #### 注册和调用的 session 关系
