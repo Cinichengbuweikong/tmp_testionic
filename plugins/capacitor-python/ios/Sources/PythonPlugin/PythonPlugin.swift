@@ -35,6 +35,8 @@ public class PythonPlugin: CAPPlugin, CAPBridgedPlugin, PythonEngineDelegate {
 
     override public func load() {
         engine.delegate = self
+        // 安装 Python -> 原生的 C 回调；纯 JS 路径也能在 Python.initialize 后直接 native.call。
+        PythonNative.shared.installCallbacks()
         // 默认原生 handler（http.request）；Python 侧通过 native.call 使用。
         PythonNative.shared.installDefaultHandlers()
     }

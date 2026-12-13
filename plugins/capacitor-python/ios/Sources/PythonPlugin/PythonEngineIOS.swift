@@ -204,9 +204,11 @@ public final class PythonEngineIOS {
 
     /// 执行代码，返回 Python 侧给的 JSON 字符串（在调用线程上阻塞）。
     func runSync(sessionId: String, source: String) -> String {
-        let session = session(id: sessionId)
-        session?.execLock.lock()
-        defer { session?.execLock.unlock() }
+        guard let targetSession = session(id: sessionId) else {
+            return "{\"ok\":false,\"type\":\"SESSION_NOT_FOUND\",\"message\":\"SESSION_NOT_FOUND\"}"
+        }
+        targetSession.execLock.lock()
+        defer { targetSession.execLock.unlock() }
         let json: UnsafeMutablePointer<CChar>? = source.withCString { src in
             sessionId.withCString { sid in
                 cp_run(sid, src)
@@ -221,9 +223,11 @@ public final class PythonEngineIOS {
 
     /// 原生 -> Python：调用 capython.native 注册的 handler，返回 JSON 字符串（在调用线程上阻塞）。
     func runNativeSync(sessionId: String, name: String, argsJson: String) -> String {
-        let session = session(id: sessionId)
-        session?.execLock.lock()
-        defer { session?.execLock.unlock() }
+        guard let targetSession = session(id: sessionId) else {
+            return "{\"ok\":false,\"type\":\"SESSION_NOT_FOUND\",\"message\":\"SESSION_NOT_FOUND\"}"
+        }
+        targetSession.execLock.lock()
+        defer { targetSession.execLock.unlock() }
         let json: UnsafeMutablePointer<CChar>? = sessionId.withCString { sid in
             name.withCString { fn in
                 argsJson.withCString { args in

@@ -188,7 +188,7 @@ Python 的 fn(args: dict) -> JSON               返回 {ok, result} / {ok:false,
 - **Python → 原生**：topic + JSON payload；原生 handler 在 Python 调用线程上同步执行，返回 JSON。
 - **原生 → Python**：session + function + JSON args；Python handler 接收 dict，返回 JSON 可序列化值。
 - 两端统一 envelope：成功 `{ok:true,result:...}`，失败 `{ok:false,type,message,...}`。
-- 全程**同进程**，不经过 WebView、socket 或新进程；iOS 的 C 回调需要在 App 初始化时安装。
+- 全程**同进程**，不经过 WebView、socket 或新进程；iOS 的 C 回调由插件 load 或 `PythonNative.initialize()` 安装。
 
 ### `capython.native` 是从哪里来的？
 
@@ -228,9 +228,10 @@ capython/
 3. `python/capython/` 就在资源根下，所以 `import capython.native` 能直接加载；
 4. `PythonShim.c` 在初始化时注册了一个低级 C 模块 `capython_bridge`，导出
    `emit`/`readline`/`post`/`call`；`native.py` 用 `import capython_bridge` 调它；
-5. Swift `PythonNative.initialize()` 里的 `cp_set_message` / `cp_set_native_call` 把
-   `capython_bridge.post`/`call` 接到 Swift handler。**这一步没做，Python → 原生的 `call` 会得到
-   `NO_HANDLER: native call handler not set`。**
+5. 插件 `PythonPlugin.load()` / `PythonNative.initialize()` 会调用 `installCallbacks()`，用
+   `cp_set_message` / `cp_set_native_call` 把 `capython_bridge.post`/`call` 接到 Swift handler；
+   纯 JS 路径不需要额外初始化。只有直接使用 `PythonEngineIOS.start()` 而绕过插件/`PythonNative`
+   时，这两个 C 回调才不会被安装。
 
 > `capython.runtime` 在 iOS 上由 C 以模块名 `capython_runtime` 执行（不是用户 import 的那份）；
 > 用户代码只需要 `import capython.native`。`native.py` 的当前会话标记由 runtime 在执行前设置，
@@ -267,7 +268,7 @@ from capython.native import call, emit, register, platform
 | --- | --- |
 | `_Bridge` / `_PLATFORM` | 选中的底层桥（Java 或 C）和平台标记 |
 | `_HANDLERS` | `{session_id: {name: handler}}` 的会话隔离注册表 |
-| `_CURRENT_SESSION` | runtime 在执行前设置的当前会话 id |
+| `_local` / `_set_current_session` | runtime 在执行前设置的**线程本地**当前会话 id |
 | `_dispatch(session_id, name, payload)` | 原生 → Python 的内部分发入口 |
 | `_native_call` / `_native_emit` | 平台相关的底层函数 |
 
@@ -586,9 +587,9 @@ enum AppPythonBridge {
 
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                // 关键：安装 C 回调（cp_set_message/cp_set_native_call）并启动解释器。
-                // 不调用它，Python 的 native.call 会得到
-                // NO_HANDLER: native call handler not set。
+                // 插件 load 已安装 C 回调；这里显式 initialize 会启动解释器并让
+                // App 原生驱动的 createSession/exec 也能直接用。纯 JS 驱动时，
+                // 只调用 JS Python.initialize 也可以。
                 try PythonNative.shared.initialize()
 
                 // Python: native.call("device.info", {})
@@ -648,12 +649,13 @@ native.call("app.openURL", {"url": "https://example.com"})
 
 **iOS 的重要细节**：
 
-- **`PythonNative.shared.initialize()` 必须执行**。它做两件事：
-  1. `cp_set_message` / `cp_set_native_call`：把 `capython_bridge` 的 `post`/`call` 接到 Swift handler；
-  2. 启动解释器（幂等）。
-- `PythonPlugin.load()` 只注册 handler 表；JS `Python.initialize()` 只启动解释器。
-  **两者都不会安装这两个 C 回调**，所以纯 App 原生 handler 必须自己调用
-  `PythonNative.initialize()`（上面的 install 已调用）。
+- **C 回调已由插件安装**：`PythonPlugin.load()` 会调用
+  `PythonNative.shared.installCallbacks()`，把 `capython_bridge` 的 `post`/`call` 接到 Swift handler。
+  因此纯 JS 的 `Python.initialize()` + `native.call` 可以直接工作，不要求 App 先调用
+  `PythonNative.initialize()`。
+- **`PythonNative.shared.initialize()` 仍有用**：它会额外启动解释器（幂等），适合 App 原生驱动的
+  `createSession/exec`；它也会再安装一次 C 回调（幂等）。
+- 只有绕过插件、直接使用 `PythonEngineIOS.start()` 时，才需要自己确保 C 回调已安装。
 - `initialize()` 会阻塞到解释器启动，放在后台队列；不要在主线程。
 - handler 在 Python 调用的线程上执行；UI 操作要 `DispatchQueue.main.async`。
 - handler 必须返回 **JSON 字符串**；返回对象/字典不会被自动序列化。
@@ -734,15 +736,14 @@ let token = PythonNative.shared.addEventListener { topic, payload in
 | 内容 | 推荐位置 | 说明 |
 | --- | --- | --- |
 | **App 专属**的 handler/启动代码 | `ios/App/App/AppPythonBridge.swift` + `AppDelegate.swift` | 不需要改插件；记得加入 App target |
-| **所有 App 通用**的 handler | `plugins/capacitor-python/ios/Sources/PythonPlugin/`，在 `PythonPlugin.load()` 里注册 | 需要重新构建插件；注意 iOS C 回调初始化顺序 |
+| **所有 App 通用**的 handler | `plugins/capacitor-python/ios/Sources/PythonPlugin/`，在 `PythonPlugin.load()` 里注册 | 需要重新构建插件；插件 load 会安装 C 回调 |
 | Python 桥本身 | `plugins/capacitor-python/ios/Sources/PythonPlugin/python/capython/native.py` | 纯 Python，SPM `.copy("python")` 打包 |
 | 可复用的 Python 模块 | 插件 `ios/Sources/PythonPlugin/python/` 下新增包 | 会被复制进 SPM 资源；业务一次性代码可以直接放 JS 字符串/Asset |
 | **不要改** | `ios/App/App/public/`、`ios/App/Pods/`、`dist/`、`build/` | Web 构建产物、Pods/构建目录，`cap copy`/构建会覆盖 |
 
-> 只想给“所有使用插件的 App”加能力时，在 `PythonPlugin.load()` 里注册 handler 即可；
-> 但 iOS 的 Python→原生 C 回调仍需要有人调用 `PythonNative.shared.initialize()`。如果要让
-> 纯 JS 用户开箱即用，插件作者应在 `PythonPlugin.initialize()` 里补一次
-> `PythonNative.shared.initialize()`，或明确要求 App 启动时调用它。
+> 插件级 handler 在 `PythonPlugin.load()` 注册即可；iOS 的 C 回调也由同一次 `load()` 安装。
+> App 原生驱动（自己 `createSession/exec`）仍然要先在后台调用 `PythonNative.shared.initialize()`
+> 启动解释器；纯 JS 驱动则只需 JS `Python.initialize()`。
 
 ### 自定义 Python 包：`import aaa` 到底能不能直接 import？
 
@@ -885,7 +886,7 @@ let token = PythonNative.shared.addEventListener { topic, payload in
 | **不同会话** | 可以并发；A/B 的 `native.register` 同名 handler 互不覆盖 |
 | **native.call 超时** | Python 的 `timeout` 会转成 `timeoutMs` 传给底层，但 Android/iOS 的 handler 目前**不会**被强制中断；handler 自己保证不长时间阻塞。内置 `http.request` 用 30s/60s 上限 |
 | **exec 超时** | `execBlocking`/`exec` 的 timeout 只是调用方等待上限；Python 线程不会立刻停（尤其 iOS） |
-| **iOS C 回调** | 由 `PythonNative.shared.initialize()` 安装；`PythonPlugin.load`/JS `Python.initialize` 不安装。纯 JS 首次调用 `native.call` 前必须确保 App 调过 |
+| **iOS C 回调** | 由插件 `PythonPlugin.load()` 的 `installCallbacks()` 安装（`PythonNative.initialize()` 也会安装）；纯 JS 首次 `native.call` 可直接用。只有绕过插件直接 `PythonEngineIOS.start()` 才需要自己安装 |
 | **Web** | Pyodide 没有 `capython.native`/原生桥；`native.call` 不可用 |
 
 ### 常见坑（按症状查）
@@ -893,7 +894,7 @@ let token = PythonNative.shared.addEventListener { topic, payload in
 | 症状/报错 | 大概率原因 | 处理 |
 | --- | --- | --- |
 | iOS `unable to resolve module dependency: 'CapacitorPython'` | App target 没有直接链接 product | 按 5.1 在 Frameworks 里加 `CapacitorPython` |
-| iOS `NO_HANDLER: native call handler not set` | 没调用 `PythonNative.shared.initialize()` | App 启动时在后台队列调用；或先调用一次 `Python.nativeDemo()` |
+| iOS `NO_HANDLER: native call handler not set` | 绕过插件直接启动 `PythonEngineIOS`，或插件 load 没执行 | 走正常插件启动；App 原生驱动调用 `PythonNative.initialize()` |
 | Android `NetworkOnMainThreadException` / 卡 UI | 在主线程 `initialize/execBlocking/call` | 放到后台线程/协程 IO |
 | Python `PY_NATIVE_CALL_FAILED: NO_HANDLER` | 原生 `registerHandler` 没注册，或 topic 拼错 | 检查 topic 完全一致；在 Python 调用前注册 |
 | 原生 call 返回 `{ok:false,type:"KeyError",message:"PY_NATIVE_NO_HANDLER"}` | Python 没 `native.register`，或 sessionId 不对 | 在对应会话里注册；确认调用的是同一 sessionId |
@@ -907,7 +908,8 @@ let token = PythonNative.shared.addEventListener { topic, payload in
 
 - [ ] 定好 `topic`、payload JSON、result JSON，以及失败时的错误类型；
 - [ ] App 专属代码放在 App 模块；通用功能放在插件模块；
-- [ ] Android 在 `MainActivity`/`Application` 注册 handler；iOS 在 `AppDelegate` 注册并 `initialize()`；
+- [ ] Android 在 `MainActivity`/`Application` 注册 handler；iOS 在 `AppDelegate` 注册 handler；
+      App 原生驱动（`createSession/exec`）再调用 `initialize()`；纯 JS 驱动只需 JS `Python.initialize()`；
 - [ ] iOS App target 已直接链接 `CapacitorPython` product；
 - [ ] Python 侧 `import capython.native as native` 能成功（`native.platform()` 有值）；
 - [ ] Python → 原生：`native.call(topic, {...})` 能拿到结果；
@@ -937,8 +939,8 @@ let token = PythonNative.shared.addEventListener { topic, payload in
 const r = await window.Capacitor.Plugins.Python.nativeDemo();
 ```
 
-> iOS 上 `nativeDemo()` 内部会先调用 `PythonNative.shared.initialize()`，所以它同时验证了
-> C 回调安装；如果只想初始化桥而不跑完整自测，App 直接调用 `PythonNative.shared.initialize()`。
+> iOS 上 `nativeDemo()` 内部会调用 `PythonNative.shared.initialize()`，所以它也会启动解释器并验证
+> C 回调；插件 load 本身已经安装了 C 回调，`nativeDemo` 不是纯 JS 使用桥的前置条件。
 
 Android 对应的原生 App 示例仍可用：
 `adb shell am start -n com.myapp.testionic/.MainActivity --es pyNative 1`，
@@ -959,9 +961,9 @@ iOS 原生 CPython 没有 `lib-dynload`，`socket`/`ssl`/`ctypes` 不可用（�
 Python 调它，原生用 iOS `URLSession` / Android `HttpURLConnection` 发请求，再把结果返回给 Python。
 这不是新的 JS 插件 API，只是桥上的一个内置 handler。
 
-> **iOS 初始化前提**：`PythonPlugin.load()` 只注册 handler 表；C 回调由
-> `PythonNative.shared.initialize()` 安装。App 首次在 iOS 上使用 `http.request` 前，必须在启动时
-> 调用一次 `PythonNative.initialize()`（或在测试页先跑一次 `Python.nativeDemo()`）；Android 无此额外要求。
+> **iOS 初始化**：`PythonPlugin.load()` 已经安装 C 回调；JS `Python.initialize()` 启动解释器后，
+> 纯 JS 的 `http.request` 直接可用。只有 App 完全不经过 JS、自己 `createSession/exec` 时，
+> 才需要先调用 `PythonNative.initialize()` 启动解释器。
 
 ```python
 import json
@@ -991,8 +993,7 @@ print(r["body"][:80])
 - Python 侧不需要 socket；请求/响应都走同进程原生桥；
 - 只允许 `http`/`https`；响应上限 **2MB**；超时最长 **60s**；支持 `headers`、`body`/`bodyBase64`；
 - 测试页：**Python 实验台 → “原生 HTTP（iOS 测试）”** 按钮会填入并运行上面的示例；
-  iOS 首次点击前请确保 App 已初始化原生桥（测试 App 可先在控制台执行一次
-  `await window.Capacitor.Plugins.Python.nativeDemo()`，或在 App 启动时调用 `PythonNative.initialize()`）；
+  iOS 的 C 回调和 `http.request` handler 都已在插件 load 时注册，纯 JS 路径可直接用；
 - CI：Linux 探针跑同样的桥/handler；iOS 探针使用本地 `http://127.0.0.1:18080`
   （避免 CI 出网代理的 TLS 证书校验失败，NSURLError -1200），Android 用 `https://example.com`；
   断言 `PLUGIN_PY_HTTP` / `CHECKS.pythonHttp`。
@@ -1005,8 +1006,8 @@ print(r["body"][:80])
   iOS 用后台队列。`native.call` 的 timeout 目前是协议参数，原生 handler 应自己保证不长时间阻塞。
 - **iOS 无 `lib-dynload`**：不要在 Python handler 里依赖 `socket`/`ctypes`/`ssl`；
   网络请走内置 `http.request`（URLSession），不要试图在 Python 里 `import socket`。
-- **iOS C 回调初始化顺序**：`PythonNative.shared.initialize()` 必须在 Python 调用原生 handler 之前
-  执行；`PythonPlugin.load`/JS `Python.initialize` 只注册表/启动解释器，不安装 C 回调。
+- **iOS C 回调**：由插件 `PythonPlugin.load()` 的 `installCallbacks()` 安装（`PythonNative.initialize()`
+  也会安装）；纯 JS 路径不需要 App 额外初始化，只有绕过插件直接 `PythonEngineIOS.start()` 才需要自己安装。
 - **多会话**：handler 按会话隔离；同一会话的 exec/native call 串行。不要在原生 handler 里
   同步回调同一会话的 `PythonNative.call`（会等待自己）。
 - **handler 返回值**：建议返回 JSON 可序列化对象；原生 handler 必须返回 JSON 字符串。

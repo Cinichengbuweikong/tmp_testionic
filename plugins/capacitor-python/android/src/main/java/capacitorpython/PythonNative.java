@@ -143,7 +143,7 @@ public final class PythonNative {
      * 双向桥自测：注册原生 handler，Python 调原生；再让原生调 Python 的 py.info / py.add；
      * 另开第二个会话验证 handler 的会话隔离。返回 JSON；插件 nativeDemo 使用。
      */
-    public static String selfTest(Context context) {
+    public static synchronized String selfTest(Context context) {
         String sessionId = null;
         String secondSessionId = null;
         try {

@@ -22,9 +22,19 @@ Python 侧公开 API:
 """
 
 import json
+import threading
 
 _HANDLERS = {}
-_CURRENT_SESSION = "__default__"
+_local = threading.local()
+
+
+def _current_session():
+    return getattr(_local, "session_id", "__default__") or "__default__"
+
+
+def _set_current_session(session_id):
+    _local.session_id = session_id or "__default__"
+
 _PLATFORM = "unknown"
 
 try:
@@ -69,13 +79,13 @@ def register(name, handler):
         raise ValueError("native.register: name is required")
     if not callable(handler):
         raise TypeError("native.register: handler must be callable")
-    session = _CURRENT_SESSION or "__default__"
+    session = _current_session()
     _HANDLERS.setdefault(session, {})[str(name)] = handler
     return handler
 
 
 def unregister(name):
-    session = _CURRENT_SESSION or "__default__"
+    session = _current_session()
     _HANDLERS.get(session, {}).pop(str(name), None)
 
 

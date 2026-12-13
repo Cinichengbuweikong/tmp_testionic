@@ -114,7 +114,7 @@ def _mark_native_session(session_id):
     try:
         import capython.native as native
 
-        native._CURRENT_SESSION = session_id
+        native._set_current_session(session_id)
     except Exception:
         pass
 

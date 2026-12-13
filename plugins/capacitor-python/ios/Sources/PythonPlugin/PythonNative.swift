@@ -36,11 +36,30 @@ public final class PythonNative {
     private var listeners: [UUID: EventListener] = [:]
     private var keepSessionsOnBridgeDestroy = false
     private var initialized = false
+    private var callbacksInstalled = false
     private var defaultHandlersInstalled = false
+    private let selfTestLock = NSLock()
 
     private init() {}
 
     // MARK: - lifecycle
+
+    /// 安装 Python -> 原生的 C 回调（幂等；不启动解释器）。
+    ///
+    /// 插件 `load()` 会调用它，因此纯 JS 首次 `Python.initialize()` + `native.call`
+    /// 也能工作，不要求 App 先调用 `PythonNative.initialize()`。
+    public func installCallbacks() {
+        lock.lock()
+        if callbacksInstalled {
+            lock.unlock()
+            return
+        }
+        callbacksInstalled = true
+        lock.unlock()
+
+        cp_set_message(pyMessageBridge)
+        cp_set_native_call(pyCallBridge)
+    }
 
     /// 启动解释器并安装 Python -> 原生的 C 回调（幂等）。
     public func initialize() throws {
@@ -52,8 +71,7 @@ public final class PythonNative {
         }
         lock.unlock()
 
-        cp_set_message(pyMessageBridge)
-        cp_set_native_call(pyCallBridge)
+        installCallbacks()
         _ = try PythonEngineIOS.shared.start()
 
         lock.lock()
@@ -198,6 +216,9 @@ public final class PythonNative {
 
     /// 双向桥自测：Python 调原生 + 原生调 Python，并验证两个会话的同名 handler 不串。
     public func selfTest() -> String {
+        selfTestLock.lock()
+        defer { selfTestLock.unlock() }
+
         var session: String?
         var secondSession: String?
         defer {
