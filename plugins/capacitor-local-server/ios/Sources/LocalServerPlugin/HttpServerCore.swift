@@ -53,6 +53,8 @@ final class HttpServerCore {
         static let receiveTimeout: TimeInterval = 20
         static let startTimeout: TimeInterval = 5
         static let chunkSize = 64 * 1024
+        /// `maxBodyBytes = 0`（不限制）时的硬上限：1 GiB，避免 `Int(contentLength)` 溢出 / OOM。
+        static let maxBodyHardLimit = 1024 * 1024 * 1024
     }
 
     let name: String
@@ -426,6 +428,7 @@ private final class HttpConnection {
                 self.finish()
                 return
             }
+            // 逗号分隔的 if 条件是"并且"，所以这里是 !finished && (headers || body)
             if !self.isFinished, self.phase == .headers || self.phase == .body {
                 self.receiveMore()
             }
@@ -567,7 +570,7 @@ private final class HttpConnection {
                 message: "payload too large: \(contentLength) > \(core.maxBodyBytes)"
             )
         }
-        if contentLength > Int64(Int.max) {
+        if contentLength > Int64(HttpServerCore.Limits.maxBodyHardLimit) {
             throw HttpServerCore.ProtocolError(status: 413, code: "E_PAYLOAD_TOO_LARGE", message: "payload too large")
         }
         bodyExpected = Int(contentLength)

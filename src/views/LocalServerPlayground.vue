@@ -230,7 +230,7 @@
         <div class="card-head"><strong>怎么用</strong></div>
         <ol class="steps">
           <li>给别人用之前，先在 <code>NativeRoutes.java</code> / <code>NativeRoutes.swift</code> 里加原生路由。</li>
-          <li>静态服务只接受**设备上的绝对路径**；选目录请用 <code>capacitor-native-files</code>，把路径传进来。</li>
+          <li>静态服务只接受<strong>设备上的绝对路径</strong>；选目录请用 <code>capacitor-native-files</code>，把路径传进来。</li>
           <li>服务只绑 <code>127.0.0.1</code>；要从电脑访问就 <code>adb forward tcp:端口 tcp:端口</code>。
             需要局域网访问时传 <code>host: '0.0.0.0'</code>（安全后果自负）。</li>
           <li>转交 JS 的响应体是 <strong>base64</strong>；文本用 <code>textToBase64()</code>，

@@ -58,7 +58,7 @@ enum NativeRoutes {
             path: "/api/health",
             detail: "健康检查：服务是否活着（原生直接响应）"
         ) { _, res in
-            res.sendJson(
+            _ = res.sendJson(
                 Json.object([
                     "ok": true,
                     "server": "capacitor-local-server",
@@ -76,7 +76,7 @@ enum NativeRoutes {
             path: "/api/echo",
             detail: "回显请求信息（方法 / 路径 / 查询 / 头 / 请求体），调试用"
         ) { req, res in
-            res.sendJson(
+            _ = res.sendJson(
                 Json.object([
                     "method": req.method,
                     "path": req.path,
@@ -99,7 +99,7 @@ enum NativeRoutes {
             path: "/api/native/upper",
             detail: "把请求体当成 UTF-8 文本转大写（演示读取请求体）"
         ) { req, res in
-            res.sendJson(
+            _ = res.sendJson(
                 Json.object([
                     "upper": req.bodyText.uppercased(),
                     "bytes": req.bodyBytes,
@@ -115,7 +115,7 @@ enum NativeRoutes {
             path: "/api/users/:id",
             detail: "路径参数示例：/api/users/42"
         ) { req, res in
-            res.sendJson(
+            _ = res.sendJson(
                 Json.object([
                     "id": req.params["id"] ?? "",
                     "found": false,

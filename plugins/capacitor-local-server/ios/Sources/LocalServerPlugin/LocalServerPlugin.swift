@@ -360,19 +360,19 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
 
     // ================================================================ ApiServer.JsBridge
 
-    public var hasJsHandler: Bool {
+    /// 内部可见即可：`ApiServer.JsBridge` 是 internal 协议（插件模板不对外暴露服务内核类型）。
+    var hasJsHandler: Bool {
         return hasListeners(Self.eventRequest)
     }
 
-    public func deliver(_ payload: [String: Any]) {
-        DispatchQueue.main.async { [weak self] in
+    func deliver(_ payload: [String: Any]) {        DispatchQueue.main.async { [weak self] in
             self?.notifyListeners(Self.eventRequest, data: payload)
         }
     }
 
     // ================================================================ 观测
 
-    public func onRequestLog(_ entry: ServerLog) {
+    func onRequestLog(_ entry: ServerLog) {
         guard hasListeners(Self.eventLog) else {
             return
         }
@@ -393,7 +393,7 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
         }
     }
 
-    public func onError(_ server: String, _ message: String, _ error: Error?) {
+    func onError(_ server: String, _ message: String, _ error: Error?) {
         CAPLog.print("[LocalServer] \(server): \(message) -> \(error.map { String(describing: $0) } ?? "unknown")")
     }
 

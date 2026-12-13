@@ -74,7 +74,7 @@ final class HttpServerCore {
     private static final int MAX_HEADER_LINES = 64;
     private static final int MAX_HEADER_TOTAL = 32 * 1024;
     private static final int READ_TIMEOUT_MS = 20_000;
-    private static final int MAX_BODY_HARD_LIMIT = Integer.MAX_VALUE - 8;
+    private static final int MAX_BODY_HARD_LIMIT = 1024 * 1024 * 1024; // 1 GiB（maxBodyBytes=0 时的硬上限）
     private static final int COPY_BUFFER = 64 * 1024;
 
     private final String name;
