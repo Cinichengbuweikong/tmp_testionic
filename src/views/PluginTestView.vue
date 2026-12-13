@@ -1589,11 +1589,18 @@ async function runStressProbe() {
     console.log('PLUGIN_STRESS ' + k + ' ' + String(body).replace(/\s+/g, ' ').slice(0, 400));
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const platform = (window.Capacitor && window.Capacitor.getPlatform)
+    ? window.Capacitor.getPlatform() : 'unknown';
+  const emitResult = (ok, checks, extra) =>
+    console.log('PLUGIN_AUTOTEST_RESULT ' + JSON.stringify({
+      ok, platform, only: 'stress', checks, ...(extra || {}),
+    }));
 
   try {
     await Linux.start({ bootTimeoutMs: 180000 });
   } catch (e) {
     log('start_ERROR', String((e && e.message) || e));
+    emitResult(false, { start: false }, { fatal: String((e && e.message) || e).slice(0, 160) });
     return { fatal: true };
   }
 
@@ -1612,18 +1619,35 @@ async function runStressProbe() {
   log('A_sequential', { ok: okA, total: 20, ms: Date.now() - tA });
 
   // B) 退出码
+  let okB = true;
   for (const [cmd, want] of [['true', 0], ['false', 1], ['sh -c "exit 42"', 42]]) {
-    const r = await Linux.exec({ command: cmd, timeoutMs: 15000 });
-    log('B_exit_' + want, { code: r.code, ok: r.code === want });
+    try {
+      const r = await Linux.exec({ command: cmd, timeoutMs: 15000 });
+      const good = r.code === want;
+      if (!good) okB = false;
+      log('B_exit_' + want, { code: r.code, ok: good });
+    } catch (e) {
+      okB = false;
+      log('B_error_' + want, String((e && e.message) || e).slice(0, 100));
+    }
   }
 
-  // C) stderr 分离
+  // C) stderr 分离（iOS 的 pty 合并 stdout/stderr，按合并语义验证）
   const rc = await Linux.exec({ command: 'echo OUT; echo ERR >&2', timeoutMs: 15000 });
-  log('C_streams', { out: rc.stdout, err: rc.stderr, sep: rc.stdout.indexOf('ERR') < 0 && rc.stderr.indexOf('ERR') >= 0 });
+  const cOut = rc.stdout || '';
+  const cErr = rc.stderr || '';
+  const mergedStreams = platform === 'ios';
+  const okC = mergedStreams
+    ? cOut.indexOf('OUT') >= 0 && cOut.indexOf('ERR') >= 0
+    : cOut.indexOf('ERR') < 0 && cErr.indexOf('ERR') >= 0;
+  log('C_streams', { out: cOut, err: cErr, sep: okC, merged: mergedStreams });
 
   // D) 大输出（~200KB）
   const rd = await Linux.exec({ command: 'seq 1 20000', timeoutMs: 60000 });
-  log('D_large', { len: (rd.stdout || '').length, lines: (rd.stdout || '').split('\n').length, code: rd.code });
+  const dOut = rd.stdout || '';
+  const dLines = dOut.split('\n').length;
+  const okD = rd.code === 0 && dLines >= 20001;
+  log('D_large', { len: dOut.length, lines: dLines, code: rd.code, ok: okD });
 
   // E) 连续中断 5 次：每次 sleep + ctrl-C，然后立刻 exec
   let okE = 0;
@@ -1644,37 +1668,58 @@ async function runStressProbe() {
   log('E_interrupts', { ok: okE, total: 5 });
 
   // F) 并发调用（应被串行化，两个都要成功）
+  let okF = false;
   try {
     const [f1, f2] = await Promise.all([
       Linux.exec({ command: 'echo CONC-A', timeoutMs: 20000 }),
       Linux.exec({ command: 'echo CONC-B', timeoutMs: 20000 }),
     ]);
+    okF = (f1.stdout || '').indexOf('CONC-A') >= 0 && (f2.stdout || '').indexOf('CONC-B') >= 0;
     log('F_concurrent', {
       a: (f1.stdout || '').trim(), b: (f2.stdout || '').trim(),
-      ok: (f1.stdout || '').indexOf('CONC-A') >= 0 && (f2.stdout || '').indexOf('CONC-B') >= 0,
+      ok: okF,
     });
   } catch (e) {
     log('F_concurrent_ERROR', String((e && e.message) || e).slice(0, 120));
   }
 
   // G) 超时（不中断）
+  let okG = false;
   try {
     const rs = await Linux.exec({ command: 'sleep 20', timeoutMs: 3000 });
-    log('G_timeout', { code: rs.code, timedOut: rs.timedOut, ms: rs.durationMs });
+    okG = rs.timedOut === true;
+    log('G_timeout', { code: rs.code, timedOut: rs.timedOut, ms: rs.durationMs, ok: okG });
   } catch (e) {
     log('G_timeout_ERROR', String((e && e.message) || e).slice(0, 80));
   }
 
   // H) 超时之后的 exec 是否还能用
+  let okH = false;
   try {
     const rh = await Linux.exec({ command: 'echo RECOVER-$((3+3))', timeoutMs: 20000 });
-    log('H_after_timeout', { code: rh.code, out: (rh.stdout || '').trim() });
+    okH = rh.code === 0 && (rh.stdout || '').indexOf('RECOVER-6') >= 0;
+    log('H_after_timeout', { code: rh.code, out: (rh.stdout || '').trim(), ok: okH });
   } catch (e) {
     log('H_after_timeout_ERROR', String((e && e.message) || e).slice(0, 80));
   }
 
-  log('DONE', {});
-  return { done: true };
+  const checks = {
+    A: okA === 20,
+    B: okB,
+    C: okC,
+    D: okD,
+    E: okE === 5,
+    F: okF,
+    G: okG,
+    H: okH,
+  };
+  const ok = Object.values(checks).every(Boolean);
+  log('SUMMARY', { ok, checks });
+  log('DONE', { ok });
+  emitResult(ok, checks, {
+    values: { sequentialOk: okA, interruptsOk: okE, largeLines: dLines },
+  });
+  return { done: true, ok, checks };
 }
 
 

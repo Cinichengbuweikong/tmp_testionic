@@ -5,6 +5,15 @@ name: iOS
 
 on:
   workflow_dispatch:
+    inputs:
+      probe:
+        description: 'autotest probe (linux = full probe, stress = exec stress)'
+        required: false
+        default: 'linux'
+        type: choice
+        options:
+          - linux
+          - stress
   push:
     branches: [main, master]
   pull_request:
@@ -114,10 +123,10 @@ jobs:
       - name: Build web assets (autotest build)
         env:
           VITE_AUTOTEST: '1'
-          # 只跑 Linux 探针：其它插件的用例先跳过（它们在这个环境里有失败，会中断整个 autotest）
-          VITE_AUTOTEST_ONLY: 'linux'
-          # 打开 Linux <-> 原生 双向通信示例的客机侧装配（src/lib/linux-native-demo.js）
-          VITE_LN_NATIVE_DEMO: '1'
+          # 默认跑 Linux 全量探针；workflow_dispatch probe=stress 时跑压力探针。
+          VITE_AUTOTEST_ONLY: ${{ github.event.inputs.probe || 'linux' }}
+          # stress 不装配 Linux 探针的 native<->guest demo，避免与压力用例并发。
+          VITE_LN_NATIVE_DEMO: ${{ github.event.inputs.probe != 'stress' && '1' || '' }}
         run: npm run build
 
       - name: Sync iOS project
@@ -219,6 +228,8 @@ jobs:
         # iSH 引擎接上之后，Linux 用例真的会在模拟器里跑；万一客户机起不来，
         # 这一步最多给 15 分钟，避免把 job 拖到 90 分钟上限。
         timeout-minutes: 15
+        env:
+          PROBE_MODE: ${{ github.event.inputs.probe || 'linux' }}
         run: |
           set -euo pipefail
           UDID=$(xcrun simctl list devices available --json \
@@ -269,17 +280,22 @@ jobs:
           # ---- 端口转发数据面：必须在 App 还活着时从宿主侧验证 ----
           # （WebView 里的 fetch 到 http://127.0.0.1 可能被混合内容/ATS 策略拦，
           #   不能代表插件；探测脚本结束时留了一条 host:28090 → guest:28081 的规则）
+          # stress 探针不建这条规则，跳过该检查（端口转发由 linux 探针单独覆盖）。
           pf_ok=0
-          for i in 1 2 3 4 5; do
-            body=$(curl -sS --max-time 8 http://127.0.0.1:28090/ 2>/dev/null || true)
-            echo "pf attempt ${i}: $(printf '%s' "$body" | head -c 60)"
-            if printf '%s' "$body" | grep -q PORT_FWD_OK; then pf_ok=1; break; fi
-            sleep 2
-          done
-          if [ "$pf_ok" -ne 1 ]; then
-            echo "::error::PORT_FORWARD|宿主 curl 拿不到 PORT_FWD_OK（数据面不通）"
+          if [ "${PROBE_MODE}" = "stress" ]; then
+            echo "stress mode: skip host port-forward data-plane check"
           else
-            echo "port forward data plane OK"
+            for i in 1 2 3 4 5; do
+              body=$(curl -sS --max-time 8 http://127.0.0.1:28090/ 2>/dev/null || true)
+              echo "pf attempt ${i}: $(printf '%s' "$body" | head -c 60)"
+              if printf '%s' "$body" | grep -q PORT_FWD_OK; then pf_ok=1; break; fi
+              sleep 2
+            done
+            if [ "$pf_ok" -ne 1 ]; then
+              echo "::error::PORT_FORWARD|宿主 curl 拿不到 PORT_FWD_OK（数据面不通）"
+            else
+              echo "port forward data plane OK"
+            fi
           fi
 
           xcrun simctl io "$UDID" screenshot ios-launch.png || true
@@ -287,7 +303,7 @@ jobs:
           kill "$LAUNCH_PID" 2>/dev/null || true
           sleep 1
           # 端口转发数据面失败的话，现在才退出（先让上面的诊断日志都打印出来）
-          if [ "${pf_ok:-0}" -ne 1 ]; then
+          if [ "${PROBE_MODE}" != "stress" ] && [ "${pf_ok:-0}" -ne 1 ]; then
             echo "::error::PORT_FORWARD|port-forward data plane check failed"
             exit 1
           fi
@@ -405,20 +421,50 @@ jobs:
           # ---- Linux <-> 原生 双向通信示例 ----
           # 原生侧由 `--ln-demo` 启动（AppDelegate），客机侧由 Linux 探针里的
           # VITE_LN_NATIVE_DEMO=1 分支启动；两边都必须拿到对方的结果。
-          ln_result=$(grep -o 'LN_DEMO_RESULT .*' sim-console.log | tail -n 1 || true)
-          ln_probe=$(grep -o 'PLUGIN_LN .*' sim-console.log | tail -n 1 || true)
-          echo "LN_DEMO_RESULT: ${ln_result:-none}"
-          echo "PLUGIN_LN: ${ln_probe:-none}"
-          if ! printf '%s' "$ln_result" | grep -q '"ok":true'; then
-            echo "::error::LN_DEMO|原生 <-> 客机示例没有报告 ok:true"
-            grep -aE 'LN_DEMO|PLUGIN_LN' sim-console.log | tail -n 20 || true
-            exit 1
+          # stress 模式不跑这个示例，改为断言压力用例的每一项。
+          if [ "${PROBE_MODE}" = "stress" ]; then
+            echo "----- stress checks -----"
+            grep -a 'PLUGIN_STRESS' sim-console.log | tail -n 24 || true
+            stress_fail=0
+            check_stress() {
+              if ! grep -aq "$1" sim-console.log; then
+                echo "::error::STRESS|missing: $1"
+                stress_fail=1
+              fi
+            }
+            check_stress 'PLUGIN_AUTOTEST_RESULT .*"only":"stress"'
+            check_stress 'PLUGIN_STRESS A_sequential .*"ok":20'
+            check_stress 'PLUGIN_STRESS B_exit_0 .*"ok":true'
+            check_stress 'PLUGIN_STRESS B_exit_1 .*"ok":true'
+            check_stress 'PLUGIN_STRESS B_exit_42 .*"ok":true'
+            check_stress 'PLUGIN_STRESS C_streams .*"sep":true'
+            check_stress 'PLUGIN_STRESS D_large .*"ok":true'
+            check_stress 'PLUGIN_STRESS E_interrupts .*"ok":5'
+            check_stress 'PLUGIN_STRESS F_concurrent .*"ok":true'
+            check_stress 'PLUGIN_STRESS G_timeout .*"timedOut":true'
+            check_stress 'PLUGIN_STRESS H_after_timeout .*"out":"RECOVER-6"'
+            check_stress 'PLUGIN_STRESS DONE .*"ok":true'
+            if [ "$stress_fail" -ne 0 ]; then
+              echo "::error::STRESS|one or more stress checks failed"
+              exit 1
+            fi
+            echo "stress checks OK (all A-H)"
+          else
+            ln_result=$(grep -o 'LN_DEMO_RESULT .*' sim-console.log | tail -n 1 || true)
+            ln_probe=$(grep -o 'PLUGIN_LN .*' sim-console.log | tail -n 1 || true)
+            echo "LN_DEMO_RESULT: ${ln_result:-none}"
+            echo "PLUGIN_LN: ${ln_probe:-none}"
+            if ! printf '%s' "$ln_result" | grep -q '"ok":true'; then
+              echo "::error::LN_DEMO|原生 <-> 客机示例没有报告 ok:true"
+              grep -aE 'LN_DEMO|PLUGIN_LN' sim-console.log | tail -n 20 || true
+              exit 1
+            fi
+            if ! printf '%s' "$ln_probe" | grep -q 'NATIVE_ACK hello-from-guest'; then
+              echo "::error::LN_DEMO|客机没有收到原生 ACK（检查 PLUGIN_LN）"
+              exit 1
+            fi
+            echo "LN_DEMO ok: native <-> linux both directions"
           fi
-          if ! printf '%s' "$ln_probe" | grep -q 'NATIVE_ACK hello-from-guest'; then
-            echo "::error::LN_DEMO|客机没有收到原生 ACK（检查 PLUGIN_LN）"
-            exit 1
-          fi
-          echo "LN_DEMO ok: native <-> linux both directions"
 
       - name: Upload simulator artifacts
         if: always()
