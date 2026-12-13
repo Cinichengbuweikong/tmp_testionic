@@ -22,8 +22,9 @@
 - iOS：Alpine minirootfs **3.25.0**（脚本生成的 rootfs，含 `/init`/`/etc/capinux`），最低
   **iOS 15**；客户机 `/` = 宿主 `<App 容器>/Documents/linuxvm/ish-root`（realfs）；
   引擎与 rootfs **已入库**（`ios/CapISH.xcframework`，GPLv3，见 `ios/PREBUILT.md`）。
-- **iOS 无需编译 iSH**：仓库已带 CI 构建的 `CapISH.xcframework` + 头文件（iSH `c5c264d`，
-  2026-12-12 刷新，Xcode 16.4）；clone 后 `npx cap sync ios` + Xcode 直接构建。
+- **iOS 无需编译 iSH**：仓库已带 2026-12-13 CI 构建的 `CapISH.xcframework` + 头文件
+  （OpenMinis/ish-arm64 HEAD，Xcode 16.4；`ios/PREBUILT.md` 有 sha256）；clone 后
+  `npx cap sync ios` + Xcode 直接构建。CI 也直接使用这份入库产物，不再下载/重建引擎。
 - **完全离线**：kernel / rootfs / 引擎都随 App 分发，首次启动不需要网络。
 
 ### 2026-12 变更：原生只发原始字节，过滤交给 `capacitor-linux/utils`
@@ -90,7 +91,7 @@ Linux 能力。按顺序做，每一步都有验收标准。
 
 | 要做的事 | 需要的环境 |
 |---|---|
-| 只写 JS / 跑 Android | Node 22+、npm、Android Studio/SDK、JDK 21、arm64 真机或模拟器 |
+| 只写 JS / 跑 Android | Node 22+、npm、Android Studio/SDK、JDK 21、arm64 真机或 arm64 模拟器；x86_64 模拟器只能验证 `UNSUPPORTED_DEVICE` 降级 |
 | 跑 iOS | **macOS** + Xcode 26（或兼容版本）、iOS 15+ 模拟器/真机 |
 | 构建 Android 运行时 | Python 3.10+、网络（下载 Alpine/QEMU；下载约 85MB，落盘约 150MB） |
 | iOS 引擎 | **仓库已带预编译引擎/rootfs**，clone 后直接 `npx cap sync ios`；只有升级/改引擎才需要 macOS 重建（见 [ISH-IOS.md](ISH-IOS.md)、[ios/PREBUILT.md](ios/PREBUILT.md)） |
@@ -388,10 +389,11 @@ interface LinuxExecResult {
 - **Android 的 exec 不走终端**（见下），所以命令输出**不会**出现在 `consoleOutput`；
   用户终端的 `write()`/`sendKey()` 行为不受影响。
 
-- **输出有上限**：单条命令的 stdout/stderr 各自最多 **8 MiB**，超出会被截断并带上
-  `[capinux: output truncated…]` 标记（Android 读文件时截断；iOS 保留尾部 8 MiB）。
-  这样 `cat` 一个大文件不会把 App 内存打爆。要处理更大的输出，请把结果写进
-  `getShareDir()` 的共享目录、由宿主分块读取。
+- **输出有上限**：Android 的 stdout/stderr 各自读取上限 **8 MiB**（合计超过 16 MiB
+  时客户机整组被杀，结果 `truncated:true, code:-2`）；iOS 缓冲超过 8 MiB 后只保留
+  尾部 4 MiB 并追加 `[capinux: output truncated at 8 MiB]`。这样可以避免
+  `cat` 大文件把 App 内存打爆。要处理更大输出，请把结果写进 `getShareDir()` 的
+  共享目录、由宿主分块读取。
 
 #### Android 的 exec 通道（2026-12-04 重做）
 
@@ -696,8 +698,9 @@ await Linux.reset({ deleteRootfs: false, deleteDisk: true });
 
 - `getInfo()`：发行版/引擎/版本、运行时文件存在性、`runtimeExtracted`、`runtimeBundled`、
   `shareMounted`（iOS）、`state`。
-- `getStatus()`：`state`、`running`、`shellPid`/`pid`、`startedAt`、`uptimeMs`、`memoryMb`、
-  `cpus`、`persistence`、`lastError` 等。`vmState` 事件两端都有；`vmExited` 只有 Android（iOS 是进程内模拟，没有独立的 VM 进程退出；shell 意外退出会通过 `vmState` 回落 `stopped` 体现）。
+- `getStatus()`：`state`、`running`、`shellPid`（iOS）、`startedAt`、`uptimeMs`、`memoryMb`、
+  `cpus`、`persistence`、`lastError` 等。Android 当前不返回 `pid`（字段仅保留兼容）；
+  `vmState` 事件两端都有；`vmExited` 只有 Android（iOS 是进程内模拟，没有独立的 VM 进程退出；shell 意外退出会通过 `vmState` 回落 `stopped` 体现）。
 
 ### 3.10 apk 源（`setApkMirror` / `getApkMirror`）
 
@@ -1215,7 +1218,7 @@ QEMU `-virtfs local,path=<files>/linuxvm/share,mount_tag=hostshare`，客户机 
 | 超时后代理被堵死 | 超时也 kill 进程组，并等代理收尾 |
 | 客户机没网卡（ram 模式） | `virtio_mmio.ko` 加入 `--background-modules` |
 | DNS 解析超时（公网 DNS 排在前面） | `resolv.conf` 把 `10.0.2.3` 放第一位 |
-| exec 输出无上限（大输出 OOM） | 宿主读文件时截断到 8 MiB 并附标记 |
+| exec 输出无上限（大输出 OOM） | Android 每流读取 8 MiB、合计 16 MiB 上限 + 客户机整组 kill；iOS 8 MiB 缓冲后保留尾部 4 MiB |
 | 大段 `write()` 永久阻塞 ioWorker（1 MiB 实测 >12s） | 专用写线程 + 超时（write 5s / sendKey 2s / stop poweroff 3s），超时返回 `WRITE_PARTIAL`；stop 超时直接强杀 QEMU |
 | `stop()` 后 exec 要干等满 30s 超时 | 等待循环判 `state != RUNNING`，立即返回 `aborted:true` |
 | `forwardPorts` 里重复宿主端口没去重 | 保留第一条并记日志（QEMU 第二条 hostfwd 会绑不上） |
@@ -1289,7 +1292,7 @@ await Linux.exec({ command: 'echo hi' }); // ❌ reject: VM_NOT_RUNNING
 | 没有 `vmExited` 事件 | iOS | iOS 是进程内模拟，没有"VM 进程"可退出；shell 意外退出通过 `vmState: stopped` 体现（`vmExited` 只有 Android 有） |
 | `getCapabilities().persistence` 恒为 `"disk"` | Android | 它表达"这个平台**支持**磁盘持久化"；当前实际模式看 `getStatus().persistence` / `rootfsMode` |
 | `getInfo()` 有少量文件 I/O 在 bridge 线程 | Android | 只是 stat/长度，几十毫秒；改成异步会破坏"同步返回信息"的 API 形态 |
-| exec 的原始输出在客户机写 `/tmp` | Android | ram 模式下 `/tmp` 是 tmpfs；超大输出会先在客户机侧失败（ENOSPC），宿主侧另有 8 MiB 读取上限保护 App |
+| exec 的原始输出在客户机写 `/tmp` | Android | ram 模式下 `/tmp` 是 tmpfs；超大输出会先在客户机侧失败（ENOSPC），宿主侧另有每流 8 MiB / 合计 16 MiB 限制保护 App |
 | `write()` 超时后的剩余字节 | 两端 | Android 在后台继续写完；iOS 丢弃剩余并报 `WRITE_PARTIAL`。两者都会 reject，调用方按需重发 |
 | 端口转发只支持 TCP | 两端 | UDP 需要单独的数据报代理，不在当前 API 范围（`setPortForward` 语义就是 TCP） |
 
@@ -1640,7 +1643,7 @@ QEMU 依赖 Termux 的库闭包，iOS 的 rootfs/引擎必须和 iSH 的 ABI 对
 | Linux kernel | 7.3.8-r0（release `7.3.8-0-virt`） | `runtime.lock.json → alpine.kernel` |
 | Alpine minirootfs | 3.25.0 aarch64 | `runtime.lock.json → alpine.artifacts.minirootfs`；iOS 用的是脚本生成的 `Resources/rootfs.tar` |
 | Android QEMU | 1:11.1.4（Termux `qemu-system-aarch64-headless`） | `runtime.lock.json → qemu` |
-| iOS 引擎 | 预编译 CI 构建 `OpenMinis/ish-arm64` `c5c264d`（2026-12-12，Xcode 16.4；**已入库**） | `ios/CapISH.xcframework` + `ios/ish-headers`；重建脚本 `scripts/fetch-ish-ios-runtime.sh`，见 `ios/PREBUILT.md` |
+| iOS 引擎 | 预编译 CI 构建 `OpenMinis/ish-arm64` HEAD（2026-12-13，Xcode 16.4；**已入库**） | `ios/CapISH.xcframework` + `ios/ish-headers`；sha256 见 `ios/PREBUILT.md`；重建脚本 `scripts/fetch-ish-ios-runtime.sh` |
 
 ### 11.2 升级 Alpine / Linux kernel（Android + iOS rootfs）
 
@@ -1747,9 +1750,10 @@ QEMU 来自 Termux 的 bionic 构建（不是官方 QEMU Android 包），版本
 
 ### 11.4 升级 iOS iSH 引擎（维护用；日常不需要）
 
-> **仓库已带预编译引擎**：`ios/CapISH.xcframework` + `ios/ish-headers`（iSH `c5c264d`，
-> 2026-12-12，Xcode 16.4）已经入库；clone 后 `npx cap sync ios` + Xcode 直接构建，
-> **不需要编译 iSH**。下面只在升级 iSH/改 C 代码时执行；**先备份旧引擎，不要直接删**。
+> **仓库已带预编译引擎**：`ios/CapISH.xcframework` + `ios/ish-headers`（2026-12-13 构建，
+> Xcode 16.4）已经入库；clone 后 `npx cap sync ios` + Xcode 直接构建，
+> **不需要编译 iSH**。CI 也直接使用这份入库产物，不再等待/下载 `ios-ish` artifact。
+> 下面只在升级 iSH/改 C 代码时执行；**先备份旧引擎，不要直接删**。
 
 完整步骤、原理、补丁和裁剪见 **[ISH-IOS.md](ISH-IOS.md)**。最短流程：
 
