@@ -42,7 +42,7 @@ await session.terminate();
 | --- | --- | --- |
 | Python 代码**抛未捕获异常**（`raise`、`NameError`、`ValueError`…） | ❌ 不影响 | 运行时在 Python 侧捕获所有 `BaseException`，转成 `{type, message, traceback}` 返回；会话继续可用，其它会话不受影响 |
 | 用户代码 `sys.exit()` / `SystemExit` | ❌ 不影响 | 被捕获，当作正常结束 |
-| 死循环 | ⚠️ 部分 | `exec(code, timeoutMs)` 超时会**终止该会话**（清空 globals）；但线程要等下一条 bytecode 才退出，iOS 上无法强杀 |
+| 死循环 | ⚠️ 部分 | JS `Python.exec(..., timeoutMs)` 超时会 reject 并调用 `terminateSession`；Python 线程不会被强杀（要等它返回/下一条 bytecode），iOS 上无法强杀。`PythonNative.execBlocking` 的 timeout 只是调用方 Future 等待 |
 | **段错误 / 原生崩溃**（C 扩展越界、`os._exit()`、JVM/ObjC 层崩溃） | ✅ **会影响，App 直接退出** | 原生引擎是**同进程**的。要真隔离只能把 Python 放进独立 OS 进程（Android `:python` 服务 / iOS 不可能），本插件没做 |
 | Web（Pyodide） | ❌ 不影响 | 每会话独立 Web Worker，`terminate()` 可强杀 |
 
@@ -123,7 +123,9 @@ node plugins/capacitor-python/scripts/fetch-python-runtime.mjs
 - **Android**：`android/build.gradle` 已应用 Chaquopy，Python 3.11 + 三个 ABI（arm64-v8a / armeabi-v7a / x86_64）
   随 AAR 进入 APK，宿主 app 零配置。APK 约 +19MB（三 ABI）；正式发布建议 ABI split 或 App Bundle。
 - **iOS**：`fetch-python-ios-runtime.mjs` 把 `Python.xcframework` 放到 `ios/`、裁剪后的 stdlib 放进 SPM 资源；
-  `npx cap sync` 后 Xcode 自动链接/打包（**不需要 Podfile，也不需要改 Xcode 工程**）。
+  `npx cap sync` 后 Xcode 自动链接/打包（插件本身**不需要 Podfile，也不需要改 Xcode 工程**）。
+  但如果你要在 **App 原生 Swift 代码**里 `import CapacitorPython` 使用 `PythonNative`，
+  需要按「Python ↔ App 原生代码」的 5.1 把 `CapacitorPython` product 直接加到 App target。
 - **Web**：`public/python-runtime/` 是 Pyodide 资源，`npx cap sync` 会拷进 App；只做原生可以跳过第 4 步。
 
 ---
@@ -727,6 +729,8 @@ let token = PythonNative.shared.addEventListener { topic, payload in
 
 - `PythonNative` 目前没有 `terminateSession` facade；iOS 侧用 JS 的
   `Python.terminateSession(sessionId)`，或随 App/引擎生命周期结束；
+- JS `Python.terminateSession` 会 reset 空闲会话的 Python globals/native handlers；运行中的会话
+  在 `cp_run`/`cp_run_native` 返回后清理，不会强杀；
 - 原生长期持有时 `setKeepSessionsOnBridgeDestroy(true)` 只是记录标志，具体销毁仍由插件/App 管理；
 - `exec`/`call` 是阻塞调用，必须在后台队列；`exec` 的 `timeoutMs` 是提示，Python 线程不会因为
   Swift 侧返回而立刻停止。
@@ -885,7 +889,7 @@ let token = PythonNative.shared.addEventListener { topic, payload in
 | **同一会话** | `exec` 与 `PythonNative.call` 由每会话锁串行；不要在原生 handler 里同步回调同一会话的 `PythonNative.call`（会等自己，Android 会死锁） |
 | **不同会话** | 可以并发；A/B 的 `native.register` 同名 handler 互不覆盖 |
 | **native.call 超时** | Python 的 `timeout` 会转成 `timeoutMs` 传给底层，但 Android/iOS 的 handler 目前**不会**被强制中断；handler 自己保证不长时间阻塞。内置 `http.request` 用 30s/60s 上限 |
-| **exec 超时** | `execBlocking`/`exec` 的 timeout 只是调用方等待上限；Python 线程不会立刻停（尤其 iOS） |
+| **exec 超时** | JS `Python.exec` 超时会 reject 并调用 `terminateSession`；`PythonNative.execBlocking` 的 timeout 只是调用方 Future 等待；两者都不会强杀 Python 线程（尤其 iOS） |
 | **iOS C 回调** | 由插件 `PythonPlugin.load()` 的 `installCallbacks()` 安装（`PythonNative.initialize()` 也会安装）；纯 JS 首次 `native.call` 可直接用。只有绕过插件直接 `PythonEngineIOS.start()` 才需要自己安装 |
 | **Web** | Pyodide 没有 `capython.native`/原生桥；`native.call` 不可用 |
 
@@ -1013,6 +1017,20 @@ print(r["body"][:80])
 - **handler 返回值**：建议返回 JSON 可序列化对象；原生 handler 必须返回 JSON 字符串。
 - **会话生命周期**：Android `setKeepSessionsOnBridgeDestroy(true)` 可避免 Activity 销毁时清空；
   插件销毁仍由 `PythonPlugin.handleOnDestroy` 管理。
+- **iOS 会话终止**：JS `Python.terminateSession` 会 reset 空闲会话的 Python globals/native handlers；
+  正在执行的会话会在 `cp_run`/`cp_run_native` 返回后清理，但不会强杀正在执行的 Python 线程。
+
+#### 仍未做的边界（2026-12-13 验证后）
+
+1. **没有进程级隔离**：Python 段错误/原生崩溃仍会带走 App；本桥不做独立进程/AIDL。
+2. **`native.call` 的 timeout 只是协议参数**：原生 handler 不会被强制中断；
+   `PythonNative.execBlocking` 的 timeout 也只是 Future 等待，不会强杀 Python 线程。
+3. **iOS 外部 HTTPS 依赖系统 TLS/代理**：真实设备/模拟器访问外网仍走 `URLSession` 的系统信任链；
+   CI 为了避开代理证书问题，用本地 `http://127.0.0.1:18080` 验证桥本身。
+4. **`http.request` 不是通用 HTTP 客户端**：非流式、响应上限 2MB、请求超时上限 60s；
+   大文件/流式/WebSocket 需要自己在原生层实现专用 handler。
+5. **Web/Pyodide 没有 `capython.native` 原生桥**：`native.call/register/emit` 只适用于
+   Android/iOS 原生引擎。
 
 设计背景和旧方案对比见 [`docs/python-linux-native-bridge-research.md`](../../docs/python-linux-native-bridge-research.md)。
 
@@ -1763,17 +1781,23 @@ npm run verify:ios              # Swift 导出 vs TS 声明
 
 ### 验证状态
 
-> **验证状态（2026-12-05）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
-> **模拟器**（Pixel 6 / Android 16 / API 36）上通过完整 autotest + smoke；
-> iOS 由 CI 在每个 push 上编译验证（除 `capacitor-linux` 外，iOS 运行时行为没有在本项目 CI 中执行）。
+> **验证状态（2026-12-13）**：Android 在**真机**（Redmi K30S / Android 10 / API 29）与
+> **模拟器**（Pixel 6 / Android 16 / API 36）上通过 Python native/HTTP/多会话 IO 回归；
+> iOS CI 现在会实际执行 Python ↔ 原生和 `http.request` 探针（`CHECKS.pythonNative/pythonHttp`），
+> 同时保留其他插件回归。完整结果见文末实测记录。
 
 
 ## 已知限制
 
+> Python ↔ 原生桥/HTTP 的完整“仍未做的边界”（timeout、iOS TLS、2MB/60s、Web 无桥）
+> 见上文「仍未做的边界（2026-12-13 验证后）」；下面是引擎/平台本身的限制。
+
 ### Android（原生引擎）
 
 1. **没有进程级隔离**：段错误 / `os._exit()` 会带走 App；普通异常/死循环不影响其它会话；
-2. **中断是协作式的**：`exec(..., timeoutMs)` 超时只清空会话，线程要下一条 bytecode 才退出；
+2. **中断是协作式的**：JS `Python.exec(..., timeoutMs)` 超时会 reject 并调用 `terminateSession`；
+   Python 线程不会立刻停，要等它返回/下一条 bytecode。`PythonNative.execBlocking` 的 timeout
+   只是调用方 Future 等待，不会强杀；
 3. **C 扩展只能构建期装**（`pip { install }`），运行时只能纯 Python wheel；
 4. **APK +19MB（三个 ABI）**：正式发布用 ABI split / App Bundle；
 5. **`sys.stdout` 代理按线程转发**：用户代码自己开线程 `print()` 时没有会话关联，输出会被丢弃。
@@ -1829,12 +1853,14 @@ Chaquopy 没有 iOS 版本，iOS 用 BeeWare [Python-Apple-support](https://gith
    `.copy("python")`（stdlib 作为 SPM 资源）+ C target `PythonShim`；
 3. C shim 把 `Py_Initialize`/`PyRun_String` 包成稳定 API，并注册 `capython_bridge` 模块
    （`emit`/`readline`/`call`/`post`）；`cp_run_native` 供原生 → Python 调用；**不用 ctypes**（它也是 C 扩展）；
-4. 回调里用 `Py_BEGIN_ALLOW_THREADS` 释放 GIL（否则阻塞 stdin 会卡住原生 handler / 其它会话）；
+4. `readline`/`call`/`post` 在 C 回调里释放 GIL（否则阻塞 stdin 会卡住原生 handler / 其它会话）；
 5. 输出经 delegate → `DispatchQueue.main.async` → `notifyListeners`；
 6. `capython/native.py` 的 handler 按会话隔离；`PythonNative` facade 的 `registerHandler/call/emit`
    与 `PythonPlugin.nativeDemo` 共用同一套 C 桥；每个会话一把递归锁，避免 exec 与原生 call 并发改 globals；
-7. `PythonPlugin.load()` 预注册 `http.request`：Python 线程里阻塞调用 `URLSession`（GIL 已释放），
-   返回 `{status,url,headers,body/bodyBase64}`；只允许 http/https、响应上限 2MB。
+7. `PythonPlugin.load()` 调用 `installCallbacks()` 并预注册 `http.request`：Python 线程里阻塞调用
+   `URLSession`（GIL 已释放），返回 `{status,url,headers,body/bodyBase64}`；只允许 http/https、响应上限 2MB；
+8. `PythonEngineIOS.terminate` 用 `cp_reset_session` 清理会话；空闲时立即清理，运行中的会话在
+   `cp_run`/`cp_run_native` 返回后清理，避免反复创建/终止累积 globals/handlers。
 
 ---
 
@@ -1851,9 +1877,11 @@ Chaquopy 没有 iOS 版本，iOS 用 BeeWare [Python-Apple-support](https://gith
 
 | 环境 | 结果 |
 | --- | --- |
-| **Android 10 真机** | ✅ `Python.nativeDemo()` 返回 `pythonToNative`、`nativeToPython`、`multiSession:{a:"A",b:"B"}`；Python `native.call("http.request", ...)` 请求 `https://example.com` 返回 `status:200`；普通 APK 内置 Linux runtime + Python 桥 |
-| **iOS CI（模拟器）** | ✅ [run 48996280902](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/48996280902) 全绿；`CHECKS` 含 `pythonNative:true`、`pythonHttp:true`；iOS 探针用本地 HTTP 服务验证 `URLRequest`/`URLSession`，stdout 打印 `PLUGIN_PY_HTTP {"status":200,...}` |
-| 多会话 handler 隔离 | ✅ A/B 两个会话注册同名 `who`，原分别调用得到 `A`/`B`，不再互相覆盖 |
+| **Android 10 真机（32e93a6d）** | ✅ `Python.nativeDemo()` 返回 `pythonToNative`、`nativeToPython`、`multiSession:{a:"A",b:"B"}`；Python `native.call("http.request", ...)` 请求 `https://example.com` 返回 `status:200`；多会话 stdin/stdout `a` 阻塞读入 `alpha`、`b` 独立输出；普通 APK 内置 Linux runtime + Python 桥 |
+| **Android 16 模拟器（Pixel_6, x86_64）** | ✅ 同一套 nativeDemo、HTTP 200、多会话 stdin/stdout 回归；`Python.initialize/createSession/exec` 正常 |
+| **iOS CI（模拟器）** | ✅ [run 49062243354](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49062243354) 全绿；`CHECKS` 含 `pythonNative:true`、`pythonHttp:true`；HTTP 探针在 nativeDemo **之前**执行（验证 plugin load 安装 C 回调），本地 `http://127.0.0.1:18080` 返回 200；`nativeDemo` 的 `multiSession` A/B 正确 |
+| 多会话 handler 隔离 | ✅ A/B 两个会话注册同名 `who`，原生分别调用得到 `A`/`B`；`capython.native` 当前会话已改为线程本地 |
+| iOS session 终止 | ✅ `Python.terminateSession` 清理空闲会话的 Python globals/native handlers；运行中的会话在 cp_run 返回后清理 |
 
 ---
 
