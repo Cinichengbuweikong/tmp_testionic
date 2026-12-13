@@ -372,6 +372,36 @@ const handle = await LocalServer.addListener('requestReceived', (req) => {
 
 #### `respondToRequest(options): Promise<RespondToRequestResult>`
 
+参数结构（`definitions.ts` 里的 `RespondToRequestOptions`）：
+
+```ts
+/** `respondToRequest()` 的参数 */
+interface RespondToRequestOptions {
+  /** 要回应的请求 id（来自 `requestReceived` 载荷的 `requestId`）；必填。 */
+  requestId: string;
+
+  /**
+   * HTTP 状态码（100–599），默认 `200`。
+   * 越界不会写出任何响应，结果里返回 `reason: 'INVALID_STATUS'`。
+   */
+  status?: number;
+
+  /**
+   * 响应头（键大小写不敏感、同名覆盖默认头 / 前面设置的头）。
+   * - 键只能用 `A-Za-z0-9-_`，值里不能有 CR/LF，否则整次回应失败（`INVALID_HEADER`）；
+   * - `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略；
+   * - CORS 头默认由插件按 ACL 追加，自己写同名头会覆盖它。
+   */
+  headers?: Record<string, string>;
+
+  /** 响应体（**base64** 字符串；省略 = 空响应体）。文本用 `textToBase64()`。 */
+  bodyBase64?: string;
+
+  /** 便捷字段：`headers` 里没有 `Content-Type` 时等价于 `headers['Content-Type']`。 */
+  contentType?: string;
+}
+```
+
 | 参数 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `requestId` | `string` | **必填** | 事件里给的 id；缺失 → `reject`（`E_INVALID_REQUEST_ID`） |
@@ -383,6 +413,10 @@ const handle = await LocalServer.addListener('requestReceived', (req) => {
 **响应头校验**：键只能 `A-Za-z0-9-_`；值不能含 `\r` / `\n` / NUL；违规 → 整次回应失败
 （`reason: 'INVALID_HEADER'`，不会写出任何响应，客户端最终拿到 `504 E_JS_TIMEOUT`）。
 `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略。
+
+> 如果你用 `createJsRouter`，它的 `router.respond(req)` 会**直接产出这个参数结构**
+> （`RespondToRequestOptions | undefined`），不需要手拼；它内部用 `toRespondOptions()` 把
+> handler 返回的 `JsRouteResponse` 转成这里的字段（见 [JS 工具函数](#js-工具函数)）。
 
 **`RespondToRequestResult` 字段**：
 
@@ -702,7 +736,7 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 | `emptyResponse(status?)` | 空响应（默认 204） |
 | `toRespondOptions(requestId, response)` | 把 `JsRouteResponse` 转成 `respondToRequest` 的参数 |
 
-**`JsRouteResponse` 字段**（这些构造器的返回值，也是自定义 handler 可以直接返回的对象）：
+**`JsRouteResponse` 字段**（响应构造器的返回值，也是自定义 handler 可以直接返回的对象）：
 
 | 字段 | 类型 | 默认 | 含义 |
 | --- | --- | --- | --- |
@@ -711,7 +745,25 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 | `contentType` | `string` | — | 便捷字段：`headers` 里没有 `Content-Type` 时用它 |
 | `body` | `string \| Uint8Array \| ArrayBuffer \| null` | — | `string` 按 UTF-8 编码，其它原样发送 |
 
-`createJsRouter` 的 handler 也可以直接返回这种对象（或返回 `undefined` 表示"我自己稍后回应"）。
+**谁会产生 `JsRouteResponse`（哪个 API 返回它）**：
+
+- **没有任何 `LocalServer.*` 插件方法返回 `JsRouteResponse`**；`createJsRouter(...)` 也**不返回**它；
+- 产生它的只有两类：
+  1. **响应构造器** `jsonResponse` / `textResponse` / `binaryResponse` / `emptyResponse`
+     —— 它们**构造并返回** `JsRouteResponse`；
+  2. **你自己写的 JS 路由 handler** —— `JsRouteHandler` 的返回类型就是
+     `JsRouteResponse | void | null`（返回 `undefined` / `null` 表示"我稍后自己回应"）；
+- 与它相邻的几个 API 返回的是：
+
+| API | 返回类型 |
+| --- | --- |
+| `jsonResponse` / `textResponse` / `binaryResponse` / `emptyResponse` | `JsRouteResponse` |
+| `yourHandler(req)`（传给 `createJsRouter` 的函数） | `JsRouteResponse \| void \| null`（可 `Promise`） |
+| `toRespondOptions(requestId, response)` | `RespondToRequestOptions`（转换用） |
+| `createJsRouter(definitions, options?)` | `JsRouter` |
+| `router.respond(payload)` | `Promise<RespondToRequestOptions \| undefined>`（`undefined` = 不自动回应） |
+| `router.match(method, path)` | `JsRouterMatch \| null` |
+| `LocalServer.respondToRequest(options)` | `Promise<RespondToRequestResult>`（`{ ok, reason? }`） |
 
 `JsRouteResponse.body` 支持 `string`（UTF-8）/ `Uint8Array` / `ArrayBuffer` / `null`。
 

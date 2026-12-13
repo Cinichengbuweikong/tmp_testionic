@@ -1,9 +1,71 @@
-# HANDOFF（最新交接，2026-12-13 16:10 CST）
+# HANDOFF（最新交接，2026-12-13 21:00 CST）
 
 > **先读这一节。** 下面的 2026-12-02 ~ 12-05 章节是历史过程记录；其中"ANSI 过滤在原生"
 > 以及"JS 默认过滤 / consoleOutputRaw / attachLinux"等说法均已被 2026-12-06 的改动推翻。
 > 当前事实：**原生只发原始字节；纯文本由调用方用 `capacitor-linux/utils` 的 `ansiStrip`
 > 自行过滤；xterm 插件用通用 `connect()` 接线**。若与各插件 README 冲突，以本节 + README 为准。
+
+---
+
+## 2026-12-13（晚 2）：capacitor-local-server 文档补齐 + 请求头/响应头
+
+> 用户 review README 后提了 9 个文档问题 + 1 个功能要求，已全部处理。
+> 代码（`d63a0fe`，CI run **49111191230 success**）在 main；本文件仍只写本地（未提交）。
+
+### 1. 9 个文档问题的结论（都已写进 README 对应章节）
+
+| # | 问题 | 结论 |
+| --- | --- | --- |
+| 1 | `RouteInfo.path` 指路由吗 | 是**路由路径**（注册时写的 `path`，可含 `:param` / 结尾 `*`），不是实际请求路径；README + `definitions.ts` 已改 |
+| 2 | JS 路由停服后启用状态保留吗 | **不保留**：`stopApiServer()` 会**整体删除** JS 路由；只有**原生路由**的启用状态跨启停保留（写在 `setRouteEnabled` 一节） |
+| 3 | `bodyBase64` 是"请求体"还是"请求体+字节数" | 只是**请求体**（base64，空串 = 无 body）；字节数是独立字段 `bodyBytes` |
+| 4 | `requestLog` 的"两个服务都有" | 指 **API 服务（`server:'api'`）和静态文件服务（`server:'static'`）都会派发** |
+| 5 | ACL 是什么 | Access Control List：**来源白名单 + token** 两条简单规则，不是 OAuth |
+| 6 | 支持并发吗 | **支持**：两个服务都并发处理多连接（默认 16，可配 1–64）；每连接一个请求；JS 转发会占用一个工作线程等待 |
+| 7 | ApiRequest / ApiResponse 完整字段 | Java / Swift 源码注释已逐个补全；README 有两张完整跨端对照表 |
+| 8 | `HEAD` 按 `GET` 匹配、响应不带 body | 路由匹配把 HEAD 当 GET（GET 路由能答 HEAD），**处理函数照常执行**，但服务端不发送响应体（`Content-Length` 仍真实） |
+| 9 | 错误码含义 | README 现在 3 张表：插件 `reject` code / HTTP 响应 code（含 HTTP 状态 + 含义）/ `respondToRequest` 的 `reason` |
+
+### 2. 功能：读请求头 / 写响应头
+
+两端本来就能读写头，本轮**补全 API、示例、测试、文档**：
+
+- 原生：`req.headers()` / `req.header(name)`；`res.setHeader` / **新增 `res.setHeaders(map)`** /
+  `res.setHeaderIfAbsent` / `res.setContentType`；
+- JS：`requestReceived` 载荷的 `headers`（键小写）；`respondToRequest({ headers })`；
+- 示例：`/api/health` 写 `X-Server-Platform` / `X-Route-Id`；**新增 `/api/native/headers`**
+  （读请求头 + 写响应头）；JS 侧新增 `/api/js/headers`（回显 tag 到响应头）；
+- E2E 从 41 项增加到 **43 项**（新增原生 / JS 的"读请求头 + 写响应头"双向检查）；
+- `forwardToJs()` **之前**设置的头会保留，JS 回应里的同名头覆盖它。
+
+### 3. 顺带修掉的跨端漂移 + 健壮性
+
+- `E_INVALID_ACCESS_CONTROL`（Java 之前是 `INVALID_ACCESS_CONTROL`）；
+- `E_NOT_FOUND`（`disabledRoutes` 未知 id；Java 之前是 `NOT_FOUND`）；
+- `INVALID_ROUTE`（Swift 之前是 `E_INVALID_ROUTE`）；
+- Android 读超时补 **408 `E_REQUEST_TIMEOUT`**；iOS 请求头/体不完整补
+  **400 `E_BAD_REQUEST` / `E_BAD_BODY`**（之前 iOS 直接关连接）；
+- 删除未使用的 `E_SERVER_STOPPING` / `E_ROUTE_FAILED`；
+- 响应头保留名单（`Connection` / `Content-Length` / `Transfer-Encoding` / `Date`）写进文档。
+
+### 4. 测试（本轮三端重跑，全绿）
+
+| 环境 | 探针 | 宿主 E2E |
+| --- | --- | --- |
+| **Android 真机**（`32e93a6d`） | 32/32 | **43/43** |
+| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 32/32 | **43/43** |
+| **iOS CI**（run **49111191230**，commit `d63a0fe`） | 32/32 | **43/43**（`LS_E2E\|all checks passed`） |
+
+复现命令同上一节；`npm run selftest`（JS 工具单测）仍是 22/22。
+
+### 5. 备注
+
+- README 已重写为"完整 API 参考"：11 方法 + 3 事件 + 所有参数/返回字段、HTTP 方法支持、
+  并发模型、HEAD 语义、ACL、请求/响应头、3 张错误码表、已知限制；
+- `definitions.ts` 同步更新（`RouteInfo.path`、`setRouteEnabled` 状态保留、`bodyBase64`、
+  `requestLog.server`、ACL 说明、`RespondToRequestResult.reason` 增加 `ALREADY_RESPONDED`）；
+- 文档最后一轮 polish（README 的 removeRoute 参数表 / JsRouteResponse 字段表）单独提交，
+  会再触发一次 docs-only CI（应同样通过）。
 
 ---
 

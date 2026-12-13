@@ -517,6 +517,7 @@ export interface JsRequestPayload {
 
 /** 回应 JS 请求的参数。 */
 export interface RespondToRequestOptions {
+  /** 要回应的请求 id（来自 `requestReceived` 载荷的 `requestId`）；必填。 */
   requestId: string;
 
   /** HTTP 状态码，默认 `200`。 */

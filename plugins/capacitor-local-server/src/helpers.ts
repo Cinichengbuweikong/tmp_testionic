@@ -175,7 +175,17 @@ export function matchRoutePath(compiled: CompiledRoutePath, path: string): Recor
 
 // ==================================================================== JS 路由表
 
-/** JS 路由的响应描述（`createJsRouter` 会把它转成 `respondToRequest` 的参数）。 */
+/**
+ * JS 路由的响应描述。
+ *
+ * **不是任何 `LocalServer.*` 方法或 `createJsRouter()` 的返回值**：它由响应构造器
+ * （{@link jsonResponse} / {@link textResponse} / {@link binaryResponse} / {@link emptyResponse}）
+ * 构造并返回，或者由你自己写的 JS 路由 handler 直接返回（handler 的返回类型
+ * {@link JsRouteHandler} 就是 `JsRouteResponse | void | null`）。
+ *
+ * `createJsRouter().respond()` 会把它转成 `respondToRequest` 的参数
+ * （{@link RespondToRequestOptions}，转换函数是 {@link toRespondOptions}）。
+ */
 export interface JsRouteResponse {
   status?: number;
   headers?: Record<string, string>;
