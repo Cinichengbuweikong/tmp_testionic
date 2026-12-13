@@ -483,10 +483,12 @@ const share = await Linux.getShareDir();
 把客户机里的 TCP 服务暴露到**宿主 loopback**：
 
 - **Android（QEMU hostfwd）**：宿主 `127.0.0.1:<hostPort>` → 客机 **`10.0.2.15:<guestPort>`**（客机 eth0 的 IP）。
-  所以客机里的服务必须监听 `10.0.2.15` 或**所有地址**（`0.0.0.0` / 双栈 `::`；busybox `nc -l` 默认就是 `::`）。
-  **只监听 `127.0.0.1` 会连不上**：QEMU 的 hostfwd 连的是客机 IP，不是客机 loopback。
+  所以客机里的服务必须监听 **`0.0.0.0`（IPv4）** 或 `10.0.2.15`。
+  **只监听 `127.0.0.1` 会连不上**；另外 busybox `nc -l -p PORT` 默认可能只监听 IPv6 `::`，
+  QEMU SLIRP 的 hostfwd 走 IPv4 时会连不上——实测要写 `nc -l -p PORT -s 0.0.0.0`。
 - **iOS（宿主侧 TCP 代理）**：宿主 `127.0.0.1:<hostPort>` → 客机 `127.0.0.1:<guestPort>`。
-  iOS 的客机 socket 就是宿主 socket，所以客机服务监听 `127.0.0.1` 或所有地址都可以。
+  iOS 的客机 socket 就是宿主 socket，所以客机服务监听 `127.0.0.1` 或 **IPv4 `0.0.0.0`** 都可以；
+  同样不建议只监听 IPv6 `::`（代理连的是 IPv4 loopback）。
 
 > 只支持 TCP，只绑定**宿主** `127.0.0.1`，不会暴露到局域网；UDP 暂不支持。
 > 每条规则的方向都是「宿主 → 客机」；多条规则可以同时存在（见下）。
@@ -1863,6 +1865,39 @@ xcodebuild ... ARCHS=arm64 EXCLUDED_ARCHS=x86_64 build
 7. Linux 探针在 Android 上的 3 个假失败（ram 持久化、Ctrl-C 在 256KB 写之后、apk 90s
    超时）→ 探针改为 Android 持久化先切 disk、Ctrl-C/mirror 放到 bulk 之前、apk 超时
    240s；iOS CI 同步覆盖。
+
+### 11.9 2026-12-13 稳健性回归 + 压力测试
+
+| 项 | 结果 |
+|---|---|
+| Android 真机（arm64，Android 10）`VITE_AUTOTEST_ONLY=linux` | ✅ `PLUGIN_CHECKS` 13 项全 true（exec/bulkWrite/vmState/interrupt/mirror/persistence/modes/network/share/writeWritten/xterm/pythonNative/pythonHttp）；`PLUGIN_AUTOTEST_RESULT.ok:true`；netdiag 首次 exec 不再 `EXEC_AGENT_UNAVAILABLE` |
+| Android 真机 `VITE_AUTOTEST_ONLY=stress` | ✅ A 连续 20/20 exec（60.2s）；B 退出码 0/1/42 全对；C stdout/stderr 分离；D `seq 1 20000` = 108,894 字节 / 20,001 行、code 0；E 连续 5/5 次 Ctrl-C 后立即 exec 成功；F 并发两个 exec 都成功；G 3s 超时 `timedOut:true, code:-1`；H 超时后 `RECOVER-6` 恢复；`DONE` |
+| Android 端口转发数据面 | ✅ `start({forwardPorts:'28090:28081'})` 与运行时 `setPortForward` 两种路径都通：客户机 `nc -l -p 28081 -s 0.0.0.0`，宿主 `adb forward` + `curl http://127.0.0.1:28090/` 得到 `PORT_FWD_OK` |
+| Android x86_64 模拟器（Pixel_6，API 36） | ✅ 按设计**不支持**：`getCapabilities.supported:false`、`reasons` 指明无 arm64-v8a；`start()` → `UNSUPPORTED_DEVICE`，不崩溃；autotest `skipped:true` |
+| iOS CI（模拟器，Alpine 3.25） | ✅ run [`49069272169`](https://github.com/Cinichengbuweikong/tmp_testionic/actions/runs/49069272169) 全绿；`CHECKS` 14 项全 true（含 nativeBridge）；宿主侧 curl 端口转发 `PORT_FWD_OK`；使用本轮重建的 CapISH 引擎和提交的 rootfs |
+
+**本轮修复中直接由这些测试暴露/回归的问题**：
+
+1. 客户机 exec-agent 的请求文件在 `exit`/`exec` 后可能被下一条请求重新 source；旧 `set -m`
+   在没有控制终端的 `setsid` 代理里也拿不到独立进程组 → 改为每个请求
+   `setsid sh -c ...` + `trap` 清理 + 父进程兜底 `rm`，超时/中断按进程组 kill；
+2. 启动后立刻 `exec` 偶发 `EXEC_AGENT_UNAVAILABLE`：9p 上上一轮的 `.alive` 还“新鲜”，
+   新客户机 agent 其实没起来 → `start()` 清理 `.alive`，最多等 30s；
+3. iOS `status` 里 `portForwards` 直接放 Swift struct → Capacitor JSON 序列化返回 `{}`；
+   改为 `forwardRuleDict`；
+4. iOS `.rootfs-ok` 记录的是 App 沙盒绝对路径，App 升级后路径变化 → 重新解包并清空
+   Documents rootfs；改为 rootfs.tar 内容 SHA256 指纹（旧绝对路径标记自动迁移）；
+5. iOS `exec` 在 END 标记早于 `onFinish` 安装时 Promise 永久不 resolve → pending result
+   补发；8MiB 截断按字节；UTF-8 跨 chunk carry；pty `-EAGAIN` 重试而不是截断；
+6. 端口转发测试脚本的 `nc -l -p` 默认只监听 IPv6，QEMU hostfwd/宿主代理走 IPv4 会
+   “建规则成功但数据面不通” → 测试和文档改为 `0.0.0.0`（客户机服务也应按此写）；
+7. Android 干净 `poweroff -f` 曾报 `crashed`；`WRITE_DROPPED` 误报 `WRITE_PARTIAL`；
+   stop 在解包阶段是 no-op；旧 waiter 影响新 VM；QEMU stdout 不排空；exec 输出无上限；
+   `setApkMirror` 单行 lines 被当成 URL；端口转发回滚失败仍报 active——均已修复。
+
+> 说明：`stress` 探针的 stderr 分离断言是 Android 文件通道语义；iOS 的 pty 把 stderr
+> 合并进 stdout，因此 iOS 的压力覆盖以 CI 的 Linux 全量探针（含 bulkWrite/interrupt/
+> timeout/大输出）为准；本轮没有单独跑 iOS 的 `stress` 探针。
 
 ## 12. 与原生代码互相通信
 
