@@ -24,17 +24,18 @@
 | iOS minimum | 15.0 |
 | 架构 | `ios-arm64`、`ios-arm64-simulator`（**无 x86_64**） |
 | 构建脚本 | `scripts/fetch-ish-ios-runtime.sh` |
-| device lib sha256 | `6B16118A8561B2ECD2EBF5424DDF7CD2A4CD4D4907D1A625EA7BE66920A0CCB5` |
-| simulator lib sha256 | `CB3963BF0030C3E9988DE2447A6692C7FB65983D113AB5BFFAE681AB7683418B` |
+| device lib sha256 | `30DE97BF7D5DFF73DB0A042880DE4278A0C2A98DEB8AD632B778051E3436D55B` |
+| simulator lib sha256 | `564C1F9E9C023BB1067FAAFAC87AA10BC0C51ADA6DA456B595D0050355E500BA` |
 | rootfs sha256 | `BEDC3A28DEDC8A868527B522D4C200529189603522B6008CD1C889BEC97572D0` |
 
 rootfs 不是 raw minirootfs：它由 `scripts/fetch-linux-runtime.py` 从 Alpine
 `alpine-minirootfs-3.25.0-aarch64.tar.gz` 生成，包含 `/init`、`/etc/capinux/*` 和 e2fsprogs；
 `/etc/resolv.conf` 由插件首次启动时补。
 
-> 2026-12-13：从最新一次 `ios-ish` CI artifact 刷新了 `CapISH.xcframework` 和头文件；
-> 该构建包含本轮的 pty `-EAGAIN` 重试、rootfs extractor 失败处理等 C 改动。
-> 仓库同时保留旧版本的 git 历史；**不要**为了“干净”删除 `ios/CapISH.xcframework`。
+> 2026-12-13：从最新一次 `ios-ish` CI artifact（run `49080463767`）刷新了
+> `CapISH.xcframework` 和头文件；该构建包含本轮的 pty `-EAGAIN` 重试、rootfs
+> extractor 失败处理等 C 改动。仓库同时保留旧版本的 git 历史；**不要**为了
+> “干净”删除 `ios/CapISH.xcframework`。
 > 构建日志没有单独打印上游 HEAD 的完整 sha；需要精确复现时请以 `ios-ish` 的 checkout 为准。
 
 ## 什么时候需要重建
