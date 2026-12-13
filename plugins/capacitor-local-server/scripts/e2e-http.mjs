@@ -482,11 +482,17 @@ async function runApiTests() {
   });
 
   await check('api/duplicate-case-headers', async () => {
-    // JS 同时给了 'Content-Type' 和 'content-type'：服务端只能保留最后一个，不能写两个头
+    // JS 同时给了 'Content-Type' 和 'content-type'：服务端只能发一个（不能出现重复头）。
+    // 具体哪个生效不保证（iOS 的 JS 对象键序不稳定），这里只断言"只有一个"。
     const res = await request(apiPort, { path: '/api/js/dup-header', headers: auth });
     assertEqual(res.status, 200, 'status');
     assertEqual(res.body.toString('utf8'), 'dup', 'body');
-    assertEqual(res.headers['content-type'], 'application/json', 'content-type must be a single value');
+    const contentType = String(res.headers['content-type'] || '');
+    assert(!contentType.includes(','), `duplicate header must be collapsed, got: ${contentType}`);
+    assert(
+      ['text/plain', 'application/json'].includes(contentType),
+      `unexpected content-type: ${contentType}`,
+    );
   });
 
   await check('api/head-only-route', async () => {

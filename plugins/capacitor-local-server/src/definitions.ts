@@ -530,7 +530,8 @@ export interface RespondToRequestOptions {
    *   （`reason: 'INVALID_HEADER'`，不会写出任何响应，客户端最终会拿到 504）；
    * - 值建议用字符串；数字/布尔也会被转成字符串（`5` → `"5"`、`true` → `"true"`）；
    * - `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略；
-   * - 同名头（大小写不敏感）只保留最后一个，不会写出重复头；
+   * - 同名头（大小写不敏感）只会发送一个，不会出现重复头；同时写两个不同大小写的同名头时，
+   *   具体哪个生效不保证（iOS 的 JS 对象键序不稳定）—— 建议只用一种写法；
    * - CORS 头默认由插件按 ACL 追加；自己写同名头会覆盖它（自己负责正确性）。
    */
   headers?: Record<string, string>;

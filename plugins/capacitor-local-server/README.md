@@ -409,7 +409,8 @@ interface RespondToRequestOptions {
    * 响应头（键大小写不敏感、同名覆盖默认头 / 前面设置的头）。
    * - 键只能用 `A-Za-z0-9-_`，值里不能有 CR/LF，否则整次回应失败（`INVALID_HEADER`）；
    * - 值建议用字符串；数字/布尔会被转成字符串（`5` → `"5"`、`true` → `"true"`）；
-   * - 同名头（大小写不敏感）只保留最后一个，不会写出重复头；
+   * - 同名头（大小写不敏感）只会发送一个，不会出现重复头；同时写两个不同大小写的同名头时，
+   *   具体哪个生效不保证（iOS 的 JS 对象键序不稳定）—— 建议只用一种写法；
    * - `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略；
    * - CORS 头默认由插件按 ACL 追加，自己写同名头会覆盖它。
    */
@@ -434,7 +435,8 @@ interface RespondToRequestOptions {
 **响应头校验**：键只能 `A-Za-z0-9-_`；值不能含 `\r` / `\n` / NUL；违规 → 整次回应失败
 （`reason: 'INVALID_HEADER'`，不会写出任何响应，客户端最终拿到 `504 E_JS_TIMEOUT`）。
 值建议用字符串；数字/布尔会被转成字符串（`5` → `"5"`、`true` → `"true"`）。
-同名头（大小写不敏感，例如同时给了 `Content-Type` 和 `content-type`）只保留最后一个。
+同名头（大小写不敏感，例如同时给了 `Content-Type` 和 `content-type`）只会发送一个
+（具体哪个生效不保证 —— iOS 的 JS 对象键序不稳定，建议只用一种写法）。
 `Connection` / `Content-Length` / `Transfer-Encoding` / `Date` 由服务端管理，写了会被忽略。
 
 > 如果你用 `createJsRouter`，它的 `router.respond(req)` 会**直接产出这个参数结构**
