@@ -1431,7 +1431,7 @@ public class LinuxVm {
         }
         // 给启动留够余量：客户机的代理要等 9p 挂载完成后才起来（/mnt/host 是后台挂载的），
         // 实测 start() 刚 resolve 时它可能还没就绪。
-        long deadline = now + 12000;
+        long deadline = now + 30000;
         while (System.currentTimeMillis() < deadline) {
             if (alive.isFile() && System.currentTimeMillis() - alive.lastModified() < 10000) {
                 return;
@@ -1451,6 +1451,10 @@ public class LinuxVm {
     /** 清掉 exec 投递目录里的残留（只删我们自己的前缀，保留用户文件）。 */
     private void cleanupExecDropDir() {
         File dir = new File(shareDir(), ".capinux-exec");
+        // 上一轮遗留的 .alive（9p 上 mtime 可能还很新）会让 ensureExecAgentAlive
+        // 误以为新客户机的 agent 已经起来。启动时必须清掉。
+        //noinspection ResultOfMethodCallIgnored
+        new File(dir, ".alive").delete();
         File[] files = dir.listFiles();
         if (files == null) {
             return;

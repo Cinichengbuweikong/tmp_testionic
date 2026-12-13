@@ -729,7 +729,7 @@ async function runLinuxOnlyProbe() {
           // "connection closed" —— 这是测试脚本的坑，不是端口转发的问题。
           `(while true; do { printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n` +
           `Connection: close\r\nContent-Length: 11\r\n\r\nPORT_FWD_OK'; sleep 3; } ` +
-          `| nc -l -p ${guestPort}; done) >/dev/null 2>&1 & ` +
+          `| nc -l -p ${guestPort} -s 0.0.0.0; done) >/dev/null 2>&1 & ` +
           `echo PORT_FORWARD_SERVER_STARTED`,
         timeoutMs: 30000,
       });
@@ -995,7 +995,7 @@ async function runLinuxOnlyProbe() {
         `pkill -f 'nc -l -p 28081' 2>/dev/null; ` +
         `(while true; do { printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n` +
         `Connection: close\r\nContent-Length: 11\r\n\r\nPORT_FWD_OK'; sleep 3; } ` +
-        `| nc -l -p 28081; done) >/dev/null 2>&1 & echo SERVER_UP`,
+        `| nc -l -p 28081 -s 0.0.0.0; done) >/dev/null 2>&1 & echo SERVER_UP`,
       timeoutMs: 30000,
     });
     out.ciPortForward = await Linux.setPortForward({ hostPort: 28090, guestPort: 28081 });
