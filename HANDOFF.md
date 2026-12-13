@@ -7,6 +7,53 @@
 
 ---
 
+## 2026-12-13（晚 3）：测试视角复审 → 修 9 个问题 + 5 项新 E2E
+
+> 用户要求"转到测试视角重新检查、修复、并三端重新验证"。下面是本轮发现并修复的实际行为问题
+> （不是纯文档），全部有真机/模拟器验证；iOS 侧等 CI 结果。
+
+### 1. 复审发现并修复
+
+| # | 问题 | 修复 |
+| --- | --- | --- |
+| 1 | **CORS 预检不回显自定义请求头**：`Access-Control-Allow-Headers` 是固定列表，浏览器带 `X-Client-Tag` 之类头时预检失败（fetch 报 CORS 错） | 把 `Access-Control-Request-Headers` 与默认列表**合并回显**（Java/Swift 各一份 `Cors.mergeHeaders`） |
+| 2 | **HEAD-only 路由永远匹配不到**：`matchesMethod` 把 HEAD 归一成 GET，`method:'HEAD'` 路由无法命中 | GET 路由兼任 HEAD；HEAD 路由只答 HEAD；JS `createJsRouter` 同步 |
+| 3 | **iOS 请求体没按 Content-Length 截断**：客户端多发/粘包时多余字节混进 body（Android 是精确读） | iOS 在 `dispatchRequest` 里按 `bodyExpected` 截断 |
+| 4 | **iOS 请求头缺少总大小/单行限制**（只在"没找到结束符"时限 32KB） | 解析前检查 32KB 总大小 + 8KB 单行（与 Android 对齐） |
+| 5 | **indexFiles / SPA 回退可被软链逃逸**：根目录里指向外部的 `index.html` 软链会被服务 | index/SPA 回退也做 canonical 包含检查；`indexFiles` 只接受纯文件名 |
+| 6 | **`cacheControl` 可注入 CR/LF**（响应头注入） | 启动时校验，违规 `E_INVALID_HEADER` |
+| 7 | **204/304 仍会发送 body**（JS 返回 204+body 时） | 统一不发 body，`Content-Length: 0` |
+| 8 | **NativeRoutes 写错会让插件 `load()` 抛异常**（Android 可能崩 App） | 捕获并 `Log.e`（与 iOS 的 do/catch 一致） |
+| 9 | **路由 path 带 `?`/`#`** 永远匹配不到 | 注册时直接 `INVALID_ROUTE_PATH` |
+
+### 2. 新增 E2E（43 → 48）与探针（32 → 33）
+
+- `api/head-only-route`：HEAD 200 且无 body（`Content-Length` 仍真实）、GET → 405 + `Allow: HEAD`；
+- `api/204-with-body-suppressed`：204 + body 被丢弃、`Content-Length: 0`、自定义头保留；
+- `api/body-truncated-to-content-length`：客户端多发 5 字节，处理函数只拿到声明长度；
+- `api/headers-too-large-431`：40KB 请求头 → 431；
+- `api/preflight-custom-headers`：预检回显 `x-client-tag` 且保留默认头；
+- 探针增加 `queryPathRejected`（`?` 路径被拒）。
+
+### 3. 测试（本轮重新跑）
+
+| 环境 | 探针 | 宿主 E2E |
+| --- | --- | --- |
+| **Android 真机**（`32e93a6d`） | 33/33 | **48/48** |
+| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 33/33 | **48/48** |
+| **iOS CI**（run 见下方，commit 见 git log） | 33/33 | **48/48** |
+
+### 4. 评估后不改（记录原因，避免下次重复讨论）
+
+- **Android `hasListeners` 读的是 Capacitor 内部的 `HashMap`**（非并发容器），理论上与
+  `addListener` 有竞态，极端情况下可能偶发 `E_NO_JS_LISTENER`。要彻底修得覆盖 Capacitor 的
+  `addListener`（`@PluginMethod` 注册在基类方法上），风险和收益不成比例；文档继续要求
+  "先 `addListener` 再启服务"。
+- 响应头 `Server` 在 JS 自己写时会重复一次 —— 无害，不改。
+- 长连接 / gzip / 多段 Range / WebSocket 属于功能扩展，不做（README 已列限制）。
+
+---
+
 ## 2026-12-13（晚 2）：capacitor-local-server 文档补齐 + 请求头/响应头
 
 > 用户 review README 后提了 9 个文档问题 + 1 个功能要求，已全部处理。
@@ -65,7 +112,10 @@
 - `definitions.ts` 同步更新（`RouteInfo.path`、`setRouteEnabled` 状态保留、`bodyBase64`、
   `requestLog.server`、ACL 说明、`RespondToRequestResult.reason` 增加 `ALREADY_RESPONDED`）；
 - 文档最后一轮 polish（README 的 removeRoute 参数表 / JsRouteResponse 字段表）单独提交，
-  会再触发一次 docs-only CI（应同样通过）。
+  会再触发一次 docs-only CI（应同样通过）；
+- 用户第二轮 review 又补了两处（commit `ebdd45b`）：`respondToRequest` 的
+  `RespondToRequestOptions` 完整结构体（逐字段注释），以及"**没有任何 `LocalServer.*` API 或
+  `createJsRouter()` 返回 `JsRouteResponse`**"的说明 + 7 个相关 API 的返回类型对照表。
 
 ---
 

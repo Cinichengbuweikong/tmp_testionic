@@ -235,7 +235,7 @@ interface JsRouteEntry {
   order: number;
 }
 
-/** 允许的 HTTP 方法（`HEAD` 会按 `GET` 匹配；`ANY` 匹配全部）。 */
+/** 允许的 HTTP 方法（HEAD 请求也会匹配 GET 路由；HEAD 路由只匹配 HEAD；ANY 匹配全部）。 */
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'ANY']);
 
 interface JsRouteHit {
@@ -294,10 +294,17 @@ export function createJsRouter(
   }
 
   const find = (method: string, path: string): JsRouteHit | null => {
-    const effective = method.toUpperCase() === 'HEAD' ? 'GET' : method.toUpperCase();
+    const upper = method.toUpperCase();
+    const isHead = upper === 'HEAD';
+    // HEAD 请求额外匹配 GET 路由；HEAD 路由只匹配 HEAD（与原生侧一致）
+    const effective = isHead ? 'GET' : upper;
     const matches: JsRouteHit[] = [];
     for (const entry of entries) {
-      if (entry.method !== 'ANY' && entry.method !== effective) {
+      const methodMatches =
+        entry.method === 'ANY' ||
+        entry.method === effective ||
+        (isHead && entry.method === 'HEAD');
+      if (!methodMatches) {
         continue;
       }
       const params = matchRoutePath(entry.compiled, path);

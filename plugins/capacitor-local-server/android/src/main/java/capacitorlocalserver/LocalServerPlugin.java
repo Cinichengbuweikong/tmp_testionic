@@ -70,7 +70,13 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
 
     @Override
     public void load() {
-        NativeRoutes.register(routes);
+        // 原生路由写错（重复 id / 非法 path）不应该让整个插件加载失败、更不应该崩 App，
+        // 记录日志后继续（与 iOS 侧行为一致）。
+        try {
+            NativeRoutes.register(routes);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "native route registration failed: " + safeMessage(e));
+        }
         super.load();
     }
 
@@ -94,6 +100,9 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
                 options.enableRange = !Boolean.FALSE.equals(call.getBoolean("enableRange", Boolean.TRUE));
                 options.showHidden = Boolean.TRUE.equals(call.getBoolean("showHidden", Boolean.FALSE));
                 options.cacheControl = nonEmpty(call.getString("cacheControl", "no-store"), "no-store");
+                if (options.cacheControl.indexOf('\r') >= 0 || options.cacheControl.indexOf('\n') >= 0) {
+                    throw new IllegalArgumentException("E_INVALID_HEADER: cacheControl must not contain CR/LF");
+                }
                 options.headers = readHeaders(call.getObject("headers", null));
                 options.accessControl = readAccessControl(call.getObject("accessControl", null));
 

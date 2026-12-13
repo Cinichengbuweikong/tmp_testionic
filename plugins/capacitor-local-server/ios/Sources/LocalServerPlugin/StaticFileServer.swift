@@ -108,7 +108,13 @@ final class StaticFileServer: HttpServerCore.Observer {
 
     private func handle(_ request: HttpRequest, _ response: HttpResponse) {
         handleInternal(request, response)
-        Cors.apply(response, options.accessControl, origin: request.header("origin"), allowMethods: "GET, HEAD, OPTIONS")
+        Cors.apply(
+            response,
+            options.accessControl,
+            origin: request.header("origin"),
+            allowMethods: "GET, HEAD, OPTIONS",
+            requestedHeaders: request.header("access-control-request-headers")
+        )
         for (name, value) in options.headers {
             response.setHeaderIfAbsent(name, value)
         }
@@ -197,7 +203,7 @@ final class StaticFileServer: HttpServerCore.Observer {
 
         if options.spaFallback {
             let index = root.appendingPathComponent("index.html")
-            if FileManager.default.fileExists(atPath: index.path) {
+            if FileManager.default.fileExists(atPath: index.path) && isInsideRoot(index) {
                 serveFile(index, request: request, response: response)
                 return
             }
@@ -229,14 +235,24 @@ final class StaticFileServer: HttpServerCore.Observer {
         return exists && isDirectory.boolValue
     }
 
+    /// 判断文件解析软链后是否仍在根目录内（index / SPA 回退也要过这一关，防止根目录里的软链逃逸）。
+    private func isInsideRoot(_ url: URL) -> Bool {
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        let rootResolved = root.standardizedFileURL.resolvingSymlinksInPath()
+        return resolved.path == rootResolved.path || resolved.path.hasPrefix(rootResolved.path + "/")
+    }
+
     private func findIndex(_ directory: URL) -> URL? {
         for name in options.indexFiles {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
+            // 只接受根目录下的纯文件名：不允许分隔符 / .. / NUL（避免通过 indexFiles 逃出根目录）
+            if trimmed.isEmpty || trimmed == "." || trimmed == ".." || trimmed.contains("/")
+                || trimmed.contains("\\") || trimmed.contains("\0") {
                 continue
             }
             let candidate = directory.appendingPathComponent(trimmed)
-            if FileManager.default.fileExists(atPath: candidate.path) && !isDirectory(candidate) {
+            if FileManager.default.fileExists(atPath: candidate.path) && !isDirectory(candidate)
+                && isInsideRoot(candidate) {
                 return candidate
             }
         }

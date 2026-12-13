@@ -121,7 +121,13 @@ final class ApiServer: HttpServerCore.Observer, ApiResponse.Forwarder {
 
     private func handle(_ request: HttpRequest, _ response: HttpResponse) {
         handleInternal(request, response)
-        Cors.apply(response, accessControl, origin: request.header("origin"), allowMethods: "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS")
+        Cors.apply(
+            response,
+            accessControl,
+            origin: request.header("origin"),
+            allowMethods: "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
+            requestedHeaders: request.header("access-control-request-headers")
+        )
         for (name, value) in extraHeaders {
             response.setHeaderIfAbsent(name, value)
         }

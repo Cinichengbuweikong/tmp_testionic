@@ -149,7 +149,7 @@ final class ApiServer implements HttpServerCore.Handler, HttpServerCore.Observer
                 response.sendError(500, "E_SERVER_ERROR", "internal error");
             }
         } finally {
-            addCors(response, request.header("origin"));
+            addCors(response, request.header("origin"), request.header("access-control-request-headers"));
             applyExtraHeaders(response);
         }
     }
@@ -284,8 +284,14 @@ final class ApiServer implements HttpServerCore.Handler, HttpServerCore.Observer
 
     // ---------------------------------------------------------------- CORS / 头
 
-    private void addCors(HttpResponse response, String origin) {
-        Cors.apply(response, accessControl, origin, "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
+    private void addCors(HttpResponse response, String origin, String requestedHeaders) {
+        Cors.apply(
+            response,
+            accessControl,
+            origin,
+            "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
+            requestedHeaders
+        );
     }
 
     private void applyExtraHeaders(HttpResponse response) {

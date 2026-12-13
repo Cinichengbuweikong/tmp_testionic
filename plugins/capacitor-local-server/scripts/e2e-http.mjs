@@ -425,6 +425,26 @@ async function runApiTests() {
     assertEqual(body.headers['authorization'], `Bearer ${TOKEN}`, 'body.headers.authorization');
   });
 
+  await check('api/head-only-route', async () => {
+    // HEAD-only 路由：HEAD 命中、GET 不命中（405 + Allow: HEAD）
+    const head = await request(apiPort, { path: '/api/head-only', method: 'HEAD', headers: auth });
+    assertEqual(head.status, 200, 'HEAD status');
+    assertEqual(head.headers['x-head-route'], '1', 'X-Head-Route');
+    assertEqual(head.body.length, 0, 'HEAD must not return a body');
+    assert(Number(head.headers['content-length']) > 0, 'Content-Length should describe the GET body');
+    const get = await request(apiPort, { path: '/api/head-only', headers: auth });
+    assertEqual(get.status, 405, 'GET on a HEAD-only route should be 405');
+    assertIncludes(get.headers.allow, 'HEAD', 'Allow');
+  });
+
+  await check('api/204-with-body-suppressed', async () => {
+    const res = await request(apiPort, { path: '/api/js/204-body', headers: auth });
+    assertEqual(res.status, 204, 'status');
+    assertEqual(res.body.length, 0, '204 must not carry a body');
+    assertEqual(res.headers['content-length'], '0', 'content-length');
+    assertEqual(res.headers['x-body-should-be-dropped'], '1', 'custom header kept');
+  });
+
   await check('api/disabled-route', async () => {
     const res = await request(apiPort, { path: '/api/users/42', headers: auth });
     assertEqual(res.status, 404, 'status');
@@ -517,6 +537,22 @@ async function runApiTests() {
     assertEqual(res.status, 403, 'status');
   });
 
+  await check('api/preflight-custom-headers', async () => {
+    const res = await request(apiPort, {
+      path: '/api/health',
+      method: 'OPTIONS',
+      headers: {
+        Origin: ORIGIN,
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'x-client-tag, authorization',
+      },
+    });
+    assertEqual(res.status, 204, 'status');
+    const allowed = String(res.headers['access-control-allow-headers'] || '').toLowerCase();
+    assert(allowed.includes('x-client-tag'), `allow-headers should echo requested headers: ${allowed}`);
+    assert(allowed.includes('authorization'), `allow-headers should keep defaults: ${allowed}`);
+  });
+
   await check('api/chunked-rejected-411', async () => {
     const res = await rawExchange(
       apiPort,
@@ -533,6 +569,26 @@ async function runApiTests() {
     );
     assertEqual(res.status, 413, 'status');
     assertIncludes(res.body, 'E_PAYLOAD_TOO_LARGE', 'code');
+  });
+
+  await check('api/body-truncated-to-content-length', async () => {
+    // 客户端多发 5 字节：服务端只能把 Content-Length 声明的前 5 字节交给处理函数
+    const res = await rawExchange(
+      apiPort,
+      `POST /api/js/echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\nAuthorization: Bearer ${TOKEN}\r\n\r\n01234EXTRA`,
+    );
+    assertEqual(res.status, 200, 'status');
+    assertEqual(res.body, '01234', 'body should be exactly Content-Length bytes');
+  });
+
+  await check('api/headers-too-large-431', async () => {
+    const pad = 'x'.repeat(4000);
+    let raw = 'GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n';
+    for (let i = 0; i < 10; i += 1) raw += `X-Pad-${i}: ${pad}\r\n`;
+    raw += '\r\n';
+    const res = await rawExchange(apiPort, raw);
+    assertEqual(res.status, 431, 'status');
+    assertIncludes(res.body, 'E_HEADERS_TOO_LARGE', 'code');
   });
 
   await check('api/concurrent-8', async () => {

@@ -165,6 +165,9 @@ final class Route {
         if (!trimmed.startsWith("/")) {
             throw new IllegalArgumentException("INVALID_ROUTE_PATH: path must start with \"/\"");
         }
+        if (trimmed.indexOf('?') >= 0 || trimmed.indexOf('#') >= 0) {
+            throw new IllegalArgumentException("INVALID_ROUTE_PATH: path must not contain \"?\" or \"#\"");
+        }
         if (trimmed.length() > 512) {
             throw new IllegalArgumentException("INVALID_ROUTE_PATH: path is too long");
         }
@@ -203,10 +206,14 @@ final class Route {
         return nativeHandler;
     }
 
-    /** 方法是否匹配（`HEAD` 按 `GET` 处理；`ANY` 匹配全部）。 */
+    /** 方法是否匹配（`HEAD` 请求额外匹配 `GET` 路由；`HEAD` 路由只匹配 `HEAD`；`ANY` 匹配全部）。 */
     boolean matchesMethod(String requestMethod) {
         if (METHOD_ANY.equals(method)) {
             return true;
+        }
+        if ("HEAD".equals(method)) {
+            // HEAD 路由只回答 HEAD（GET 路由才额外兼任 HEAD）
+            return "HEAD".equals(requestMethod);
         }
         String effective = "HEAD".equals(requestMethod) ? "GET" : requestMethod;
         return method.equals(effective);

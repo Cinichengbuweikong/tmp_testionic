@@ -508,7 +508,8 @@ final class HttpServerCore {
 
     private long writeResponse(OutputStream out, HttpRequest request, HttpResponse response) throws IOException {
         boolean headOnly = request != null && request.isHead();
-        long length = response.bodyLength();
+        boolean bodyForbidden = response.status() == 204 || response.status() == 304 || response.status() < 200;
+        long length = bodyForbidden ? 0 : response.bodyLength();
         StringBuilder head = new StringBuilder(256);
         head.append("HTTP/1.1 ").append(response.status()).append(' ').append(HttpUtil.statusText(response.status())).append("\r\n");
         head.append("Date: ").append(HttpUtil.httpDate(System.currentTimeMillis())).append("\r\n");
@@ -529,7 +530,7 @@ final class HttpServerCore {
         out.write(headBytes);
         long written = headBytes.length;
 
-        if (!headOnly) {
+        if (!headOnly && !bodyForbidden) {
             if (response.isFileMode()) {
                 File file = response.file();
                 if (file != null) {

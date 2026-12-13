@@ -151,6 +151,19 @@ export async function runLocalServerProbe(options = {}) {
         });
       },
       'GET /api/js/dynamic': () => textResponse('dynamic-route-ok'),
+      // HEAD-only 路由：只有 HEAD 请求会命中（GET 不会）。
+      // 注意路径故意放在 /api/js/* 通配之外，否则 GET 会被通配路由接走。
+      'HEAD /api/head-only': () => ({
+        status: 200,
+        headers: { 'X-Head-Route': '1' },
+        body: textToBase64('should-not-be-sent'),
+      }),
+      // 204 + body：服务端必须把 body 丢掉（RFC 不允许 204 带 body）
+      'GET /api/js/204-body': () => ({
+        status: 204,
+        headers: { 'X-Body-Should-Be-Dropped': '1' },
+        body: textToBase64('ignored'),
+      }),
       // 请求头 → 响应头：JS 既能看到请求头，也能写响应头
       'GET /api/js/headers': (req) =>
         jsonResponse(
@@ -242,6 +255,8 @@ export async function runLocalServerProbe(options = {}) {
     await LocalServer.setRouteEnabled({ routeId: 'native.upper', enabled: true });
     // 重启后 JS 路由没了，重新加上
     await LocalServer.addRoute({ id: 'e2e-dynamic', method: 'GET', path: '/api/js/dynamic', description: '探针动态路由' });
+    await LocalServer.addRoute({ id: 'e2e-head', method: 'HEAD', path: '/api/head-only', description: 'HEAD-only 路由' });
+    await LocalServer.addRoute({ id: 'e2e-204', method: 'GET', path: '/api/js/204-body', description: '204 带 body 的协议检查' });
 
     // ---------------------------------------------------------------- 路由增删边界
     const added = await LocalServer.addRoute({ id: 'e2e-temp', method: 'GET', path: '/api/js/temp' });
@@ -260,6 +275,15 @@ export async function runLocalServerProbe(options = {}) {
       invalidPathRejected = String((error && error.message) || error).includes('INVALID_ROUTE_PATH');
     }
     record('invalidPathRejected', invalidPathRejected);
+
+    // 路由 path 里带 ? / # 永远匹配不到（它们属于 query/fragment），必须拒绝
+    let queryPathRejected = false;
+    try {
+      await LocalServer.addRoute({ method: 'GET', path: '/api/js/temp?x=1' });
+    } catch (error) {
+      queryPathRejected = String((error && error.message) || error).includes('INVALID_ROUTE_PATH');
+    }
+    record('queryPathRejected', queryPathRejected);
     record('removeRoute', (await LocalServer.removeRoute({ routeId: 'e2e-temp' })).removed === true);
     const nativeRemoval = await LocalServer.removeRoute({ routeId: 'native.health' });
     record('removeNativeRejected', nativeRemoval.removed === false && nativeRemoval.reason === 'NATIVE_ROUTE');

@@ -95,6 +95,9 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
                 options.enableRange = call.getBool("enableRange", true)
                 options.showHidden = call.getBool("showHidden", false)
                 options.cacheControl = self.nonEmpty(call.getString("cacheControl", "no-store"), "no-store")
+                if options.cacheControl.contains("\r") || options.cacheControl.contains("\n") {
+                    throw LocalServerError(code: "E_INVALID_HEADER", message: "cacheControl must not contain CR/LF")
+                }
                 options.headers = try self.readHeaders(call.getObject("headers"))
                 options.accessControl = try self.readAccessControl(call.getObject("accessControl"))
 

@@ -138,6 +138,9 @@ final class Route {
         if !trimmed.hasPrefix("/") {
             throw RouteError(message: "INVALID_ROUTE_PATH: path must start with \"/\"")
         }
+        if trimmed.contains("?") || trimmed.contains("#") {
+            throw RouteError(message: "INVALID_ROUTE_PATH: path must not contain \"?\" or \"#\"")
+        }
         if trimmed.count > 512 {
             throw RouteError(message: "INVALID_ROUTE_PATH: path is too long")
         }
@@ -228,10 +231,14 @@ final class Route {
 
     // MARK: - 匹配
 
-    /// 方法是否匹配（`HEAD` 按 `GET` 处理；`ANY` 匹配全部）。
+    /// 方法是否匹配（`HEAD` 请求额外匹配 `GET` 路由；`HEAD` 路由只匹配 `HEAD`；`ANY` 匹配全部）。
     func matchesMethod(_ requestMethod: String) -> Bool {
         if method == Route.methodAny {
             return true
+        }
+        if method == "HEAD" {
+            // HEAD 路由只回答 HEAD（GET 路由才额外兼任 HEAD）
+            return requestMethod == "HEAD"
         }
         let effective = requestMethod == "HEAD" ? "GET" : requestMethod
         return method == effective

@@ -217,7 +217,7 @@ export interface StartStaticServerOptions {
    */
   host?: string;
 
-  /** index 文件名列表，按顺序查找；默认 `['index.html']`。 */
+  /** index 文件名列表，按顺序查找；默认 `['index.html']`。只接受纯文件名（含 `/`、`\`、`.`、`..` 的项会被忽略）。 */
   indexFiles?: string[];
 
   /** 目录没有 index 时是否输出 HTML 目录列表；默认 `false`（返回 404）。 */
@@ -232,7 +232,7 @@ export interface StartStaticServerOptions {
   /** 是否输出 `.` 开头的隐藏文件 / 目录；默认 `false`。 */
   showHidden?: boolean;
 
-  /** 响应头里的 `Cache-Control`；默认 `'no-store'`（本地开发服务，改文件后刷新即生效）。 */
+  /** 响应头里的 `Cache-Control`；默认 `'no-store'`（不能含 CR/LF，否则 `reject` `E_INVALID_HEADER`）。 */
   cacheControl?: string;
 
   /** 额外的固定响应头（会覆盖同名的默认头）。 */
@@ -428,7 +428,7 @@ export interface AddRouteOptions {
   /** HTTP 方法，默认 `GET`；可传 `ANY`（匹配任意方法，含未列出的方法）。 */
   method?: string;
 
-  /** 路径模式，必须以 `/` 开头；支持 `:param`（匹配单段）与结尾 `*`（匹配剩余全部）。 */
+  /** 路径模式，必须以 `/` 开头；不能含 `?` / `#`；支持 `:param`（匹配单段）与结尾 `*`（匹配剩余全部）。 */
   path: string;
 
   /** 是否启用，默认 `true`。 */

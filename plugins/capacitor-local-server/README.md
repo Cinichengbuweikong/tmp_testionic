@@ -120,6 +120,9 @@ await LocalServer.stopStaticServer();
 所以 curl `-I` / 浏览器探测资源时，拿到的是"头 + 没有 body"。如果你的原生处理函数很重，
 可以在函数里判断 `req.method`（Java）/ `req.method`（Swift）是 `HEAD` 时跳过耗时逻辑。
 
+> 反过来说：只有**显式注册**的 `method: 'HEAD'` 路由才"只回答 HEAD"；`GET` 请求**不会**命中
+> HEAD 路由（会得到 `405`，`Allow: HEAD`）。普通业务接口只注册 `GET` 就够了。
+
 ### 并发
 
 - **两个服务都支持并发处理多个请求**（不是一次只能处理一个）：
@@ -171,12 +174,12 @@ npx cap sync
 | `rootDir` | `string` | **必填** | 设备上的**绝对路径**目录（支持 `file://` 前缀）；不存在 / 不是目录 / 不可读都会 `reject`（`E_INVALID_ROOT`） |
 | `port` | `number` | `0` | `0` = 系统分配一个空闲端口 |
 | `host` | `string` | `'127.0.0.1'` | 只允许 `127.0.0.1` / `::1` / `localhost` / `0.0.0.0`（别的值 → `E_INVALID_HOST`） |
-| `indexFiles` | `string[]` | `['index.html']` | 目录下按顺序找 index 文件（命中目录会跳过） |
+| `indexFiles` | `string[]` | `['index.html']` | 目录下按顺序找 index 文件（只接受**纯文件名**：含 `/`、`\`、`.`、`..` 的项会被忽略） |
 | `directoryListing` | `boolean` | `false` | 没有 index 时输出 HTML 目录列表 |
 | `spaFallback` | `boolean` | `false` | 文件不存在时回退到 `<rootDir>/index.html`（单页应用） |
 | `enableRange` | `boolean` | `true` | 支持单段 `Range`（视频拖动进度条 → `206`） |
 | `showHidden` | `boolean` | `false` | 是否输出 `.` 开头的文件/目录 |
-| `cacheControl` | `string` | `'no-store'` | 响应头 `Cache-Control` 的值 |
+| `cacheControl` | `string` | `'no-store'` | 响应头 `Cache-Control` 的值（不能含 CR/LF，否则 `reject` `E_INVALID_HEADER`） |
 | `headers` | `Record<string,string>` | `{}` | 额外的固定响应头（用 `setHeaderIfAbsent` 应用：不会覆盖已设置的同名头） |
 | `maxConnections` | `number` | `16` | 并发连接上限（1–64） |
 | `accessControl` | `AccessControlOptions` | 允许所有 | 见 [访问控制](#访问控制acl) |
@@ -318,7 +321,7 @@ npx cap sync
 | --- | --- | --- | --- |
 | `id` | `string` | 自动 `js-N` | 唯一；重复 → `DUPLICATE_ROUTE_ID` |
 | `method` | `string` | `'GET'` | `GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS/ANY`；其它值 → `INVALID_ROUTE_METHOD` |
-| `path` | `string` | **必填** | 必须以 `/` 开头；支持 `:param` 与结尾 `*`；非法 → `INVALID_ROUTE_PATH` |
+| `path` | `string` | **必填** | 必须以 `/` 开头；不能含 `?` / `#`（它们属于 query/fragment）；支持 `:param` 与结尾 `*`；非法 → `INVALID_ROUTE_PATH` |
 | `enabled` | `boolean` | `true` | 初始是否启用 |
 | `description` | `string` | `''` | 会出现在 `listRoutes()` 里 |
 
@@ -576,6 +579,10 @@ interface AccessControlOptions {
    `401 E_UNAUTHORIZED`（带 `WWW-Authenticate: Bearer`）；
 4. 全部通过才进入路由匹配。
 
+> **预检会自动回显自定义头**：浏览器预检里的 `Access-Control-Request-Headers` 会和默认列表
+> （`Authorization, Content-Type, Range, X-Requested-With`）合并后写进
+> `Access-Control-Allow-Headers` —— 否则带 `X-Client-Tag` 这类自定义头的真实请求会被浏览器拦掉。
+
 > **让 WebView 自己能访问**：如果页面里要 `fetch` 这个服务，白名单里要包含 WebView 的
 > origin（Android 默认 `https://localhost`，iOS 默认 `capacitor://localhost`），
 > 否则浏览器只会报 `Failed to fetch`（真实原因是 403）。
@@ -776,7 +783,8 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 - 多条都匹配时按**特异性**取最优：`字面量段×2 + 参数段`，同分取注册更早的；
 - `HEAD` 按 `GET` 匹配（详见 [请求方法](#请求方法)）；
 - 路径匹配但方法不匹配 → `405` + `Allow` 头（例：`Allow: GET, HEAD`）；
-- 路径不匹配 → `404 E_NO_ROUTE`；路由被禁用 → `404 E_ROUTE_DISABLED`。
+- 路径不匹配 → `404 E_NO_ROUTE`；路由被禁用 → `404 E_ROUTE_DISABLED`；
+- 路由 `path` 里不能有 `?` / `#`（它们属于 query/fragment，注册时直接 `INVALID_ROUTE_PATH`）。
 
 插件自带的示例路由（`NativeRoutes`）：
 
@@ -803,7 +811,16 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 
 - 只支持 `Content-Length`；`Transfer-Encoding: chunked` → `411 E_LENGTH_REQUIRED`；
 - 超过 `maxBodyBytes` → `413 E_PAYLOAD_TOO_LARGE`（读 body 之前就拒绝）；
+- **按 `Content-Length` 截断**：客户端多发 / 粘包的字节会被忽略，处理函数拿到的 `body`
+  长度永远等于声明的 `Content-Length`（不会把后续请求的字节混进来）；
 - 请求体以 base64 交给 JS（二进制安全），同时给出 `bodyBytes`。
+
+### 响应体与状态码
+
+- `204` / `304` / `1xx` **不发送响应体**（即使处理函数设置了 body），`Content-Length: 0`；
+- `HEAD` 不发送 body，但 `Content-Length` 是"GET 时 body 的真实长度"；
+- `Connection: close` 由服务端统一写；`Content-Length` 由服务端按实际 body 计算，
+  处理函数写的同名头会被忽略。
 
 ### JS 转发
 
@@ -895,15 +912,17 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 
 | 环境 | App 内探针 | 宿主 HTTP E2E |
 | --- | --- | --- |
-| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | 32/32 | 43/43 |
-| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 32/32 | 43/43 |
-| **iOS 模拟器**（GitHub Actions `ios.yml`：编译 + autotest + 宿主 HTTP E2E） | 32/32 | 43/43 |
+| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | 33/33 | 48/48 |
+| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 33/33 | 48/48 |
+| **iOS 模拟器**（GitHub Actions `ios.yml`：编译 + autotest + 宿主 HTTP E2E） | 33/33 | 48/48 |
 | **Web 浏览器** | 服务方法抛 `UNAVAILABLE`（纯 JS 工具可用） | — |
 
 E2E 覆盖：静态 index / HEAD / Range（含 suffix、416）/ 404 / 路径穿越（原文 + `%2e%2e`）/
 隐藏文件 / 中文路径 / 1 MiB 文件 SHA-256 / 405 / CORS 放行与拒绝；API 的 token（header + query）/
-Origin 白名单 / 预检 / 405+Allow / 禁用路由 / 404 / JS 转发 JSON / 动态路由 / UTF-8 / 204 /
-**请求头与响应头（原生 + JS 双向）** / 256 KiB 二进制回环 / JS 超时 504 / 411 / 413 / 8 并发。
+Origin 白名单 / 预检（含自定义请求头回显）/ 405+Allow / 禁用路由 / 404 / JS 转发 JSON /
+动态路由 / UTF-8 / 204（含 body 抑制）/ **HEAD-only 路由** / **请求体按 Content-Length 截断** /
+**请求头超限 431** / 请求头与响应头（原生 + JS 双向）/ 256 KiB 二进制回环 / JS 超时 504 /
+411 / 413 / 8 并发。
 
 ```bash
 # 只测 JS 工具（不需要设备）

@@ -126,7 +126,13 @@ final class StaticFileServer implements HttpServerCore.Handler, HttpServerCore.O
                 response.sendError(500, "E_SERVER_ERROR", "internal error");
             }
         } finally {
-            Cors.apply(response, options.accessControl, request.header("origin"), CORS_METHODS);
+            Cors.apply(
+                response,
+                options.accessControl,
+                request.header("origin"),
+                CORS_METHODS,
+                request.header("access-control-request-headers")
+            );
             for (Map.Entry<String, String> header : options.headers.entrySet()) {
                 response.setHeaderIfAbsent(header.getKey(), header.getValue());
             }
@@ -222,7 +228,7 @@ final class StaticFileServer implements HttpServerCore.Handler, HttpServerCore.O
 
         if (options.spaFallback) {
             File index = new File(root, "index.html");
-            if (index.isFile()) {
+            if (index.isFile() && isInsideRoot(index)) {
                 serveFile(index, request, response);
                 return;
             }
@@ -258,13 +264,30 @@ final class StaticFileServer implements HttpServerCore.Handler, HttpServerCore.O
         return new File(candidateCanonical);
     }
 
+    /** 判断文件解析软链后是否仍在根目录内（index / SPA 回退也要过这一关，防止根目录里的软链逃逸）。 */
+    private boolean isInsideRoot(File candidate) {
+        try {
+            String rootCanonical = root.getCanonicalPath();
+            String canonical = candidate.getCanonicalPath();
+            return canonical.equals(rootCanonical) || canonical.startsWith(rootCanonical + File.separator);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private File findIndex(File directory) {
         for (String name : options.indexFiles) {
-            if (name == null || name.trim().isEmpty()) {
+            if (name == null) {
                 continue;
             }
-            File candidate = new File(directory, name.trim());
-            if (candidate.isFile()) {
+            String trimmed = name.trim();
+            // 只接受根目录下的纯文件名：不允许分隔符 / .. / NUL（避免通过 indexFiles 逃出根目录）
+            if (trimmed.isEmpty() || trimmed.equals(".") || trimmed.equals("..")
+                || trimmed.indexOf('/') >= 0 || trimmed.indexOf('\\') >= 0 || trimmed.indexOf('\0') >= 0) {
+                continue;
+            }
+            File candidate = new File(directory, trimmed);
+            if (candidate.isFile() && isInsideRoot(candidate)) {
                 return candidate;
             }
         }

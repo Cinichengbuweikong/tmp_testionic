@@ -454,6 +454,11 @@ private final class HttpConnection {
                 }
                 return
             }
+            let headerBytes = headerData.distance(from: headerData.startIndex, to: headerEnd.lowerBound)
+            if headerBytes > HttpServerCore.Limits.maxHeaderBytes {
+                fail(431, "E_HEADERS_TOO_LARGE", "request headers too large")
+                return
+            }
             let headerPart = headerData[..<headerEnd.lowerBound]
             let bodyPrefix = Data(headerData[headerEnd.upperBound...])
             headerData = Data()
@@ -502,6 +507,9 @@ private final class HttpConnection {
         let lines = text.components(separatedBy: "\r\n")
         guard lines.count <= HttpServerCore.Limits.maxHeaderLines else {
             throw HttpServerCore.ProtocolError(status: 431, code: "E_HEADERS_TOO_LARGE", message: "too many headers")
+        }
+        for line in lines where line.utf8.count > HttpServerCore.Limits.maxHeaderLine {
+            throw HttpServerCore.ProtocolError(status: 431, code: "E_HEADERS_TOO_LARGE", message: "header line too long")
         }
         guard let requestLine = lines.first else {
             throw HttpServerCore.ProtocolError(status: 400, code: "E_BAD_REQUEST", message: "empty request")
@@ -611,6 +619,13 @@ private final class HttpConnection {
     private func dispatchRequest() {
         phase = .handling
         disarmTimeout()
+        // 只取 Content-Length 声明的那部分：客户端多发/粘包时不要把多余字节算进请求体
+        let body: Data
+        if bodyExpected > 0 {
+            body = bodyData.count > bodyExpected ? Data(bodyData.prefix(bodyExpected)) : bodyData
+        } else {
+            body = Data()
+        }
         let request = HttpRequest(
             method: method,
             target: target,
@@ -618,7 +633,7 @@ private final class HttpConnection {
             rawQuery: rawQuery,
             query: query,
             headers: headers,
-            body: bodyData,
+            body: body,
             remoteAddress: remoteAddress,
             receivedAt: HttpUtil.nowMillis()
         )
@@ -638,6 +653,7 @@ private final class HttpConnection {
     // MARK: - 写出
 
     private func writeResponse(request: HttpRequest?, response: HttpResponse, headOnly: Bool) {
+        let bodyForbidden = response.status == 204 || response.status == 304 || response.status < 200
         let headData = buildHead(response: response)
         let headBytes = Int64(headData.count)
         connection.send(content: headData, completion: .contentProcessed { [weak self] error in
@@ -646,7 +662,7 @@ private final class HttpConnection {
                 self.finish()
                 return
             }
-            if headOnly || response.bodyLength <= 0 {
+            if headOnly || bodyForbidden || response.bodyLength <= 0 {
                 self.reportAndFinish(request: request, response: response, bytesSent: headBytes)
                 return
             }
@@ -725,11 +741,13 @@ private final class HttpConnection {
     }
 
     private func buildHead(response: HttpResponse) -> Data {
+        let bodyForbidden = response.status == 204 || response.status == 304 || response.status < 200
+        let length = bodyForbidden ? 0 : response.bodyLength
         var text = "HTTP/1.1 \(response.status) \(HttpUtil.statusText(response.status))\r\n"
         text += "Date: \(HttpUtil.httpDate(Date()))\r\n"
         text += "Server: capacitor-local-server\r\n"
         text += "Connection: close\r\n"
-        text += "Content-Length: \(response.bodyLength)\r\n"
+        text += "Content-Length: \(length)\r\n"
         for header in response.headers {
             let lower = header.name.lowercased()
             if lower == "connection" || lower == "content-length" || lower == "transfer-encoding" || lower == "date" {
