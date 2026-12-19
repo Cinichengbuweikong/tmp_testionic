@@ -486,8 +486,12 @@ async function run() {
     client.sendClose(1000, 'bye');
     const { code, reason } = await expectClose(client, 1000);
     assertEqual(reason, 'bye', 'reason');
-    await sleep(100);
-    assert(client.ended || client.queue.some((f) => f.opcode === 0x8), 'socket should close after close frame');
+    // 回显 close 帧之后服务端会关闭 TCP；iOS 模拟器上 FIN 可能比 close 帧晚到一点，轮询等它
+    const deadline = Date.now() + 2000;
+    while (!client.ended && Date.now() < deadline) {
+      await sleep(25);
+    }
+    assert(client.ended, 'socket should close after close frame');
   });
 
   await check('ws/hello-params', async () => {
