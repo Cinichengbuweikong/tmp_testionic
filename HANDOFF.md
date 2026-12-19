@@ -1,5 +1,32 @@
 # HANDOFF（最新交接，2026-12-13 21:00 CST）
 
+## 2026-12-19 22:50：capacitor-local-server 清理（准备复制到别处保存）
+
+用户要把插件复制到别处保存 → 已清理 `plugins/capacitor-local-server/` 里的**依赖与中间产物**：
+
+- 删除 `node_modules/`（约 23.0 MB）
+- 删除 `dist/`（约 0.1 MB，tsc 产物）
+- 删除 `android/build/`（约 1.7 MB，Gradle 中间产物）
+
+保留的源码 / 必需文件：`src/`、`ios/`、`android/src/` + `build.gradle` / `gradle.properties` / `settings.gradle`、
+`scripts/`（e2e-http.mjs、e2e-ws.mjs）、`README.md`、`INTRO.md`、`EXAMPLES.md`、`package.json`、
+`package-lock.json`、`Package.swift`、`tsconfig.json`、`.gitignore`。
+清理后 `git status --ignored -- plugins/capacitor-local-server` 已无 ignored 项（清理前 ignored 只有这三个目录）。
+
+⚠️ **清理后要再 build 本仓库 App**：先恢复插件依赖与 dist，再 sync：
+
+```bash
+cd plugins/capacitor-local-server && npm install && npm run build
+cd ../.. && npx cap sync android
+```
+
+否则 `vite build` / `cap sync` 解析不到 `capacitor-local-server`（`dist/` 已删）。
+清理前最后一次验证：Android 真机探针 53/53、HTTP E2E 50/50、WS E2E 25/25；
+iOS CI run `50498241389`（commit `8db4016`）success（`LS_E2E|all checks passed` + `LS_WS_E2E|all checks passed`）。
+本次只删 ignored 产物、不改代码；只提交本 HANDOFF 记录并推送。
+
+---
+
 ## 2026-12-19 晚：真机 UI 示例区 + 测试视角回归 + README / INTRO 刷新
 
 - **`src/views/LocalServerPlayground.vue`**（真机 `/local-server` 页面）新增 WebSocket 区：
