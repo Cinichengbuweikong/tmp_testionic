@@ -287,6 +287,19 @@ console.table(routes.map((r) => ({
 await handle.remove();
 ```
 
+WebSocket 的统计 / 路由：
+
+```ts
+const wsInfo = await LocalServer.getWebSocketServerInfo();
+console.log(wsInfo.connections, wsInfo.activeConnections, wsInfo.messagesReceived, wsInfo.messagesSent);
+
+const { routes: wsRoutes, summary } = await LocalServer.listWsRoutes();
+console.table(wsRoutes.map((r) => ({
+  id: r.id, path: r.path, source: r.source, enabled: r.enabled,
+  connections: r.connections, active: r.activeConnections, messages: r.messagesReceived, failures: r.failures,
+})));
+```
+
 ## 7.5 请求头 / 响应头
 
 **原生路由**（Android，`NativeRoutes.java`）：
@@ -382,14 +395,190 @@ curl -i -H "Authorization: Bearer my-secret-token" http://127.0.0.1:8081/api/hea
 | `503 E_NO_JS_LISTENER` | 还没 `addListener('requestReceived')` 就启动了服务 |
 | 页面里 fetch 报 `Failed to fetch` | 大概率是 ACL 403 + 没有 CORS 头；把 WebView origin 加进白名单 |
 | `E_INVALID_ROOT` | `rootDir` 不是绝对路径 / 不存在 / 不可读（iOS 必须在沙盒内） |
+| WebSocket 握手 401 / 403 | 和 HTTP 同一套 ACL：token（浏览器 `WebSocket` 不能自定义 header，用 `?access_token=`）或 `Origin` 不在白名单 |
+| WebSocket 握手 `404 E_NO_ROUTE` / `E_ROUTE_DISABLED` | 路径没注册 / `setWsRouteEnabled(false)` 了；原生 `ws.*` + JS 路由都可以在 `listWsRoutes()` 里看到 |
+| WebSocket 握手 `503 E_NO_JS_LISTENER` | 还没 `addListener('wsConnection')` 就启动了服务，或监听已移除 |
+| WebSocket 连不上 / `adb forward` 没用 | WebSocket 用自己的端口（示例 8082 / UI 的 18092），需要单独 forward；URL 是 `ws://` 不是 `http://` |
+| WebSocket 被关 `1009` | 单条消息超过 `maxMessageBytes`（默认 32 MiB，`0` = 64 MiB 硬上限） |
+| WebSocket 被关 `1002` | 客户端帧没 mask / 非法 close code / RSV 非 0 / 控制帧分片等协议错误（不是合法浏览器客户端） |
+| WebSocket 被关 `1007` | 文本消息或 close reason 不是合法 UTF-8 |
+| WebSocket `wsSend` 返回 `UNKNOWN_CONNECTION` / `CONNECTION_CLOSED` | connectionId 不对（服务重启后旧 id 失效）/ 连接已经关闭（看 `wsClose`） |
+| WebSocket `wsSend` 返回 `MESSAGE_TOO_LARGE` | 文本按 UTF-8 字节数 / 二进制按原始字节数超过 `maxMessageBytes` |
 
 ## 10. 把模板改成你自己的
 
-1. **删示例路由**：把 `NativeRoutes.java` / `NativeRoutes.swift` 里的示例删掉，只留你需要的；
+1. **删示例路由**：把 `NativeRoutes.java` / `NativeRoutes.swift`（HTTP）和
+   `NativeWsRoutes.java` / `NativeWsRoutes.swift`（WebSocket）里的示例删掉，只留你需要的；
 2. **加业务层**：在原生路由里直接调你的 Repository / 数据库 / 文件系统；
-3. **重复的鉴权**：如果你要更复杂的鉴权（JWT / 签名），在 `ApiServer.handleInternal` 里
-   ACL 之后加一段你自己的校验（两端各一份）；
-4. **不需要 JS 转发**：把 `/api/js/*` 路由删掉，JS 侧只用来启停 + 查路由；
-5. **不需要静态服务**：只用 `startApiServer`，静态相关的类可以整体删掉（约 300 行）。
+3. **重复的鉴权**：如果你要更复杂的鉴权（JWT / 签名），在 `ApiServer.handleInternal`
+   （WebSocket 在 `WebSocketServer.processHandshake`）里 ACL 之后加一段你自己的校验（两端各一份）；
+4. **不需要 JS 转发**：把 `/api/js/*`、`/ws/js/*` 路由删掉，JS 侧只用来启停 + 查路由；
+5. **不需要静态服务**：只用 `startApiServer`，静态相关的类可以整体删掉（约 300 行）；
+6. **不需要 WebSocket 服务**：不调用 `startWebSocketServer` 就不会启动（零开销）；
+   也可以把 WebSocket 相关的类和方法整体删掉，HTTP 部分不受影响。
 
-改完之后建议保留 `NativeRoutes` 里的注释风格 —— 下一个人（或 AI）接手时能快速找到扩展点。
+改完之后建议保留 `NativeRoutes` / `NativeWsRoutes` 里的注释风格 —— 下一个人（或 AI）接手时能快速找到扩展点。
+
+## 11. WebSocket 服务：JS 路由 + 事件
+
+> 和静态 / API 服务**互相独立**：WebSocket 有独立端口、独立路由表、独立 ACL，可分别启停。
+> 完整字段 / 错误码见 [README 的 WebSocket 章节](README.md#websocket-服务)。
+
+```ts
+import { LocalServer } from 'capacitor-local-server';
+
+// 1) 监听必须在连接到达之前注册（否则 JS 路由握手返回 503 E_NO_JS_LISTENER）
+await LocalServer.addListener('wsConnection', (conn) => {
+  console.log('connected', conn.connectionId, conn.routeId, conn.path, conn.query);
+});
+
+await LocalServer.addListener('wsMessage', async (msg) => {
+  if (msg.routeId !== 'echo') return;
+  // 文本回显文本；二进制把原始 base64 原样发回去
+  await LocalServer.wsSend(
+    msg.isBinary
+      ? { connectionId: msg.connectionId, bodyBase64: msg.bodyBase64 }
+      : { connectionId: msg.connectionId, text: msg.text },
+  );
+});
+
+await LocalServer.addListener('wsClose', (info) => {
+  console.log('closed', info.connectionId, info.code, info.reason);
+});
+
+// 2) 启动服务（含 JS 路由）
+const ws = await LocalServer.startWebSocketServer({
+  port: 8082,
+  maxMessageBytes: 256 * 1024,       // 默认 32 MiB；0 = 只受 64 MiB 硬上限约束
+  maxConnections: 16,                 // 默认 16，范围 1–64
+  accessControl: {
+    allowedOrigins: ['https://localhost', 'http://localhost'],
+    requireToken: true,
+    tokens: ['my-secret-token'],
+  },
+  routes: [
+    { id: 'echo', path: '/ws/js/echo', description: '文本 / 二进制回显' },
+    { id: 'chat', path: '/ws/js/chat/:room' },
+  ],
+});
+console.log(ws.baseUrl); // ws://127.0.0.1:8082
+
+// 3) 之后在任何地方都可以用 connectionId（来自 wsConnection / wsMessage 事件）主动收发
+await LocalServer.wsSend({ connectionId, text: 'hello from server' });   // 文本帧
+await LocalServer.wsSend({ connectionId, bodyBase64: 'AQIDBA==' });     // 二进制帧
+await LocalServer.wsCloseConnection({ connectionId, code: 4000, reason: 'kicked' });
+```
+
+电脑上验证（`wscat` 或浏览器 console 都行）：
+
+```bash
+adb forward tcp:8082 tcp:8082
+npx wscat -c 'ws://127.0.0.1:8082/ws/js/echo?access_token=my-secret-token'
+# 输入一行文本 → 原样返回；也可以发二进制
+```
+
+**WebSocket 路由管理（运行期）**：
+
+```ts
+const { routes, summary } = await LocalServer.listWsRoutes(); // summary: { total, enabled, native, js }
+await LocalServer.setWsRouteEnabled({ routeId: 'chat', enabled: false }); // 新连接握手 → 404 E_ROUTE_DISABLED
+await LocalServer.setWsRouteEnabled({ routeId: 'chat', enabled: true });
+await LocalServer.addWsRoute({ id: 'temp', path: '/ws/js/temp' }); // 需要服务已启动
+await LocalServer.removeWsRoute({ routeId: 'temp' });                 // { removed: true }
+await LocalServer.removeWsRoute({ routeId: 'ws.echo' });              // { removed: false, reason: 'NATIVE_ROUTE' }
+await LocalServer.stopWebSocketServer(); // 连接收 close 1001 "server stopping"、JS 路由移除；HTTP 服务不受影响
+```
+
+事件载荷（字段详见 README）：
+
+| 事件 | 关键字段 |
+| --- | --- |
+| `wsConnection` | `connectionId` `routeId` `routePath` `path` `url` `query` `headers` `params` `remoteAddress` `connectedAt` |
+| `wsMessage` | `connectionId` `routeId` `isBinary` `text`（二进制为 `''`）`bodyBase64`（文本也有）`bodyBytes` `receivedAt` |
+| `wsClose` | `connectionId` `routeId` `code` `reason` `closedAt` |
+
+`wsSend` 返回 `{ ok, reason? }`：`text` 与 `bodyBase64` 二选一（空字符串合法）；
+`reason` 可能是 `UNKNOWN_CONNECTION` / `CONNECTION_CLOSED` / `INVALID_MESSAGE` / `INVALID_BASE64` /
+`MESSAGE_TOO_LARGE` / `SEND_FAILED`。`wsCloseConnection` 的 `code` 默认 1000，允许
+`1000–1003`、`1007–1014`、`3000–4999`；`reason` 的 UTF-8 字节数 ≤ 123。
+
+## 12. 原生 WebSocket 路由（Android / iOS）
+
+原生 WS 路由写在 `NativeWsRoutes.java` / `NativeWsRoutes.swift`（和 HTTP 的 `NativeRoutes` 对称）。
+处理函数签名 `(WsRequest, WsConnection)`，**每条连接一个线程**，可以放心阻塞在 `conn.receive()` 上。
+
+### Android — `NativeWsRoutes.java`
+
+```java
+static void register(WsRouteRegistry registry) {
+    registry.addNative("chat.room", "/ws/chat/:room", "原生聊天室", (req, conn) -> {
+        String room = req.param("room");
+        conn.sendText("welcome to " + room + ", " + req.remoteAddress());
+        WsMessage message;
+        while ((message = conn.receive()) != null) {   // 阻塞读；连接关闭返回 null
+            if (message.isText()) {
+                conn.sendText(room + "> " + message.text());
+            } else {
+                conn.sendBinary(message.body());        // 二进制原样回显
+            }
+        }
+    });
+
+    // 整条连接交给 JS：之后派发 wsConnection / wsMessage / wsClose，用 wsSend / wsCloseConnection 收发
+    registry.addNative("mixed.ws", "/ws/mixed", "交回 JS", (req, conn) -> conn.forwardToJs());
+}
+```
+
+### iOS — `NativeWsRoutes.swift`
+
+```swift
+static func register(_ registry: WsRouteRegistry) throws {
+    _ = try registry.addNative(id: "chat.room", path: "/ws/chat/:room", detail: "原生聊天室") { req, conn in
+        let room = req.param("room") ?? ""
+        _ = conn.sendText("welcome to \(room), \(req.remoteAddress)")
+        while let message = conn.receive() {              // 阻塞读；连接关闭返回 nil
+            if message.isText {
+                _ = conn.sendText("\(room)> \(message.text ?? "")")
+            } else {
+                _ = conn.sendBinary(message.body)
+            }
+        }
+    }
+
+    _ = try registry.addNative(id: "mixed.ws", path: "/ws/mixed", detail: "交回 JS") { _, conn in
+        conn.forwardToJs()
+    }
+}
+```
+
+> - 原生路由**不能从 JS 删除**（`removeWsRoute` → `NATIVE_ROUTE`），只能 `setWsRouteEnabled` 开关；
+> - 处理函数返回时连接还开着 → 服务端自动 `close(1000, "handler returned")`；处理函数抛异常 → `close(1011)`；
+> - `conn.close(code, reason)`（Swift `conn.close(code:reason:)`）可主动关闭；`conn.sendText` / `sendBinary` 返回是否发送成功；
+> - 握手信息：`req.path` / `req.query` / `req.query("k")`（Swift `req.queryParam("k")`）/ `req.header("k")` /
+>   `req.headers` / `req.params`（`:param`）/ `req.remoteAddress` / `req.routeId` …；
+> - 内置示例路由（两端一致）：`ws.echo`（`/ws/echo`）、`ws.hello`（`/ws/hello/:name`）、
+>   `ws.info`（`/ws/info`）、`ws.js`（`/ws/js/*` 转交 JS）。
+
+## 13. 真机 UI 示例区 & 典型组合
+
+本仓库 App 的 `/local-server` 页面（`src/views/LocalServerPlayground.vue`，完整源码见 README 末尾）
+是一个可以直接在手机上点的示例：
+
+- 静态 / API / WebSocket **三张服务卡片**：端口、ACL（Origin 白名单 + token）、启动 / 停止；
+  顶部 chip 显示 `static:端口 · api:端口 · ws:端口`；「全部停止」一次停三个；
+- HTTP 路由表 + **WebSocket 路由表**：启用开关、删除 JS 路由、添加 JS 路由、统计列；
+- **WebSocket 连接 / 消息面板**：`wsConnection` / `wsMessage` / `wsClose` 事件列表；
+  点「用此连接」+ 输入文本 +「发送」→ `wsSend`；
+- 点 UI 的「启动」会注册两条 JS 示例路由：`ui-ws-echo`（`/ws/js/echo`，文本 / 二进制回显）和
+  `ui-ws-welcome`（连接即 `wsSend` 一条欢迎消息）；
+- 「自检」按钮 = 跑 `runLocalServerProbe()`（53 项；`VITE_AUTOTEST=1` 的 autotest 构建启动时自动跑）。
+
+```bash
+# UI 启动 WebSocket（默认 18092）后，电脑上直接试（UI 里没勾 token 时）：
+adb forward tcp:18092 tcp:18092
+npx wscat -c ws://127.0.0.1:18092/ws/js/echo
+# 勾了「要求 token」时用：ws://127.0.0.1:18092/ws/js/echo?access_token=demo-token
+```
+
+**典型组合**：静态服务从磁盘提供页面；页面（WebView / 局域网浏览器）用 `fetch` 调 API、用 `WebSocket` 建长连接。
+三个服务端口不同、可以分别启停；HTTP 与 WebSocket 的启停互不影响。

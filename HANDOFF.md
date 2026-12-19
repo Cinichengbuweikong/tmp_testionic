@@ -52,7 +52,9 @@ iOS CI run `50498241389`（commit `8db4016`）success（`LS_E2E|all checks passe
 - **文档**：README 顶部改为「三个服务」+ 20 方法 + 6 事件；模板段加 NativeWsRoutes；Quick start 加 WS；
   并发 / ACL / requestLog 措辞更新；新增「真机 UI 示例（LocalServerPlayground）」章节；验证状态补 UI 走查与探索测试；
   末尾「使用例」用新的 LocalServerPlayground.vue 重新生成（template+script，省略 style；24185 → 38366 字符）。
-  INTRO.md 全文同步（三个服务表、能力清单、30 秒上手加 WS、限制 / 安全默认 / UI 提及）。EXAMPLES.md 未改（仍是 HTTP 示例）。
+  INTRO.md 全文同步（三个服务表、能力清单、30 秒上手加 WS、限制 / 安全默认 / UI 提及）。
+  （2026-12-19 23:10 补：EXAMPLES.md 也同步了 WebSocket —— 新增第 11–13 节：JS 路由 / 事件、原生 WS 路由 Android/iOS、
+  真机 UI 示例与典型组合；第 7 节加 WS 统计片段；第 9 节排错表加 WS 行；第 10 节改模板提到 NativeWsRoutes。）
 - **未提交的临时文件**（都在 gitignored 的 `build/`）：`ui-ws-test.mjs` / `ui-ws-edge.mjs` / `ui-ws-auth.mjs` /
   `ui-hold.mjs` / `regen-readme-example.cjs` / `app-normal-ui.apk` / `ci-ios-job.log` / `ci-artifact.zip`。
 
