@@ -19,7 +19,16 @@ E_NO_JS_LISTENER(503) / 等）。WebSocket 路由 id 自动生成 `ws-N`。
 **测试（新增 `scripts/e2e-ws.mjs` 裸 socket 客户端 25 项；探针 33 → 53 项）**
 - Android 真机 `32e93a6d`：探针 **53/53**、HTTP E2E **50/50**、WS E2E **25/25**；
 - Android 模拟器 Pixel_6：探针 **53/53**、HTTP E2E **50/50**、WS E2E **25/25**；
-- iOS CI：待本轮 push 结果（见下）；
+- iOS CI：**run 50494400726（commit `455e936`）success**，`LS_E2E|all checks passed` + `LS_WS_E2E|all checks passed`；
+  期间修了 3 个 iOS 问题：
+  1) `WebSocketServer.swift` 少 `import Capacitor`（CAPLog 找不到，编译失败）→ `be2da3e`；
+  2) iOS CI 加了 WS E2E 步骤后只剩 `ws/close-handshake` 失败（24/25）：发送 close 帧的
+     completion 用 `[weak self]`，处理器线程 unregister 后 WsConnection 被提前释放，
+     `connection.cancel()` 永远没执行（连接泄漏）→ 改成强引用 self，并在 `finish()` 里统一
+     `server.unregister(self)`（也修了**握手被拒的连接从不释放连接表与信号量**的泄漏）→ `455e936`；
+  3) iOS close 帧后 FIN 的到达时序：`e2e-ws` 的 close-handshake 改成最多轮询 2 秒等 socket 关闭 → `ed8294c`；
+  - 相关 commit：`48d58e6`（功能）、`be2da3e`、`67bc418`（iOS workflow 增加 WS E2E 步骤与日志上载）、
+    `ed8294c`、`455e936`（最终绿）；
 - 真机测试中发现并修的 Android 问题：
   1) Linux 风格：另一线程 `socket.close()` 叫不醒阻塞在 `in.read()` 的 worker → `WsConnection.closeSocketQuietly()` 先 `shutdownInput()`；
   2) `stopWebSocketServer` 在主线程写 close 帧 → `NetworkOnMainThreadException` 被吞、连接关不掉 →
