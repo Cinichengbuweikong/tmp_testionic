@@ -1136,9 +1136,11 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 - ACL 只是"够用就好"的隔离，不是公网级鉴权（见 [ACL](#访问控制acl)）；
 - iOS 的 `rootDir` 必须在 App 沙盒内（Documents / Library / tmp）—— 系统本身就不允许读外面；
 - 静态服务会解析软链并检查是否仍在根目录内，指向外面的软链不会被服务；
-- 请求头 / 请求体 / 并发连接都有上限；
+- 请求头 / 请求体 / 并发连接都有上限；WebSocket 还有单条消息上限（`maxMessageBytes` 默认 32 MiB、硬上限 64 MiB）、
+  连接上限（`maxConnections` 默认 16、范围 1–64）与 20 秒握手超时；
 - **后台**：WebView 被挂起时 JS 处理器不会执行（转交 JS 的请求会超时）；原生路由不依赖 WebView，
-  但 iOS 上整个进程被挂起后端口也不可用。
+  但 iOS 上整个进程被挂起后端口也不可用。WebSocket 同理：WebView 挂起时转交 JS 的连接收不到
+  `wsMessage` / `wsClose` 事件（原生路由不依赖 WebView；事件恢复后会不会补发取决于 WebView 的 JS 引擎）。
 
 ## 验证状态与测试
 
@@ -1208,7 +1210,7 @@ node plugins/capacitor-local-server/scripts/e2e-ws.mjs
 | 需求 | 用哪个 |
 | --- | --- |
 | 选目录 / 读写文件 / 权限 | [`capacitor-native-files`](../capacitor-native-files/) |
-| 把目录通过 HTTP 暴露 / 写 API | **本插件** |
+| 把目录通过 HTTP 暴露 / 写 API / WebSocket 实时通信 | **本插件** |
 | 大文件高速上传下载（流式、不经桥） | [`capacitor-data-channel`](../capacitor-data-channel/) |
 | 在设备上跑 Linux / Python | [`capacitor-linux`](../capacitor-linux/) / [`capacitor-python`](../capacitor-python/) |
 
