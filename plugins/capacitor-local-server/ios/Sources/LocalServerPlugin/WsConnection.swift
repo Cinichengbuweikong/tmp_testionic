@@ -134,6 +134,8 @@ final class WsConnection {
         work?.cancel()
         connection.cancel()
         messageSemaphore.signal()
+        // 握手被拒 / 处理函数返回 / 对端关闭 都从这里统一释放连接表与信号量（幂等）。
+        server.unregister(self)
     }
 
     // MARK: - 接收
@@ -539,7 +541,9 @@ final class WsConnection {
         }
         setClosed(code: code, reason: reason)
         let frame = WsConnection.buildFrame(opcode: 0x8, payload: WsConnection.closePayload(code: code, reason: reason))
-        connection.send(content: frame, completion: .contentProcessed { [weak self] _ in self?.finish() })
+        // 强引用 self：处理器线程在收到关闭信号后可能立刻 unregister 并释放本对象，
+        // 如果 completion 只捕获 weak self，finish()/connection.cancel() 就永远不执行，连接会泄漏。
+        connection.send(content: frame, completion: .contentProcessed { _ in self.finish() })
         sendLock.unlock()
         messageSemaphore.signal()
     }
@@ -555,7 +559,7 @@ final class WsConnection {
     private func sendCloseAndFinish(payload: Data) {
         sendLock.lock()
         let frame = WsConnection.buildFrame(opcode: 0x8, payload: payload)
-        connection.send(content: frame, completion: .contentProcessed { [weak self] _ in self?.finish() })
+        connection.send(content: frame, completion: .contentProcessed { _ in self.finish() })
         sendLock.unlock()
         messageSemaphore.signal()
     }
