@@ -1,31 +1,38 @@
 # capacitor-local-server
 
-在设备上启动**两个独立的 HTTP 服务**，并把插件做成一个**可以继续扩展的模板**：
+在设备上启动**三个互相独立的本机服务**，并把插件做成一个**可以继续扩展的模板**：
 
 | 服务 | 启动方法 | 能力 |
 | --- | --- | --- |
 | **静态文件服务** | `startStaticServer` | 把设备上的**绝对路径目录**通过 HTTP 暴露（index / 目录列表 / SPA 回退 / Range） |
 | **API 服务** | `startApiServer` | **原生路由** + 把请求**转交给 WebView 里的 JS** 处理（base64 请求/响应体） |
+| **WebSocket 服务** | `startWebSocketServer` | RFC 6455 子集：**原生 WebSocket 路由** + 把连接**转交给 JS**（`wsConnection` / `wsMessage` / `wsClose`，`wsSend` / `wsCloseConnection`） |
 
-两个服务可以**分别启停、同时运行**（端口由调用方保证不同），默认只监听 `127.0.0.1`，
-都会**并发**处理多个请求，都能读请求头 / 写响应头。
+三个服务可以**分别启停、同时运行**（端口由调用方保证不同），默认只监听 `127.0.0.1`；
+HTTP 服务并发处理多个请求，WebSocket 支持多条并发连接 + 分片 / ping-pong / close。
+**HTTP（静态 / API）与 WebSocket 的启停互不影响。**
 
 > 📖 先看"这个插件能干什么、适不适合我"：[插件介绍（INTRO.md）](INTRO.md)
 > 🧩 可复制粘贴的完整代码：[使用示例（EXAMPLES.md）](EXAMPLES.md)
+> 🎛 真机上的 UI 示例区：[LocalServerPlayground.vue](../../src/views/LocalServerPlayground.vue)（见 [真机 UI 示例](#真机-ui-示例localserverplayground)）
 
-**对外 API**：11 个插件方法 + 3 个事件（见 [API 参考](#api-参考)）。
+**对外 API**：20 个插件方法 + 6 个事件（见 [API 参考](#api-参考)）。
 
 ## 这是一个"模板"插件
 
 本插件**不是**开箱即用的成品 API，而是给你/你的 AI 一个**已经跑通的骨架**：
 
-- **服务内核**（HTTP 解析、连接管理、CORS、ACL、日志、错误码）已经写好；
+- **服务内核**（HTTP 解析、WebSocket 帧协议、连接管理、CORS、ACL、日志、错误码）已经写好；
 - **静态服务**完整可用，传目录就能跑；
-- **API 路由**由你在原生侧继续添加 —— 入口文件：
+- **HTTP 路由**由你在原生侧继续添加 —— 入口文件：
   - Android：`android/src/main/java/capacitorlocalserver/NativeRoutes.java`
   - iOS：`ios/Sources/LocalServerPlugin/NativeRoutes.swift`
   - 两个文件里都有示例路由（原生直接响应 / 原生判断后转交 JS / 读请求头 + 写响应头）；
-- JS 侧可以启停服务、开关路由、动态增删**只转发给 JS** 的路由、查看路由表与统计。
+- **WebSocket 路由**同样由你在原生侧继续添加 —— 入口文件：
+  - Android：`android/src/main/java/capacitorlocalserver/NativeWsRoutes.java`
+  - iOS：`ios/Sources/LocalServerPlugin/NativeWsRoutes.swift`
+  - 示例路由：`ws.echo`（`/ws/echo` 回显）、`ws.hello`（`/ws/hello/:name`）、`ws.info`（`/ws/info`）、`ws.js`（`/ws/js/*` 转交 JS）；
+- JS 侧可以启停三个服务、开关路由、动态增删**只转发给 JS** 的路由、查看路由表与统计、收发 WebSocket 消息。
 
 ## 快速开始
 
@@ -91,7 +98,24 @@ await LocalServer.setRouteEnabled({ routeId: 'native.user', enabled: false });
 await LocalServer.addRoute({ id: 'ping', method: 'GET', path: '/api/js/ping' });
 await LocalServer.removeRoute({ routeId: 'ping' });
 
+// ---------------------------------------------------------------- WebSocket 服务
+await LocalServer.addListener('wsConnection', (conn) => console.log('ws connected', conn.connectionId));
+await LocalServer.addListener('wsMessage', async (msg) => {
+  if (msg.routeId !== 'ws.ui') return;
+  await LocalServer.wsSend(
+    msg.isBinary
+      ? { connectionId: msg.connectionId, bodyBase64: msg.bodyBase64 }  // 二进制原样回显
+      : { connectionId: msg.connectionId, text: `echo: ${msg.text}` },   // 文本回显
+  );
+});
+const ws = await LocalServer.startWebSocketServer({
+  port: 8082,
+  routes: [{ id: 'ws.ui', path: '/ws/js/echo' }],
+});
+console.log(ws.baseUrl); // ws://127.0.0.1:8082
+
 // ---------------------------------------------------------------- 停止
+await LocalServer.stopWebSocketServer();
 await LocalServer.stopApiServer();
 await LocalServer.stopStaticServer();
 ```
@@ -129,10 +153,13 @@ await LocalServer.stopStaticServer();
 
 ### 并发
 
-- **两个服务都支持并发处理多个请求**（不是一次只能处理一个）：
+- **静态 / API 服务都支持并发处理多个请求**（不是一次只能处理一个）：
   - Android：每个连接一个工作线程（`ThreadPoolExecutor`）+ 连接数信号量；
   - iOS：连接解析在串行队列，**处理函数派发到全局并发队列**（否则阻塞等 JS 会卡死其它请求）；
-- 并发上限 `maxConnections`（默认 **16**，范围 1–64），超出时新连接被直接关闭；
+- **WebSocket**：每条连接一个工作线程（Android）/ 一个全局队列 block（iOS），原生处理函数阻塞在 `receive()` 上；
+  同样有连接上限 `maxConnections`（默认 16，范围 1–64），超出时新连接直接关闭；
+  单条消息上限 `maxMessageBytes`（默认 32 MiB，`0` = 64 MiB 硬上限）；
+- HTTP 并发上限 `maxConnections`（默认 **16**，范围 1–64），超出时新连接被直接关闭；
 - **每个连接只处理一个请求**，响应完就关闭（`Connection: close`）。浏览器/curl 会开多个
   连接来并发请求，所以不影响正常使用；
 - **转交 JS 的请求会占用一个工作线程**等待回应（`pendingJsRequests` 会显示当前等待数），
@@ -639,8 +666,9 @@ _ = try registry.addNative(id: "ws.echo", path: "/ws/echo", detail: "文本 / �
 | `wsMessage` | `WsMessagePayload` | 转交给 JS 的 WebSocket 连接收到一条完整消息 |
 | `wsClose` | `WsClosePayload` | 转交给 JS 的 WebSocket 连接关闭（对端 / 服务端 / 停服务） |
 
-> `requestLog` 的"两个服务都有"指的是：**API 服务**（`server: 'api'`）和
-> **静态文件服务**（`server: 'static'`）都会发这个事件，用 `server` 字段区分。
+> `requestLog` **只有 HTTP 服务会派发**：**API 服务**（`server: 'api'`）和
+> **静态文件服务**（`server: 'static'`），用 `server` 字段区分。WebSocket 不发 `requestLog`，
+> 它的连接 / 消息 / 关闭用下面的 `wsConnection` / `wsMessage` / `wsClose` 事件。
 > 高频请求会产生大量事件 —— 生产环境建议不注册，或只在调试时注册。
 
 **`RequestLogEntry` 字段**：
@@ -726,7 +754,9 @@ curl -i -H "X-Client-Tag: abc" http://127.0.0.1:8081/api/js/headers
 它不是 OAuth / 用户体系，目的是挡住"同一台设备上的其它 App、或局域网里的浏览器随手访问"，
 **够用就好**，不要拿它当公网级鉴权。
 
-两个服务共用同一套 ACL（**在启动服务时传一次**）：
+三个服务共用同一套 ACL 类型（**各自在启动服务时传一次**）：静态 / API 的 `accessControl` 与
+WebSocket 的 `accessControl` 是同一套 Origin 白名单 + token 规则；WebSocket 握手时同样检查
+`Origin` 和 `Authorization` / `?access_token=`。
 
 ```ts
 interface AccessControlOptions {
@@ -1132,9 +1162,23 @@ Origin 白名单 / 预检（含自定义请求头回显）/ 405+Allow / 禁用�
 JS 转发（文本 / 二进制回显、连接即欢迎、服务端 close 4000、停服务时 1001 并拒绝新连接）；
 协议错误（未 mask 1002、超长 1009、非法 UTF-8 1007、非法 close code 1002）；4 并发连接。
 
+**真机 UI 走查**（2026-12-19 晚，普通构建，非 autotest）：在 `/local-server` 页面用 UI 启动 WebSocket（18092）→
+Node 客户端验证 UI 的 `ui-ws-echo` 文本 / 二进制回显、`ui-ws-welcome` 欢迎语、原生 `/ws/echo`；
+UI 的路由「启用/禁用 / 添加 / 删除」、token ACL（无 token → 拒绝、正确 token → 通过）、
+「用此连接」+ 发送框 `wsSend`、停止（客户端收到 1001 `server stopping`）逐项通过；
+「自检」按钮 53/53，之后页面监听恢复；「全部停止」→ 再用 UI 启动静态 / API / WebSocket → 宿主 curl / WS 客户端均正常。
+另外用 Node 内置 WebSocket 做的探索测试：空文本 / 空二进制 / 100 KB 二进制回显、无 code 的 close（1005）、
+带 reason 的 close、未知路由拒绝，全部通过（未做进探针计数）。
+注：普通页面的「自检」按钮会执行 `removeAllListeners()` 隔离页面 / 探针两套监听（详见下节）；
+要跑宿主 E2E 请用 **autotest 构建**（`VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=localserver`），探针会把服务留在 18090–18092。
+
 ```bash
 # 只测 JS 工具（不需要设备）
 cd plugins/capacitor-local-server && npm run selftest
+
+# 真机 autotest（App 启动后自动跑探针；三个服务留在 18090 / 18091 / 18092）
+VITE_AUTOTEST=1 VITE_AUTOTEST_ONLY=localserver npx vite build
+npx cap sync android && (cd android && ./gradlew assembleDebug)
 
 # 宿主侧 HTTP E2E（App 里的探针会先把服务留在 18090/18091）
 adb -s <serial> forward tcp:18090 tcp:18090
@@ -1168,6 +1212,36 @@ node plugins/capacitor-local-server/scripts/e2e-ws.mjs
 | 大文件高速上传下载（流式、不经桥） | [`capacitor-data-channel`](../capacitor-data-channel/) |
 | 在设备上跑 Linux / Python | [`capacitor-linux`](../capacitor-linux/) / [`capacitor-python`](../capacitor-python/) |
 
+## 真机 UI 示例（LocalServerPlayground）
+
+仓库 App 里的「本地服务实验台」页面（路由 `/local-server`，源码
+[`src/views/LocalServerPlayground.vue`](../../src/views/LocalServerPlayground.vue)，本节末尾有完整源码）
+是给真机用的 UI 示例区，完全用插件公开 API 实现：
+
+- **静态文件服务 / API 服务 / WebSocket 服务**三张卡片：端口、ACL（Origin 白名单、token）、启动 / 停止；
+  顶部状态条显示 `static:端口 · api:端口 · ws:端口`；「全部停止」会依次停掉三个服务（也可以单独停任一个）；
+- **路由表**（HTTP）与 **WebSocket 路由表**：启用开关、删除 JS 路由、动态添加 JS 路由；
+  WebSocket 路由表还显示连接数 / 活跃连接 / 消息数 / 失败数；
+- **WebSocket 连接 / 消息面板**：列出 `wsConnection` / `wsMessage` / `wsClose` 事件；
+  点事件上的「用此连接」把 connectionId 填进发送框，输入文本点「发送」→ `wsSend`；
+- **WebSocket 示例监听**（页面 mounted 时注册 `wsConnection` / `wsMessage` / `wsClose`）：
+  点「启动」会带两条 JS 路由：
+  - `ui-ws-echo` → `/ws/js/echo`：文本原样回显、二进制用 `bodyBase64` 原样回显；
+  - `ui-ws-welcome` → `/ws/js/welcome`：连接建立时主动 `wsSend` 一条 `welcome, <对端地址>`；
+  电脑上 `adb forward tcp:18092 tcp:18092` 后
+  `npx wscat -c 'ws://127.0.0.1:18092/ws/js/echo?access_token=demo-token'`
+  （UI 里勾了「要求 token」时）就能玩；原生示例路由 `/ws/echo`、`/ws/hello/:name`、`/ws/info` 也在，不经过 JS；
+- **「自检」按钮**：跑一遍 `runLocalServerProbe()`（同 autotest 的 53 项探针），报告显示在页面顶部（逐项 ✓/✗）；
+  - **普通页面**：跑之前会 `removeAllListeners()` 暂时清掉页面自己的监听，跑完再重新注册
+    （否则页面 router 和探针 router 会同时回同一条 `/api/js/hello`，宿主 E2E 的并发一致性检查会看到两种响应体）；
+    探针启动的服务与配置会保留，想回 UI 自己的端口 / ACL / 路由：先「全部停止」再重新「启动」；
+  - **autotest 页面**（`VITE_AUTOTEST=1`）：只跑探针、**不动**监听 —— 探针留下静态 18090 / API 18091 / WS 18092 给宿主 E2E；
+- 静态服务的「启动」会先用 `capacitor-native-files` 往 App 文档目录写 4 个示例文件（index.html / hello.txt / sub/index.html / data.json）；
+- UI 里的 WebSocket 消息上限默认填 **256 KB**（示例值，保持手机内存友好）；插件 API 自己的默认 `maxMessageBytes` 是 32 MiB。
+
+> UI 是示例不是生产前端：只做了本地回环演示必需的控件；错误码、二进制 `wsSend` 等完整能力看上面的 API 章节。
+> 页面完整源码见下节（`<style>` 省略）；在本仓库 App 里打开「Local Server」入口即可真机试用。
+
 ## 使用例
 
 ```vue
@@ -1177,10 +1251,12 @@ node plugins/capacitor-local-server/scripts/e2e-ws.mjs
       <h1>本地服务实验台</h1>
       <router-link class="navlink" to="/">← 首页</router-link>
       <router-link class="navlink" to="/plugin-test">插件测试</router-link>
-      <span class="chip" :class="staticInfo.running || apiInfo.running ? 'ok' : ''">
+      <span class="chip" :class="staticInfo.running || apiInfo.running || wsInfo.running ? 'ok' : ''">
         {{ staticInfo.running ? 'static:' + staticInfo.port : 'static:off' }}
         ·
         {{ apiInfo.running ? 'api:' + apiInfo.port : 'api:off' }}
+        ·
+        {{ wsInfo.running ? 'ws:' + wsInfo.port : 'ws:off' }}
       </span>
       <span class="meta">{{ platform }}</span>
       <span class="spacer" />
@@ -1302,6 +1378,51 @@ node plugins/capacitor-local-server/scripts/e2e-ws.mjs
         </section>
       </div>
 
+      <!-- ------------------------------------------------ WebSocket 服务 -->
+      <section class="card">
+        <div class="card-head">
+          <strong>WebSocket 服务</strong>
+          <span class="chip" :class="wsInfo.running ? 'ok' : ''">{{ wsInfo.running ? 'running' : 'stopped' }}</span>
+          <span class="spacer" />
+          <span class="meta">连接 {{ wsInfo.activeConnections }}/{{ wsInfo.connections }} · 消息 {{ wsInfo.messagesReceived }}/{{ wsInfo.messagesSent }}</span>
+        </div>
+        <div class="row">
+          <label class="field small">
+            <span>端口</span>
+            <input v-model.number="wsForm.port" class="input" type="number" min="0" max="65535" />
+          </label>
+          <label class="field small">
+            <span>消息上限 (KB)</span>
+            <input v-model.number="wsForm.maxMessageKb" class="input" type="number" min="1" />
+          </label>
+        </div>
+        <div class="row">
+          <label class="check"><input v-model="wsForm.requireToken" type="checkbox" /> 要求 token</label>
+          <label class="field grow">
+            <span>token（逗号分隔）</span>
+            <input v-model="wsForm.tokens" class="input mono" :disabled="!wsForm.requireToken" />
+          </label>
+        </div>
+        <label class="field">
+          <span>只允许这些 Origin（逗号分隔；留空 = 允许所有）</span>
+          <input v-model="wsForm.origins" class="input mono" placeholder="http://localhost" />
+        </label>
+        <div class="actions">
+          <button class="btn primary" :disabled="wsBusy" @click="startWs">启动</button>
+          <button class="btn" :disabled="wsBusy" @click="stopWs">停止</button>
+        </div>
+        <dl class="info">
+          <div><dt>baseUrl</dt><dd class="mono">{{ wsInfo.baseUrl || '—' }} <a v-if="wsInfo.baseUrl" href="#" @click.prevent="copy(wsInfo.baseUrl)">复制</a></dd></div>
+          <div><dt>路由 启用/总</dt><dd>{{ wsInfo.enabledRouteCount }} / {{ wsInfo.routeCount }}（原生 {{ wsInfo.nativeRouteCount }} · JS {{ wsInfo.jsRouteCount }}）</dd></div>
+          <div><dt>ACL</dt><dd>{{ wsInfo.accessControl && wsInfo.accessControl.requireToken ? 'token' : 'open' }} · {{ (wsInfo.accessControl && wsInfo.accessControl.allowedOrigins || []).join(',') || 'any origin' }}</dd></div>
+        </dl>
+        <p class="hint">
+          启动后默认注册两条 JS 路由：<code>/ws/js/echo</code>（文本 / 二进制回显）与 <code>/ws/js/welcome</code>（连接即发送欢迎）。
+          电脑试用：<code>adb forward tcp:{{ wsInfo.port || 18092 }} tcp:{{ wsInfo.port || 18092 }}</code>，
+          然后 <code>npx wscat -c ws://127.0.0.1:{{ wsInfo.port || 18092 }}/ws/js/echo?access_token={{ wsForm.tokens || 'demo-token' }}</code>。
+        </p>
+      </section>
+
       <!-- ------------------------------------------------ 路由表 -->
       <section class="card">
         <div class="card-head">
@@ -1346,6 +1467,51 @@ node plugins/capacitor-local-server/scripts/e2e-ws.mjs
         <p class="hint">
           原生路由（source=native）写在 <code>NativeRoutes.java</code> / <code>NativeRoutes.swift</code>，
           JS 侧只能开关、不能删除；JS 路由在停服后会被移除。
+        </p>
+      </section>
+
+      <!-- ------------------------------------------------ WebSocket 路由表 -->
+      <section class="card">
+        <div class="card-head">
+          <strong>WebSocket 路由（{{ wsRoutes.length }}）</strong>
+          <span class="spacer" />
+          <button class="btn" @click="refreshWsRoutes">刷新</button>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>id</th><th>路径</th><th>来源</th><th>启用</th><th>连接</th><th>活跃</th><th>消息</th><th>失败</th><th />
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="route in wsRoutes" :key="route.id">
+                <td class="mono">{{ route.id }}</td>
+                <td class="mono">{{ route.path }}</td>
+                <td><span class="tag" :class="route.source">{{ route.source }}</span></td>
+                <td>
+                  <input type="checkbox" :checked="route.enabled" @change="toggleWsRoute(route, $event.target.checked)" />
+                </td>
+                <td>{{ route.connections }}</td>
+                <td>{{ route.activeConnections }}</td>
+                <td>{{ route.messagesReceived }}</td>
+                <td>{{ route.failures }}</td>
+                <td>
+                  <button v-if="route.source === 'js'" class="link danger" @click="deleteWsRoute(route)">删除</button>
+                  <span v-else class="meta">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="row add">
+          <input v-model="wsAddForm.path" class="input mono grow" placeholder="/ws/js/my-route（支持 :param 与结尾 *）" />
+          <input v-model="wsAddForm.id" class="input mono" placeholder="id（可留空）" />
+          <button class="btn" :disabled="!wsInfo.running" @click="addWsRoute">添加 JS 路由</button>
+        </div>
+        <p class="hint">
+          原生 WebSocket 路由写在 <code>NativeWsRoutes.java</code> / <code>NativeWsRoutes.swift</code>（<code>ws.echo</code>、<code>ws.hello/:name</code>、<code>ws.info</code>、<code>ws.js/*</code>）。
+          JS 路由在停服后会被移除；原生路由只能开关、不能删除。
         </p>
       </section>
 
@@ -1398,6 +1564,36 @@ node plugins/capacitor-local-server/scripts/e2e-ws.mjs
           </p>
         </section>
       </div>
+
+      <!-- ------------------------------------------------ WebSocket 连接 / 消息 -->
+      <section class="card">
+        <div class="card-head">
+          <strong>WebSocket 连接 / 消息（{{ wsEvents.length }}）</strong>
+          <span class="chip" :class="wsHandlerReady ? 'ok' : ''">{{ wsHandlerReady ? 'listening' : 'off' }}</span>
+          <span class="spacer" />
+          <button class="btn" @click="wsEvents = []">清空</button>
+        </div>
+        <ul class="logs">
+          <li v-for="(item, index) in wsEvents.slice().reverse()" :key="index">
+            <span class="tag" :class="item.kind === 'open' ? 'js' : (item.kind === 'close' ? 'fail' : 'ok')">{{ item.kind }}</span>
+            <span class="mono">{{ item.connectionId }}</span>
+            <span class="meta">{{ item.routeId }}</span>
+            <span class="mono">{{ item.text }}</span>
+            <span class="spacer" />
+            <button class="link" @click="useConnection(item.connectionId)">用此连接</button>
+          </li>
+          <li v-if="!wsEvents.length" class="meta empty">还没有 WebSocket 事件（用 wscat 连一条 /ws/js/echo 试试）</li>
+        </ul>
+        <div class="row add">
+          <input v-model="wsSay.connectionId" class="input mono grow" placeholder="connectionId（点上面「用此连接」自动填入）" />
+          <input v-model="wsSay.text" class="input mono grow" placeholder="要发送的文本" />
+          <button class="btn" :disabled="!wsSay.connectionId" @click="sendWsText">发送</button>
+        </div>
+        <p class="hint">
+          本页注册了 <code>wsConnection</code> / <code>wsMessage</code> / <code>wsClose</code> 监听：<code>ui-ws-echo</code> 路由把收到的消息原样发回，
+          <code>ui-ws-welcome</code> 在连接建立时主动发一条欢迎消息。原生示例路由（<code>/ws/echo</code> 等）不经过 JS。
+        </p>
+      </section>
 
       <section class="card">
         <div class="card-head"><strong>怎么用</strong></div>
@@ -1466,6 +1662,25 @@ function emptyApiInfo() {
   };
 }
 
+function emptyWsInfo() {
+  return {
+    running: false,
+    port: 0,
+    baseUrl: '',
+    routeCount: 0,
+    enabledRouteCount: 0,
+    nativeRouteCount: 0,
+    jsRouteCount: 0,
+    connections: 0,
+    activeConnections: 0,
+    messagesReceived: 0,
+    messagesSent: 0,
+    maxMessageBytes: 0,
+    maxConnections: 0,
+    accessControl: { allowedOrigins: [], requireToken: false, tokenCount: 0 },
+  };
+}
+
 export default {
   name: 'LocalServerPlayground',
   data() {
@@ -1473,14 +1688,19 @@ export default {
       platform: Capacitor.getPlatform(),
       staticInfo: emptyStaticInfo(),
       apiInfo: emptyApiInfo(),
+      wsInfo: emptyWsInfo(),
       routes: [],
+      wsRoutes: [],
       logs: [],
       forwarded: [],
+      wsEvents: [],
       handled: 0,
       handlerReady: false,
+      wsHandlerReady: false,
       methods: METHODS,
       staticBusy: false,
       apiBusy: false,
+      wsBusy: false,
       selftestRunning: false,
       report: null,
       toast: '',
@@ -1502,6 +1722,15 @@ export default {
         origins: 'http://localhost',
       },
       addForm: { method: 'GET', path: '', id: '' },
+      wsForm: {
+        port: 18092,
+        maxMessageKb: 256,
+        requireToken: false,
+        tokens: 'demo-token',
+        origins: 'http://localhost',
+      },
+      wsAddForm: { path: '', id: '' },
+      wsSay: { connectionId: '', text: 'hello websocket from UI' },
       handles: [],
       router: null,
       toastTimer: null,
@@ -1525,20 +1754,7 @@ export default {
       await this.runSelfTest();
       return;
     }
-    await this.registerJsHandler();
-    this.handles.push(
-      await LocalServer.addListener('requestLog', (entry) => {
-        this.logs.push(entry);
-        if (this.logs.length > 200) this.logs.splice(0, this.logs.length - 200);
-        this.loadInfo();
-      }),
-    );
-    this.handles.push(
-      await LocalServer.addListener('stateChanged', (state) => {
-        if (state.staticServer) this.staticInfo = state.staticServer;
-        if (state.apiServer) this.apiInfo = state.apiServer;
-      }),
-    );
+    await this.registerListeners();
   },
   beforeDestroy() {
     this.handles.forEach((handle) => {
@@ -1563,6 +1779,7 @@ export default {
       try {
         this.staticInfo = await LocalServer.getStaticServerInfo();
         this.apiInfo = await LocalServer.getApiServerInfo();
+        this.wsInfo = await LocalServer.getWebSocketServerInfo();
       } catch (error) {
         this.notify(String((error && error.message) || error), 'fail');
       }
@@ -1570,11 +1787,20 @@ export default {
     async refreshAll() {
       await this.loadInfo();
       await this.refreshRoutes();
+      await this.refreshWsRoutes();
     },
     async refreshRoutes() {
       try {
         const result = await LocalServer.listRoutes();
         this.routes = result.routes;
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async refreshWsRoutes() {
+      try {
+        const result = await LocalServer.listWsRoutes();
+        this.wsRoutes = result.routes;
       } catch (error) {
         this.notify(String((error && error.message) || error), 'fail');
       }
@@ -1674,12 +1900,89 @@ export default {
         this.apiBusy = false;
       }
     },
+    async startWs() {
+      this.wsBusy = true;
+      try {
+        const info = await LocalServer.startWebSocketServer({
+          port: Number(this.wsForm.port) || 0,
+          maxMessageBytes: Math.max(1, Number(this.wsForm.maxMessageKb) || 256) * 1024,
+          accessControl: {
+            allowedOrigins: splitList(this.wsForm.origins),
+            requireToken: this.wsForm.requireToken,
+            tokens: splitList(this.wsForm.tokens),
+          },
+          routes: [
+            { id: 'ui-ws-echo', path: '/ws/js/echo', description: 'UI 示例：文本 / 二进制回显' },
+            { id: 'ui-ws-welcome', path: '/ws/js/welcome', description: 'UI 示例：连接即欢迎' },
+          ],
+        });
+        this.wsInfo = info;
+        this.notify(`WebSocket 服务已启动：${info.baseUrl}`, 'ok');
+        await this.refreshAll();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      } finally {
+        this.wsBusy = false;
+      }
+    },
+    async stopWs() {
+      this.wsBusy = true;
+      try {
+        this.wsInfo = await LocalServer.stopWebSocketServer();
+        this.notify('WebSocket 服务已停止', 'ok');
+        await this.refreshAll();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      } finally {
+        this.wsBusy = false;
+      }
+    },
+    async toggleWsRoute(route, enabled) {
+      try {
+        await LocalServer.setWsRouteEnabled({ routeId: route.id, enabled });
+        await this.refreshWsRoutes();
+        await this.loadInfo();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async deleteWsRoute(route) {
+      try {
+        const result = await LocalServer.removeWsRoute({ routeId: route.id });
+        this.notify(result.removed ? `已删除 ${route.id}` : `未删除：${result.reason}`, result.removed ? 'ok' : 'fail');
+        await this.refreshWsRoutes();
+        await this.loadInfo();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
+    async addWsRoute() {
+      const path = this.wsAddForm.path.trim();
+      if (!path) {
+        this.notify('WebSocket 路由路径不能为空', 'fail');
+        return;
+      }
+      try {
+        const route = await LocalServer.addWsRoute({
+          id: this.wsAddForm.id.trim() || undefined,
+          path,
+        });
+        this.wsAddForm.path = '';
+        this.wsAddForm.id = '';
+        this.notify(`已添加 ${route.id} → ${route.path}`, 'ok');
+        await this.refreshWsRoutes();
+        await this.loadInfo();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
     async stopAll() {
       try {
+        await LocalServer.stopWebSocketServer();
         await LocalServer.stopApiServer();
         await LocalServer.stopStaticServer();
         await this.refreshAll();
-        this.notify('两个服务都已停止', 'ok');
+        this.notify('全部服务都已停止', 'ok');
       } catch (error) {
         this.notify(String((error && error.message) || error), 'fail');
       }
@@ -1720,6 +2023,24 @@ export default {
       } catch (error) {
         this.notify(String((error && error.message) || error), 'fail');
       }
+    },
+    async registerListeners() {
+      await this.registerJsHandler();
+      await this.registerWsHandler();
+      this.handles.push(
+        await LocalServer.addListener('requestLog', (entry) => {
+          this.logs.push(entry);
+          if (this.logs.length > 200) this.logs.splice(0, this.logs.length - 200);
+          this.loadInfo();
+        }),
+      );
+      this.handles.push(
+        await LocalServer.addListener('stateChanged', (state) => {
+          if (state.staticServer) this.staticInfo = state.staticServer;
+          if (state.apiServer) this.apiInfo = state.apiServer;
+          this.wsInfo = state.webSocketServer || emptyWsInfo();
+        }),
+      );
     },
     async registerJsHandler() {
       this.router = createJsRouter({
@@ -1765,13 +2086,104 @@ export default {
       );
       this.handlerReady = true;
     },
+    async registerWsHandler() {
+      this.handles.push(
+        await LocalServer.addListener('wsConnection', async (conn) => {
+          this.pushWsEvent({ kind: 'open', connectionId: conn.connectionId, routeId: conn.routeId, text: conn.path });
+          try {
+            if (conn.routeId === 'ui-ws-welcome') {
+              await LocalServer.wsSend({ connectionId: conn.connectionId, text: `welcome, ${conn.remoteAddress || 'client'}` });
+            }
+          } catch (error) {
+            this.notify(`WS 欢迎消息发送失败：${String((error && error.message) || error)}`, 'fail');
+          }
+        }),
+      );
+      this.handles.push(
+        await LocalServer.addListener('wsMessage', async (msg) => {
+          const preview = msg.isBinary ? `[binary ${msg.bodyBytes} B]` : msg.text;
+          this.pushWsEvent({ kind: 'message', connectionId: msg.connectionId, routeId: msg.routeId, text: preview });
+          try {
+            if (msg.routeId === 'ui-ws-echo') {
+              if (msg.isBinary) {
+                await LocalServer.wsSend({ connectionId: msg.connectionId, bodyBase64: msg.bodyBase64 });
+              } else {
+                await LocalServer.wsSend({ connectionId: msg.connectionId, text: msg.text });
+              }
+            }
+          } catch (error) {
+            this.notify(`WS 回显失败：${String((error && error.message) || error)}`, 'fail');
+          }
+        }),
+      );
+      this.handles.push(
+        await LocalServer.addListener('wsClose', (info) => {
+          this.pushWsEvent({
+            kind: 'close',
+            connectionId: info.connectionId,
+            routeId: info.routeId,
+            text: `code ${info.code}${info.reason ? ' · ' + info.reason : ''}`,
+          });
+        }),
+      );
+      this.wsHandlerReady = true;
+    },
+    pushWsEvent(entry) {
+      this.wsEvents.push({ ...entry, at: Date.now() });
+      if (this.wsEvents.length > 100) this.wsEvents.splice(0, this.wsEvents.length - 100);
+      this.loadWsInfo();
+    },
+    async loadWsInfo() {
+      try {
+        this.wsInfo = await LocalServer.getWebSocketServerInfo();
+      } catch (error) {
+        // 忽略（事件期间拿状态失败不弹 toast）
+      }
+    },
+    useConnection(connectionId) {
+      this.wsSay.connectionId = connectionId;
+    },
+    async sendWsText() {
+      const connectionId = String(this.wsSay.connectionId || '').trim();
+      if (!connectionId) {
+        this.notify('先填 connectionId（点上面的「用此连接」）', 'fail');
+        return;
+      }
+      try {
+        const result = await LocalServer.wsSend({ connectionId, text: this.wsSay.text });
+        if (result.ok) {
+          this.notify('已发送', 'ok');
+          this.wsSay.text = '';
+        } else {
+          this.notify(`发送失败：${result.reason || 'UNKNOWN'}`, 'fail');
+        }
+        await this.loadWsInfo();
+      } catch (error) {
+        this.notify(String((error && error.message) || error), 'fail');
+      }
+    },
     async runSelfTest() {
       this.selftestRunning = true;
       try {
+        if (!this.autotest) {
+          // 探针会注册自己的 listener（同一路径的 JS 响应）。先把页面的 listener 清掉，
+          // 免得两个 router 同时响应同一条请求（宿主 E2E 的并发检查会看到不同的响应体）。
+          await LocalServer.removeAllListeners();
+          this.handles = [];
+          this.handlerReady = false;
+          this.wsHandlerReady = false;
+        }
         const probe = await runLocalServerProbe();
         this.report = probe;
         window.__LOCAL_SERVER_SELFTEST = probe;
         this.notify(probe.ok ? '自检通过' : '自检失败，详见报告', probe.ok ? 'ok' : 'fail');
+        if (!this.autotest) {
+          // 普通页面：自检完把探针留下的 listener 清掉、接回页面自己的监听（探针启动的服务保持运行）。
+          // 自动测试模式不能清 —— 宿主 E2E 还要靠探针的 listener 继续响应。
+          await LocalServer.removeAllListeners();
+          this.handles = [];
+          await this.registerListeners();
+        }
         await this.refreshAll();
       } catch (error) {
         this.notify(String((error && error.message) || error), 'fail');

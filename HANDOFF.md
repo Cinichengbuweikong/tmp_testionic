@@ -1,5 +1,36 @@
 # HANDOFF（最新交接，2026-12-13 21:00 CST）
 
+## 2026-12-19 晚：真机 UI 示例区 + 测试视角回归 + README / INTRO 刷新
+
+- **`src/views/LocalServerPlayground.vue`**（真机 `/local-server` 页面）新增 WebSocket 区：
+  - 服务卡片：端口（默认 18092）/ 消息上限（默认 256 KB 示例值）/ token / Origin、启动 / 停止、
+    ACL 与统计、`wsInfo`；顶部 chip 增加 `ws:端口`；「全部停止」依次停 ws / api / static；
+  - WebSocket 路由表：启用开关、删除 JS 路由、添加 JS 路由、连接 / 活跃 / 消息 / 失败列；
+  - 连接 / 消息面板：`wsConnection` / `wsMessage` / `wsClose` 事件列表、「用此连接」+ 文本输入框 +「发送」(`wsSend`)；
+  - 页面监听会处理两个 UI 路由：`ui-ws-echo`（`/ws/js/echo`，文本 / 二进制回显）、`ui-ws-welcome`（连接即 `wsSend` 欢迎）；
+  - 监听注册重构为 `registerListeners()`（`registerJsHandler` + `registerWsHandler` + requestLog + stateChanged），mounted 调用。
+- **测试视角回归中发现的页面 bug（已修）**：普通页面点「自检」时，页面自己的 requestReceived router 与探针的 router
+  同时响应 `/api/js/hello` → 宿主 `e2e-http` 的 `api/concurrent-8` 失败（49/50：8 个响应体不同）。
+  **修复**：`runSelfTest()` 在普通页面先 `LocalServer.removeAllListeners()` 清掉页面监听 → 跑探针 →
+  再 `removeAllListeners()` → `registerListeners()` 接回页面监听（探针启动的服务保留；自检后想用回 UI 端口 / ACL 要先停止再启动）；
+  **autotest 模式（`this.autotest`）不动监听**，探针监听仍留给宿主 E2E（CI 逻辑不变）。
+- **真机验证（普通 APK，`build/app-normal-ui.apk`）**：
+  - UI 启动 WebSocket → Node 内置 WebSocket 客户端：`ui-ws-echo` 文本 / 二进制回显、`ui-ws-welcome`、原生 `/ws/echo` 4/4 通过；
+  - UI 路由 启用/禁用、`addWsRoute` / `deleteWsRoute`（`ui-temp`）通过；「用此连接」+ 发送框 `wsSend` 客户端收到；
+  - UI 设 `requireToken` → 无 token / 错 token 被拒、正确 token 通过；禁用 `ui-ws-echo` 后带 token 也被拒，启用后恢复；
+  - UI 停止：客户端收到 close 1001 "server stopping"、新连接被拒；随后 UI 启动 static / api / ws（`stopAll` 后重新启动）宿主 curl/WS 正常；
+  - UI「自检」按钮：53/53，之后 `handlerReady=true` / `wsHandlerReady=true` / 6 个 handle 恢复；
+  - 探索测试（Node 内置 WebSocket）：空文本、空二进制、100 KB 二进制回显、无 code close → 1005、带 reason close、未知路由拒绝，6/6 通过；
+  - 重新装 **autotest** APK 再跑：探针 **53/53**、HTTP E2E **50/50**、WS E2E **25/25**（Android 真机 `32e93a6d`）。iOS CI 未改原生 Swift，无需重跑。
+- **文档**：README 顶部改为「三个服务」+ 20 方法 + 6 事件；模板段加 NativeWsRoutes；Quick start 加 WS；
+  并发 / ACL / requestLog 措辞更新；新增「真机 UI 示例（LocalServerPlayground）」章节；验证状态补 UI 走查与探索测试；
+  末尾「使用例」用新的 LocalServerPlayground.vue 重新生成（template+script，省略 style；24185 → 38366 字符）。
+  INTRO.md 全文同步（三个服务表、能力清单、30 秒上手加 WS、限制 / 安全默认 / UI 提及）。EXAMPLES.md 未改（仍是 HTTP 示例）。
+- **未提交的临时文件**（都在 gitignored 的 `build/`）：`ui-ws-test.mjs` / `ui-ws-edge.mjs` / `ui-ws-auth.mjs` /
+  `ui-hold.mjs` / `regen-readme-example.cjs` / `app-normal-ui.apk` / `ci-ios-job.log` / `ci-artifact.zip`。
+
+---
+
 ## 2026-12-19：capacitor-local-server 新增 WebSocket Server（Android + iOS + TS）
 
 **新增 API（9 个方法，TS/Java/Swift 20/20/20 对齐）**：
