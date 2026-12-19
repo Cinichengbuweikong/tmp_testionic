@@ -2,18 +2,30 @@ import { WebPlugin } from '@capacitor/core';
 
 import type {
   AddRouteOptions,
+  AddWsRouteOptions,
   ApiServerInfo,
   ListRoutesResult,
+  ListWsRoutesResult,
   LocalServerPlugin,
   RemoveRouteOptions,
   RemoveRouteResult,
+  RemoveWsRouteOptions,
+  RemoveWsRouteResult,
   RespondToRequestOptions,
   RespondToRequestResult,
   RouteInfo,
   SetRouteEnabledOptions,
+  SetWsRouteEnabledOptions,
   StartApiServerOptions,
   StartStaticServerOptions,
+  StartWebSocketServerOptions,
   StaticServerInfo,
+  WebSocketServerInfo,
+  WsCloseConnectionOptions,
+  WsCloseConnectionResult,
+  WsRouteInfo,
+  WsSendOptions,
+  WsSendResult,
 } from './definitions';
 
 const UNAVAILABLE = 'LocalServer requires a native platform (Android/iOS): browsers cannot listen on a port';
@@ -66,6 +78,42 @@ export class LocalServerWeb extends WebPlugin implements LocalServerPlugin {
   }
 
   async respondToRequest(_options: RespondToRequestOptions): Promise<RespondToRequestResult> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async startWebSocketServer(_options?: StartWebSocketServerOptions): Promise<WebSocketServerInfo> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async stopWebSocketServer(): Promise<WebSocketServerInfo> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async getWebSocketServerInfo(): Promise<WebSocketServerInfo> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async listWsRoutes(): Promise<ListWsRoutesResult> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async setWsRouteEnabled(_options: SetWsRouteEnabledOptions): Promise<WsRouteInfo> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async addWsRoute(_options: AddWsRouteOptions): Promise<WsRouteInfo> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async removeWsRoute(_options: RemoveWsRouteOptions): Promise<RemoveWsRouteResult> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async wsSend(_options: WsSendOptions): Promise<WsSendResult> {
+    throw this.unavailable(UNAVAILABLE);
+  }
+
+  async wsCloseConnection(_options: WsCloseConnectionOptions): Promise<WsCloseConnectionResult> {
     throw this.unavailable(UNAVAILABLE);
   }
 }

@@ -108,7 +108,12 @@ final class AccessControl {
     }
 
     func check(_ request: HttpRequest) -> Decision {
-        let origin = request.header("origin")
+        return check(headers: request.headers, query: request.query)
+    }
+
+    /// WebSocket 握手等"没有 HttpRequest"的场景：headers 键必须小写，query 已解码。
+    func check(headers: [String: String], query: [String: String]) -> Decision {
+        let origin = headers["origin"]
         if let origin = origin, !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if !isOriginAllowed(origin) {
                 return .originDenied
@@ -116,7 +121,7 @@ final class AccessControl {
         } else if !allowMissingOrigin {
             return .originDenied
         }
-        if requireToken && !hasValidToken(request) {
+        if requireToken && !hasValidToken(headers: headers, query: query) {
             return .tokenDenied
         }
         return .allow
@@ -141,12 +146,12 @@ final class AccessControl {
         return isOriginAllowed(origin) ? origin : nil
     }
 
-    private func hasValidToken(_ request: HttpRequest) -> Bool {
-        if let fromHeader = request.header(tokenHeader), matchesToken(stripScheme(fromHeader)) {
+    private func hasValidToken(headers: [String: String], query: [String: String]) -> Bool {
+        if let fromHeader = headers[tokenHeader], matchesToken(stripScheme(fromHeader)) {
             return true
         }
         if !tokenQueryParam.isEmpty {
-            if let fromQuery = request.queryValue(tokenQueryParam)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            if let fromQuery = query[tokenQueryParam]?.trimmingCharacters(in: .whitespacesAndNewlines),
                matchesToken(fromQuery) {
                 return true
             }

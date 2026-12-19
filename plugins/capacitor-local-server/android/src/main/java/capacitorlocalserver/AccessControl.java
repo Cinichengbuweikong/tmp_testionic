@@ -122,7 +122,12 @@ final class AccessControl {
     }
 
     Decision check(HttpRequest request) {
-        String origin = request.header("origin");
+        return check(request.headers, request.query);
+    }
+
+    /** WebSocket 握手等"没有 HttpRequest"的场景：headers 键必须小写，query 已解码。 */
+    Decision check(java.util.Map<String, String> headers, java.util.Map<String, String> query) {
+        String origin = headers.get("origin");
         if (origin != null && !origin.trim().isEmpty()) {
             if (!isOriginAllowed(origin)) {
                 return Decision.ORIGIN_DENIED;
@@ -130,7 +135,7 @@ final class AccessControl {
         } else if (!allowMissingOrigin) {
             return Decision.ORIGIN_DENIED;
         }
-        if (requireToken && !hasValidToken(request)) {
+        if (requireToken && !hasValidToken(headers, query)) {
             return Decision.TOKEN_DENIED;
         }
         return Decision.ALLOW;
@@ -155,13 +160,13 @@ final class AccessControl {
         return isOriginAllowed(origin) ? origin.trim() : null;
     }
 
-    private boolean hasValidToken(HttpRequest request) {
-        String fromHeader = request.header(tokenHeader);
+    private boolean hasValidToken(java.util.Map<String, String> headers, java.util.Map<String, String> query) {
+        String fromHeader = headers.get(tokenHeader);
         if (fromHeader != null && matchesToken(stripScheme(fromHeader))) {
             return true;
         }
         if (!tokenQueryParam.isEmpty()) {
-            String fromQuery = request.query(tokenQueryParam);
+            String fromQuery = query.get(tokenQueryParam);
             if (fromQuery != null && matchesToken(fromQuery.trim())) {
                 return true;
             }

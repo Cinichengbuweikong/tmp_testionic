@@ -49,13 +49,17 @@ import java.util.Map;
  * - `respondToRequest` 在 Capacitor 插件线程，只做一次计数信号唤醒。
  */
 @CapacitorPlugin(name = "LocalServer")
-public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, ApiServer.Observer, StaticFileServer.Observer {
+public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, ApiServer.Observer, StaticFileServer.Observer,
+    WebSocketServer.JsBridge, WebSocketServer.Observer {
 
     private static final String TAG = "LocalServer";
 
     private static final String EVENT_REQUEST = "requestReceived";
     private static final String EVENT_LOG = "requestLog";
     private static final String EVENT_STATE = "stateChanged";
+    private static final String EVENT_WS_CONNECTION = "wsConnection";
+    private static final String EVENT_WS_MESSAGE = "wsMessage";
+    private static final String EVENT_WS_CLOSE = "wsClose";
 
     private static final String DEFAULT_HOST = "127.0.0.1";
     private static final int DEFAULT_MAX_CONNECTIONS = 16;
@@ -64,9 +68,11 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
 
     private final RouteRegistry routes = new RouteRegistry();
     private final JsRequestBroker broker = new JsRequestBroker();
+    private final WsRouteRegistry wsRoutes = new WsRouteRegistry();
 
     private StaticFileServer staticServer;
     private ApiServer apiServer;
+    private WebSocketServer webSocketServer;
 
     @Override
     public void load() {
@@ -76,6 +82,11 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
             NativeRoutes.register(routes);
         } catch (RuntimeException e) {
             Log.e(TAG, "native route registration failed: " + safeMessage(e));
+        }
+        try {
+            NativeWsRoutes.register(wsRoutes);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "native WebSocket route registration failed: " + safeMessage(e));
         }
         super.load();
     }
@@ -397,10 +408,316 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
         resolveRespond(call, failure == null, failure);
     }
 
+    // ================================================================ WebSocket 服务
+
+    @PluginMethod
+    public void startWebSocketServer(PluginCall call) {
+        getBridge().executeOnMainThread(() -> {
+            List<String> addedRoutes = new ArrayList<>();
+            try {
+                if (webSocketServer != null && webSocketServer.isRunning()) {
+                    call.resolve(webSocketServerInfo());
+                    return;
+                }
+                String host = readHost(call);
+                int port = readPort(call);
+                int maxConnections = clamp(readInt(call, "maxConnections", DEFAULT_MAX_CONNECTIONS), 1, 64);
+                long maxMessageBytes = readLong(call, "maxMessageBytes", WebSocketServer.DEFAULT_MAX_MESSAGE_BYTES);
+                if (maxMessageBytes < 0) {
+                    maxMessageBytes = 0;
+                }
+                AccessControl accessControl = readAccessControl(call.getObject("accessControl", null));
+
+                JSArray routeArray = call.getArray("routes");
+                if (routeArray != null) {
+                    for (int i = 0; i < routeArray.length(); i++) {
+                        Object raw = routeArray.opt(i);
+                        if (!(raw instanceof JSONObject)) {
+                            throw new IllegalArgumentException("INVALID_ROUTE: routes[" + i + "] must be an object");
+                        }
+                        JSONObject item = (JSONObject) raw;
+                        WsRoute route = wsRoutes.addJs(
+                            item.optString("id", null),
+                            item.optString("path", null),
+                            !item.has("enabled") || item.optBoolean("enabled", true),
+                            item.optString("description", null)
+                        );
+                        addedRoutes.add(route.id);
+                    }
+                }
+
+                JSArray disabledRoutes = call.getArray("disabledRoutes");
+                if (disabledRoutes != null) {
+                    for (int i = 0; i < disabledRoutes.length(); i++) {
+                        String routeId = disabledRoutes.optString(i, null);
+                        if (routeId == null || routeId.isEmpty()) {
+                            continue;
+                        }
+                        WsRoute route = wsRoutes.byId(routeId);
+                        if (route == null) {
+                            throw new IllegalArgumentException("E_NOT_FOUND: disabledRoutes[" + i + "] -> " + routeId);
+                        }
+                        route.setEnabled(false);
+                    }
+                }
+
+                WebSocketServer server = new WebSocketServer(
+                    host,
+                    port,
+                    maxConnections,
+                    maxMessageBytes,
+                    accessControl,
+                    wsRoutes,
+                    this,
+                    this
+                );
+                server.start();
+                webSocketServer = server;
+                Log.i(TAG, "websocket server started on " + host + ":" + server.port() + " routes=" + wsRoutes.count());
+                call.resolve(webSocketServerInfo());
+                notifyStateChanged();
+            } catch (Exception e) {
+                wsRoutes.rollbackJs(addedRoutes);
+                if (webSocketServer != null && webSocketServer.isRunning()) {
+                    webSocketServer.stop();
+                }
+                webSocketServer = null;
+                reject(call, "startWebSocketServer", e);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopWebSocketServer(PluginCall call) {
+        getBridge().executeOnMainThread(() -> {
+            if (webSocketServer != null) {
+                webSocketServer.stop();
+            }
+            wsRoutes.removeAllJs();
+            call.resolve(webSocketServerInfo());
+            notifyStateChanged();
+        });
+    }
+
+    @PluginMethod
+    public void getWebSocketServerInfo(PluginCall call) {
+        getBridge().executeOnMainThread(() -> call.resolve(webSocketServerInfo()));
+    }
+
+    // ---------------------------------------------------------------- WebSocket 路由
+
+    @PluginMethod
+    public void listWsRoutes(PluginCall call) {
+        List<WsRoute> snapshot = wsRoutes.snapshot();
+        JSArray array = new JSArray();
+        int enabled = 0;
+        int nativeCount = 0;
+        int jsCount = 0;
+        for (WsRoute route : snapshot) {
+            array.put(wsRouteInfo(route));
+            if (route.isEnabled()) {
+                enabled++;
+            }
+            if ("native".equals(route.source)) {
+                nativeCount++;
+            } else {
+                jsCount++;
+            }
+        }
+        JSObject summary = new JSObject();
+        summary.put("total", snapshot.size());
+        summary.put("enabled", enabled);
+        summary.put("native", nativeCount);
+        summary.put("js", jsCount);
+
+        JSObject result = new JSObject();
+        result.put("routes", array);
+        result.put("summary", summary);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void setWsRouteEnabled(PluginCall call) {
+        String routeId = call.getString("routeId", null);
+        if (routeId == null || routeId.isEmpty()) {
+            call.reject("routeId is required", "E_INVALID_ROUTE_ID");
+            return;
+        }
+        WsRoute route = wsRoutes.byId(routeId);
+        if (route == null) {
+            call.reject("route not found: " + routeId, "E_NOT_FOUND");
+            return;
+        }
+        Boolean enabled = call.getBoolean("enabled", Boolean.TRUE);
+        route.setEnabled(enabled == null || enabled);
+        call.resolve(wsRouteInfo(route));
+        notifyStateChanged();
+    }
+
+    @PluginMethod
+    public void addWsRoute(PluginCall call) {
+        if (webSocketServer == null || !webSocketServer.isRunning()) {
+            call.reject("WebSocket server is not running; call startWebSocketServer() first", "E_SERVER_NOT_RUNNING");
+            return;
+        }
+        try {
+            WsRoute route = wsRoutes.addJs(
+                call.getString("id", null),
+                call.getString("path", null),
+                !Boolean.FALSE.equals(call.getBoolean("enabled", Boolean.TRUE)),
+                call.getString("description", null)
+            );
+            call.resolve(wsRouteInfo(route));
+            notifyStateChanged();
+        } catch (IllegalArgumentException e) {
+            call.reject(safeMessage(e), errorCode(e));
+        }
+    }
+
+    @PluginMethod
+    public void removeWsRoute(PluginCall call) {
+        String routeId = call.getString("routeId", null);
+        if (routeId == null || routeId.isEmpty()) {
+            call.reject("routeId is required", "E_INVALID_ROUTE_ID");
+            return;
+        }
+        WsRoute route = wsRoutes.byId(routeId);
+        if (route == null) {
+            call.resolve(removeResult(false, "NOT_FOUND"));
+            return;
+        }
+        if (!"js".equals(route.source)) {
+            call.resolve(removeResult(false, "NATIVE_ROUTE"));
+            return;
+        }
+        if (webSocketServer == null || !webSocketServer.isRunning()) {
+            call.resolve(removeResult(false, "SERVER_NOT_RUNNING"));
+            return;
+        }
+        wsRoutes.removeJs(routeId);
+        call.resolve(removeResult(true, null));
+        notifyStateChanged();
+    }
+
+    // ---------------------------------------------------------------- WebSocket 发送 / 关闭
+
+    @PluginMethod
+    public void wsSend(PluginCall call) {
+        String connectionId = call.getString("connectionId", null);
+        if (connectionId == null || connectionId.isEmpty()) {
+            call.reject("connectionId is required", "E_INVALID_CONNECTION_ID");
+            return;
+        }
+        JSONObject data = call.getData();
+        Object rawText = data.has("text") && !data.isNull("text") ? data.opt("text") : null;
+        Object rawBody = data.has("bodyBase64") && !data.isNull("bodyBase64") ? data.opt("bodyBase64") : null;
+        if ((rawText == null) == (rawBody == null)) {
+            resolveWsSend(call, false, "INVALID_MESSAGE");
+            return;
+        }
+        boolean textMode = rawText != null;
+        if (textMode && !(rawText instanceof String)) {
+            resolveWsSend(call, false, "INVALID_MESSAGE");
+            return;
+        }
+        if (!textMode && !(rawBody instanceof String)) {
+            resolveWsSend(call, false, "INVALID_BASE64");
+            return;
+        }
+        byte[] body = null;
+        if (!textMode) {
+            try {
+                body = Base64Util.decodeStrict((String) rawBody);
+            } catch (IllegalArgumentException e) {
+                resolveWsSend(call, false, "INVALID_BASE64");
+                return;
+            }
+        }
+        WsConnection connection = webSocketServer == null ? null : webSocketServer.connection(connectionId);
+        if (connection == null) {
+            resolveWsSend(call, false, "UNKNOWN_CONNECTION");
+            return;
+        }
+        if (!connection.isOpen()) {
+            resolveWsSend(call, false, "CONNECTION_CLOSED");
+            return;
+        }
+        long limit = webSocketServer.limitBytes();
+        if (textMode) {
+            if (((String) rawText).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > limit) {
+                resolveWsSend(call, false, "MESSAGE_TOO_LARGE");
+                return;
+            }
+        } else if (body.length > limit) {
+            resolveWsSend(call, false, "MESSAGE_TOO_LARGE");
+            return;
+        }
+        boolean ok = textMode ? connection.sendText((String) rawText) : connection.sendBinary(body);
+        if (ok) {
+            resolveWsSend(call, true, null);
+        } else {
+            resolveWsSend(call, false, connection.isOpen() ? "SEND_FAILED" : "CONNECTION_CLOSED");
+        }
+    }
+
+    @PluginMethod
+    public void wsCloseConnection(PluginCall call) {
+        String connectionId = call.getString("connectionId", null);
+        if (connectionId == null || connectionId.isEmpty()) {
+            call.reject("connectionId is required", "E_INVALID_CONNECTION_ID");
+            return;
+        }
+        int code = readInt(call, "code", 1000);
+        if (!WsConnection.isValidCloseCode(code)) {
+            resolveWsClose(call, false, "INVALID_CODE");
+            return;
+        }
+        String reason = call.getString("reason", "");
+        if (reason == null) {
+            reason = "";
+        }
+        if (reason.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 123) {
+            resolveWsClose(call, false, "INVALID_REASON");
+            return;
+        }
+        WsConnection connection = webSocketServer == null ? null : webSocketServer.connection(connectionId);
+        if (connection == null) {
+            resolveWsClose(call, false, "UNKNOWN_CONNECTION");
+            return;
+        }
+        if (!connection.isOpen()) {
+            resolveWsClose(call, false, "CONNECTION_CLOSED");
+            return;
+        }
+        connection.close(code, reason);
+        resolveWsClose(call, true, null);
+    }
+
+    private void resolveWsSend(PluginCall call, boolean ok, String reason) {
+        JSObject result = new JSObject();
+        result.put("ok", ok);
+        if (!ok && reason != null) {
+            result.put("reason", reason);
+        }
+        call.resolve(result);
+    }
+
+    private void resolveWsClose(PluginCall call, boolean ok, String reason) {
+        JSObject result = new JSObject();
+        result.put("ok", ok);
+        if (!ok && reason != null) {
+            result.put("reason", reason);
+        }
+        call.resolve(result);
+    }
+
     // ================================================================ 生命周期
 
     @Override
     protected void handleOnDestroy() {
+        if (webSocketServer != null) {
+            webSocketServer.stop();
+        }
         if (apiServer != null) {
             apiServer.stop();
         }
@@ -427,6 +744,80 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
                 Log.w(TAG, "cannot deliver request to JS: " + safeMessage(e));
             }
         });
+    }
+
+    // ================================================================ WebSocketServer.JsBridge / Observer
+
+    @Override
+    public boolean hasHandler() {
+        return hasListeners(EVENT_WS_CONNECTION);
+    }
+
+    @Override
+    public void onOpen(WsConnection connection) {
+        WsRequest request = connection.request();
+        JSObject payload = new JSObject();
+        payload.put("connectionId", connection.id());
+        payload.put("routeId", request.routeId());
+        payload.put("routePath", request.routePath());
+        payload.put("path", request.path());
+        payload.put("url", request.url());
+        payload.put("query", mapToJSObject(request.query()));
+        payload.put("headers", mapToJSObject(request.headers()));
+        payload.put("params", mapToJSObject(request.params()));
+        payload.put("remoteAddress", request.remoteAddress());
+        payload.put("connectedAt", request.connectedAt());
+        deliverWsEvent(EVENT_WS_CONNECTION, payload);
+    }
+
+    @Override
+    public void onMessage(WsConnection connection, WsMessage message) {
+        JSObject payload = new JSObject();
+        payload.put("connectionId", connection.id());
+        payload.put("routeId", connection.request().routeId());
+        payload.put("isBinary", message.isBinary());
+        payload.put("text", message.isText() ? message.text() : "");
+        payload.put(
+            "bodyBase64",
+            message.bytes() == 0 ? "" : android.util.Base64.encodeToString(message.body(), android.util.Base64.NO_WRAP)
+        );
+        payload.put("bodyBytes", message.bytes());
+        payload.put("receivedAt", message.receivedAt());
+        deliverWsEvent(EVENT_WS_MESSAGE, payload);
+    }
+
+    @Override
+    public void onClose(WsConnection connection) {
+        JSObject payload = new JSObject();
+        payload.put("connectionId", connection.id());
+        payload.put("routeId", connection.request().routeId());
+        payload.put("code", connection.closeCode());
+        payload.put("reason", connection.closeReason());
+        payload.put("closedAt", System.currentTimeMillis());
+        deliverWsEvent(EVENT_WS_CLOSE, payload);
+    }
+
+    @Override
+    public void onWsError(String message, Throwable error) {
+        Log.w(TAG, "websocket: " + message + " -> " + (error == null ? "unknown" : safeMessage(error)));
+    }
+
+    private void deliverWsEvent(String event, JSObject payload) {
+        getBridge().executeOnMainThread(() -> {
+            try {
+                notifyListeners(event, payload);
+            } catch (Exception e) {
+                Log.w(TAG, "cannot deliver " + event + " to JS: " + safeMessage(e));
+            }
+        });
+    }
+
+    private static JSObject mapToJSObject(Map<String, String> map) {
+        JSObject object = new JSObject();
+        for (Map.Entry<String, String> entry : map.entrySet()) {
+            object.put(entry.getKey(), entry.getValue());
+        }
+        return object;
     }
 
     // ================================================================ 观测（日志事件）
@@ -508,6 +899,53 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
         return info;
     }
 
+    private JSObject webSocketServerInfo() {
+        boolean running = webSocketServer != null && webSocketServer.isRunning();
+        String host = webSocketServer == null ? "" : webSocketServer.host();
+        JSObject info = new JSObject();
+        info.put("running", running);
+        info.put("port", running ? webSocketServer.port() : 0);
+        info.put("baseUrl", running ? wsBaseUrl(host, webSocketServer.port()) : "");
+        info.put("host", host);
+        info.put("routeCount", wsRoutes.count());
+        info.put("enabledRouteCount", wsRoutes.enabledCount());
+        info.put("nativeRouteCount", wsRoutes.nativeCount());
+        info.put("jsRouteCount", wsRoutes.jsCount());
+        info.put("connections", webSocketServer == null ? 0 : webSocketServer.connectionsTotal());
+        info.put("activeConnections", webSocketServer == null ? 0 : webSocketServer.activeConnections());
+        info.put("messagesReceived", webSocketServer == null ? 0 : webSocketServer.messagesReceived());
+        info.put("messagesSent", webSocketServer == null ? 0 : webSocketServer.messagesSent());
+        info.put(
+            "maxMessageBytes",
+            webSocketServer == null ? WebSocketServer.DEFAULT_MAX_MESSAGE_BYTES : webSocketServer.maxMessageBytes()
+        );
+        info.put("maxConnections", webSocketServer == null ? DEFAULT_MAX_CONNECTIONS : webSocketServer.maxConnections());
+        info.put("accessControl", accessControlInfo(webSocketServer == null ? null : webSocketServer.accessControl()));
+        info.put("startedAt", running ? webSocketServer.startedAt() : 0);
+        return info;
+    }
+
+    private JSObject wsRouteInfo(WsRoute route) {
+        JSObject info = new JSObject();
+        info.put("id", route.id);
+        info.put("path", route.path);
+        info.put("source", route.source);
+        info.put("enabled", route.isEnabled());
+        info.put("description", route.description);
+        info.put("createdAt", route.createdAt);
+        info.put("connections", route.connections.get());
+        info.put("activeConnections", route.activeConnections.get());
+        info.put("messagesReceived", route.messagesReceived.get());
+        info.put("failures", route.failures.get());
+        info.put("lastConnectionAt", route.lastConnectionAt.get());
+        return info;
+    }
+
+    private String wsBaseUrl(String host, int port) {
+        // baseUrl() 返回 http://host:port；改成 ws:// 即可（host 的格式规则完全一样）。
+        return "ws" + baseUrl(host, port).substring(4);
+    }
+
     private JSObject accessControlInfo(AccessControl control) {
         AccessControl resolved = control == null ? AccessControl.allowAll() : control;
         JSObject info = new JSObject();
@@ -543,6 +981,10 @@ public class LocalServerPlugin extends Plugin implements ApiServer.JsBridge, Api
                 staticServer != null && staticServer.isRunning() ? staticServerInfo() : JSONObject.NULL
             );
             state.put("apiServer", apiServer != null && apiServer.isRunning() ? apiServerInfo() : JSONObject.NULL);
+            state.put(
+                "webSocketServer",
+                webSocketServer != null && webSocketServer.isRunning() ? webSocketServerInfo() : JSONObject.NULL
+            );
             try {
                 notifyListeners(EVENT_STATE, state);
             } catch (Exception ignored) {

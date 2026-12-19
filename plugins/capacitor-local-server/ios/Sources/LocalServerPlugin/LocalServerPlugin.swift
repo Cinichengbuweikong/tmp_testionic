@@ -27,7 +27,8 @@ import Foundation
 /// - HTTP 请求在全局并发队列；转交 JS 时会阻塞该工作线程等回应（有超时）；
 /// - `respondToRequest` 在 Capacitor 插件线程，只做一次信号唤醒。
 @objc(LocalServerPlugin)
-public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge, ApiServer.Observer, StaticFileServer.Observer {
+public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge, ApiServer.Observer, StaticFileServer.Observer,
+    WebSocketServer.JsBridge, WebSocketServer.Observer {
 
     public let identifier = "LocalServerPlugin"
     public let jsName = "LocalServer"
@@ -42,12 +43,24 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
         CAPPluginMethod(name: "setRouteEnabled", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "addRoute", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeRoute", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "respondToRequest", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "respondToRequest", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "startWebSocketServer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stopWebSocketServer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getWebSocketServerInfo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "listWsRoutes", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setWsRouteEnabled", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "addWsRoute", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "removeWsRoute", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "wsSend", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "wsCloseConnection", returnType: CAPPluginReturnPromise)
     ]
 
     private static let eventRequest = "requestReceived"
     private static let eventLog = "requestLog"
     private static let eventState = "stateChanged"
+    private static let eventWsConnection = "wsConnection"
+    private static let eventWsMessage = "wsMessage"
+    private static let eventWsClose = "wsClose"
 
     private static let defaultHost = "127.0.0.1"
     private static let defaultMaxConnections = 16
@@ -56,11 +69,14 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
 
     private let routes = RouteRegistry()
     private let broker = JsRequestBroker()
+    private let wsRoutes = WsRouteRegistry()
 
     private var staticServer: StaticFileServer?
     private var apiServer: ApiServer?
+    private var webSocketServer: WebSocketServer?
 
     deinit {
+        webSocketServer?.stop()
         apiServer?.stop()
         staticServer?.stop()
     }
@@ -71,6 +87,11 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
             try NativeRoutes.register(routes)
         } catch {
             CAPLog.print("[LocalServer] native route registration failed: \(error)")
+        }
+        do {
+            try NativeWsRoutes.register(wsRoutes)
+        } catch {
+            CAPLog.print("[LocalServer] native WebSocket route registration failed: \(error)")
         }
     }
 
@@ -360,6 +381,259 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
         resolveRespond(call, failure == nil, failure)
     }
 
+    // ================================================================ WebSocket 服务
+
+    @objc func startWebSocketServer(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            var addedRoutes: [String] = []
+            do {
+                if let server = self.webSocketServer, server.isRunning {
+                    call.resolve(self.webSocketServerInfo())
+                    return
+                }
+                let host = try self.readHost(call)
+                let port = try self.readPort(call)
+                let maxConnections = self.clamp(call.getInt("maxConnections", Self.defaultMaxConnections), 1, 64)
+                let maxMessageBytes = self.safeBodyBytes(call.getDouble("maxMessageBytes", Double(WebSocketServer.defaultMaxMessageBytes)))
+                let accessControl = try self.readAccessControl(call.getObject("accessControl"))
+
+                if let routeArray = call.getArray("routes") {
+                    for (index, raw) in routeArray.enumerated() {
+                        guard let item = raw as? [String: Any] else {
+                            throw LocalServerError(code: "INVALID_ROUTE", message: "routes[\(index)] must be an object")
+                        }
+                        let route = try self.wsRoutes.addJs(
+                            id: item["id"] as? String,
+                            path: (item["path"] as? String) ?? "",
+                            enabled: (item["enabled"] as? Bool) ?? true,
+                            detail: (item["description"] as? String) ?? ""
+                        )
+                        addedRoutes.append(route.id)
+                    }
+                }
+                if let disabledRoutes = call.getArray("disabledRoutes") {
+                    for raw in disabledRoutes {
+                        guard let routeId = raw as? String, !routeId.isEmpty else { continue }
+                        guard let route = self.wsRoutes.byId(routeId) else {
+                            throw LocalServerError(code: "E_NOT_FOUND", message: "disabledRoutes -> \(routeId)")
+                        }
+                        route.enabled = false
+                    }
+                }
+
+                let server = WebSocketServer(
+                    host: host,
+                    port: port,
+                    maxConnections: maxConnections,
+                    maxMessageBytes: maxMessageBytes,
+                    accessControl: accessControl,
+                    registry: self.wsRoutes,
+                    bridge: self,
+                    observer: self
+                )
+                _ = try server.start()
+                self.webSocketServer = server
+                call.resolve(self.webSocketServerInfo())
+                self.notifyStateChanged()
+            } catch {
+                self.wsRoutes.rollbackJs(addedRoutes)
+                self.webSocketServer?.stop()
+                self.webSocketServer = nil
+                self.reject(call, "startWebSocketServer", error)
+            }
+        }
+    }
+
+    @objc func stopWebSocketServer(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.webSocketServer?.stop()
+            self.wsRoutes.removeAllJs()
+            call.resolve(self.webSocketServerInfo())
+            self.notifyStateChanged()
+        }
+    }
+
+    @objc func getWebSocketServerInfo(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            call.resolve(self.webSocketServerInfo())
+        }
+    }
+
+    // ---------------------------------------------------------------- WebSocket 路由
+
+    @objc func listWsRoutes(_ call: CAPPluginCall) {
+        let snapshot = wsRoutes.snapshot()
+        var items: [[String: Any]] = []
+        var enabled = 0
+        var nativeCount = 0
+        var jsCount = 0
+        for route in snapshot {
+            items.append(wsRouteInfo(route))
+            if route.enabled {
+                enabled += 1
+            }
+            if route.source == "native" {
+                nativeCount += 1
+            } else {
+                jsCount += 1
+            }
+        }
+        let summary: [String: Any] = [
+            "total": snapshot.count,
+            "enabled": enabled,
+            "native": nativeCount,
+            "js": jsCount
+        ]
+        call.resolve([
+            "routes": items,
+            "summary": summary
+        ])
+    }
+
+    @objc func setWsRouteEnabled(_ call: CAPPluginCall) {
+        guard let routeId = call.getString("routeId"), !routeId.isEmpty else {
+            call.reject("routeId is required", "E_INVALID_ROUTE_ID")
+            return
+        }
+        guard let route = wsRoutes.byId(routeId) else {
+            call.reject("route not found: \(routeId)", "E_NOT_FOUND")
+            return
+        }
+        route.enabled = call.getBool("enabled", true)
+        call.resolve(wsRouteInfo(route))
+        notifyStateChanged()
+    }
+
+    @objc func addWsRoute(_ call: CAPPluginCall) {
+        guard let server = webSocketServer, server.isRunning else {
+            call.reject("WebSocket server is not running; call startWebSocketServer() first", "E_SERVER_NOT_RUNNING")
+            return
+        }
+        do {
+            let route = try wsRoutes.addJs(
+                id: call.getString("id"),
+                path: call.getString("path") ?? "",
+                enabled: call.getBool("enabled", true),
+                detail: call.getString("description") ?? ""
+            )
+            call.resolve(wsRouteInfo(route))
+            notifyStateChanged()
+        } catch {
+            reject(call, "addWsRoute", error)
+        }
+    }
+
+    @objc func removeWsRoute(_ call: CAPPluginCall) {
+        guard let routeId = call.getString("routeId"), !routeId.isEmpty else {
+            call.reject("routeId is required", "E_INVALID_ROUTE_ID")
+            return
+        }
+        guard let route = wsRoutes.byId(routeId) else {
+            call.resolve(["removed": false, "reason": "NOT_FOUND"])
+            return
+        }
+        guard route.source == "js" else {
+            call.resolve(["removed": false, "reason": "NATIVE_ROUTE"])
+            return
+        }
+        guard let server = webSocketServer, server.isRunning else {
+            call.resolve(["removed": false, "reason": "SERVER_NOT_RUNNING"])
+            return
+        }
+        do {
+            try wsRoutes.removeJs(routeId)
+            call.resolve(["removed": true])
+            notifyStateChanged()
+        } catch {
+            reject(call, "removeWsRoute", error)
+        }
+    }
+
+    // ---------------------------------------------------------------- WebSocket 发送 / 关闭
+
+    @objc func wsSend(_ call: CAPPluginCall) {
+        guard let connectionId = call.getString("connectionId"), !connectionId.isEmpty else {
+            call.reject("connectionId is required", "E_INVALID_CONNECTION_ID")
+            return
+        }
+        let text = call.getString("text")
+        let bodyBase64 = call.getString("bodyBase64")
+        if (text == nil) == (bodyBase64 == nil) {
+            resolveWsSend(call, false, "INVALID_MESSAGE")
+            return
+        }
+        var body = Data()
+        if text == nil, let bodyBase64 = bodyBase64 {
+            let cleaned = bodyBase64.filter { !$0.isWhitespace }
+            guard let decoded = Data(base64Encoded: cleaned) else {
+                resolveWsSend(call, false, "INVALID_BASE64")
+                return
+            }
+            body = decoded
+        }
+        guard let server = webSocketServer, let connection = server.connection(withId: connectionId) else {
+            resolveWsSend(call, false, "UNKNOWN_CONNECTION")
+            return
+        }
+        if !connection.isOpen {
+            resolveWsSend(call, false, "CONNECTION_CLOSED")
+            return
+        }
+        if let text = text {
+            if Int64(text.utf8.count) > server.effectiveMaxMessageBytes {
+                resolveWsSend(call, false, "MESSAGE_TOO_LARGE")
+                return
+            }
+            let ok = connection.sendText(text)
+            resolveWsSend(call, ok, ok ? nil : (connection.isOpen ? "SEND_FAILED" : "CONNECTION_CLOSED"))
+        } else {
+            if Int64(body.count) > server.effectiveMaxMessageBytes {
+                resolveWsSend(call, false, "MESSAGE_TOO_LARGE")
+                return
+            }
+            let ok = connection.sendBinary(body)
+            resolveWsSend(call, ok, ok ? nil : (connection.isOpen ? "SEND_FAILED" : "CONNECTION_CLOSED"))
+        }
+    }
+
+    @objc func wsCloseConnection(_ call: CAPPluginCall) {
+        guard let connectionId = call.getString("connectionId"), !connectionId.isEmpty else {
+            call.reject("connectionId is required", "E_INVALID_CONNECTION_ID")
+            return
+        }
+        let code = call.getInt("code", 1000)
+        guard WsConnection.isValidCloseCode(code) else {
+            resolveWsSend(call, false, "INVALID_CODE")
+            return
+        }
+        let reason = call.getString("reason") ?? ""
+        guard reason.utf8.count <= 123 else {
+            resolveWsSend(call, false, "INVALID_REASON")
+            return
+        }
+        guard let server = webSocketServer, let connection = server.connection(withId: connectionId) else {
+            resolveWsSend(call, false, "UNKNOWN_CONNECTION")
+            return
+        }
+        if !connection.isOpen {
+            resolveWsSend(call, false, "CONNECTION_CLOSED")
+            return
+        }
+        connection.close(code: code, reason: reason)
+        resolveWsSend(call, true, nil)
+    }
+
+    private func resolveWsSend(_ call: CAPPluginCall, _ ok: Bool, _ reason: String?) {
+        var result: [String: Any] = ["ok": ok]
+        if !ok, let reason = reason {
+            result["reason"] = reason
+        }
+        call.resolve(result)
+    }
+
     // ================================================================ ApiServer.JsBridge
 
     /// 内部可见即可：`ApiServer.JsBridge` 是 internal 协议（插件模板不对外暴露服务内核类型）。
@@ -369,6 +643,63 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
 
     func deliver(_ payload: [String: Any]) {        DispatchQueue.main.async { [weak self] in
             self?.notifyListeners(Self.eventRequest, data: payload)
+        }
+    }
+
+    // ================================================================ WebSocketServer.JsBridge / Observer
+
+    func hasHandler() -> Bool {
+        return hasListeners(Self.eventWsConnection)
+    }
+
+    func onOpen(_ connection: WsConnection) {
+        guard let request = connection.request else { return }
+        let payload: [String: Any] = [
+            "connectionId": connection.id,
+            "routeId": request.routeId,
+            "routePath": request.routePath,
+            "path": request.path,
+            "url": request.target,
+            "query": request.query,
+            "headers": request.headers,
+            "params": request.params,
+            "remoteAddress": request.remoteAddress,
+            "connectedAt": request.connectedAt
+        ]
+        deliverWsEvent(Self.eventWsConnection, payload)
+    }
+
+    func onMessage(_ connection: WsConnection, _ message: WsMessage) {
+        let payload: [String: Any] = [
+            "connectionId": connection.id,
+            "routeId": connection.request?.routeId ?? "",
+            "isBinary": message.isBinary,
+            "text": message.text ?? "",
+            "bodyBase64": message.body.base64EncodedString(),
+            "bodyBytes": message.bytes,
+            "receivedAt": message.receivedAt
+        ]
+        deliverWsEvent(Self.eventWsMessage, payload)
+    }
+
+    func onClose(_ connection: WsConnection) {
+        let payload: [String: Any] = [
+            "connectionId": connection.id,
+            "routeId": connection.request?.routeId ?? "",
+            "code": connection.closeCode,
+            "reason": connection.closeReason,
+            "closedAt": HttpUtil.nowMillis()
+        ]
+        deliverWsEvent(Self.eventWsClose, payload)
+    }
+
+    func onWsError(_ message: String, _ error: Error?) {
+        CAPLog.print("[LocalServer] websocket \(message): \(error.map { String(describing: $0) } ?? "unknown")")
+    }
+
+    private func deliverWsEvent(_ event: String, _ payload: [String: Any]) {
+        DispatchQueue.main.async { [weak self] in
+            self?.notifyListeners(event, data: payload)
         }
     }
 
@@ -448,6 +779,51 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
         ]
     }
 
+    private func webSocketServerInfo() -> [String: Any] {
+        let running = webSocketServer?.isRunning ?? false
+        let host = webSocketServer?.host ?? ""
+        let port = Int(webSocketServer?.port ?? 0)
+        return [
+            "running": running,
+            "port": running ? port : 0,
+            "baseUrl": running ? wsBaseUrl(host: host, port: port) : "",
+            "host": host,
+            "routeCount": wsRoutes.count,
+            "enabledRouteCount": wsRoutes.enabledCount,
+            "nativeRouteCount": wsRoutes.nativeCount,
+            "jsRouteCount": wsRoutes.jsCount,
+            "connections": webSocketServer?.totalConnections ?? 0,
+            "activeConnections": webSocketServer?.activeConnections ?? 0,
+            "messagesReceived": webSocketServer?.receivedMessages ?? 0,
+            "messagesSent": webSocketServer?.sentMessages ?? 0,
+            "maxMessageBytes": webSocketServer?.maxMessageBytes ?? WebSocketServer.defaultMaxMessageBytes,
+            "maxConnections": webSocketServer?.maxConnections ?? Self.defaultMaxConnections,
+            "accessControl": accessControlInfo(webSocketServer?.accessControl),
+            "startedAt": running ? (webSocketServer?.startedAt ?? 0) : 0
+        ]
+    }
+
+    private func wsRouteInfo(_ route: WsRoute) -> [String: Any] {
+        return [
+            "id": route.id,
+            "path": route.path,
+            "source": route.source,
+            "enabled": route.enabled,
+            "description": route.detail,
+            "createdAt": route.createdAt,
+            "connections": route.connections,
+            "activeConnections": route.activeConnections,
+            "messagesReceived": route.messagesReceived,
+            "failures": route.failures,
+            "lastConnectionAt": route.lastConnectionAt
+        ]
+    }
+
+    private func wsBaseUrl(host: String, port: Int) -> String {
+        let http = baseUrl(host: host, port: port)
+        return "ws" + String(http.dropFirst(4))
+    }
+
     private func accessControlInfo(_ control: AccessControl?) -> [String: Any] {
         let resolved = control ?? AccessControl.allowAll()
         return [
@@ -488,6 +864,11 @@ public class LocalServerPlugin: CAPPlugin, CAPBridgedPlugin, ApiServer.JsBridge,
                 state["apiServer"] = self.apiServerInfo()
             } else {
                 state["apiServer"] = NSNull()
+            }
+            if self.webSocketServer?.isRunning == true {
+                state["webSocketServer"] = self.webSocketServerInfo()
+            } else {
+                state["webSocketServer"] = NSNull()
             }
             self.notifyListeners(Self.eventState, data: state)
         }

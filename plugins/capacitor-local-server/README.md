@@ -182,6 +182,15 @@ npm run selftest   # 可选：纯 JS 工具单测（24 项，不需要设备）
 | `addRoute(options)` | 动态添加一条 **JS 路由** |
 | `removeRoute(options)` | 删除一条 **JS 路由** |
 | `respondToRequest(options)` | 回应一个转交给 JS 的请求 |
+| `startWebSocketServer(options?)` | 启动 WebSocket 服务（独立端口） |
+| `stopWebSocketServer()` | 停止 WebSocket 服务（关闭连接，移除 JS 路由） |
+| `getWebSocketServerInfo()` | 读 WebSocket 服务状态 |
+| `listWsRoutes()` | 列出 WebSocket 路由 + 统计 |
+| `setWsRouteEnabled(options)` | 启用/禁用一条 WebSocket 路由 |
+| `addWsRoute(options)` | 动态添加一条 **JS WebSocket 路由** |
+| `removeWsRoute(options)` | 删除一条 **JS WebSocket 路由** |
+| `wsSend(options)` | 给转交给 JS 的连接发一条消息 |
+| `wsCloseConnection(options)` | 服务端关闭一条转交给 JS 的连接 |
 
 ### 静态文件服务
 
@@ -465,6 +474,160 @@ interface RespondToRequestOptions {
 > 但请求/响应都要经过桥 + 内存里的 base64 编解码（约 +33%）。
 > **不要用它搬运大文件** —— 大文件用静态文件服务或 `capacitor-data-channel` 的流式通道。
 
+## WebSocket 服务
+
+和静态 / API 服务**三条线完全独立**：WebSocket 有自己的端口、自己的路由表、自己的 ACL 与连接限流，
+可以和它们同时运行（端口由调用方保证不同）。**可以分别启动、分别关闭，互不影响**：停掉 API / 静态服务
+不会断开 WebSocket 连接，`stopWebSocketServer()` 也只关闭 WebSocket 服务与它的 JS 路由。它也是"模板"：
+
+- **原生路由**写在 `NativeWsRoutes.java` / `NativeWsRoutes.swift`（和 `NativeRoutes` 对称）；
+- **JS 路由**通过 `startWebSocketServer({ routes })` 或 `addWsRoute` 动态添加；命中 JS 路由的连接
+  会派发 `wsConnection` → `wsMessage` → `wsClose` 事件，JS 用 `wsSend` 发消息、`wsCloseConnection` 关闭；
+- 与 API 服务一致的地方：`port` / `host` / `accessControl`（同一套 Origin 白名单 + token）/
+  `maxConnections` / 路由开关 / 增删 / 查看 / 统计 / 原生路由启用状态跨启停保留；
+- 不同的地方：WebSocket 没有 method 也没有"一问一答的请求体"，所以没有 `jsTimeoutMs` 与 `maxBodyBytes`，
+  单条消息的上限叫 `maxMessageBytes`（超限以 close code `1009` 关闭连接）。
+
+```ts
+await LocalServer.addListener('wsConnection', async (c) => {
+  console.log('connected', c.connectionId, c.path, c.query);
+});
+const got = await LocalServer.startWebSocketServer({
+  port: 8082,
+  accessControl: { requireToken: true, tokens: ['secret'] },
+  routes: [{ id: 'chat', path: '/ws/chat/:room' }],
+});
+// 客户端：new WebSocket(`ws://127.0.0.1:8082/ws/chat/lobby?access_token=secret`)
+await LocalServer.addListener('wsMessage', async (m) => {
+  if (m.isBinary) await LocalServer.wsSend({ connectionId: m.connectionId, bodyBase64: m.bodyBase64 });
+  else await LocalServer.wsSend({ connectionId: m.connectionId, text: `echo: ${m.text}` });
+});
+```
+
+### `startWebSocketServer(options?): Promise<WebSocketServerInfo>`
+
+| 参数 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `port` | `number` | `0`（系统分配） | 监听端口 |
+| `host` | `string` | `'127.0.0.1'` | 同 API 服务（`0.0.0.0` 暴露局域网，注意安全） |
+| `routes` | `AddWsRouteOptions[]` | — | 启动时注册的 **JS 路由**（原生路由在 `NativeWsRoutes` 里） |
+| `disabledRoutes` | `string[]` | — | 启动时禁用的路由 id（未知 id 会 reject `E_NOT_FOUND`） |
+| `accessControl` | `AccessControlOptions` | 允许所有来源 | 与 API 服务**完全同一套 ACL**：Origin 白名单 + token（`Authorization: Bearer …` 或 `?access_token=…`） |
+| `maxMessageBytes` | `number` | `32 MiB` | 单条消息上限（文本按 UTF-8 字节数算）；`0` = 只受 **64 MiB 硬上限**约束 |
+| `maxConnections` | `number` | `16` | 并发连接上限（1–64）；每个连接占一个工作线程（原生处理函数阻塞在 `receive()` 上） |
+
+`WebSocketServerInfo` 字段：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `running` / `port` / `host` / `baseUrl` | 同 API | `baseUrl` 形如 `ws://127.0.0.1:8082`（未运行为 `''`） |
+| `routeCount` / `enabledRouteCount` / `nativeRouteCount` / `jsRouteCount` | `number` | 路由统计（`wsRoutes`） |
+| `connections` | `number` | 累计成功升级（101）的连接数 |
+| `activeConnections` | `number` | 当前还开着的连接数 |
+| `messagesReceived` / `messagesSent` | `number` | 收到 / 发出的数据消息数（不含 ping/pong/close） |
+| `maxMessageBytes` / `maxConnections` | `number` | 生效的配置值 |
+| `accessControl` | `ResolvedAccessControl` | 解析后的 ACL（不回传 token 原文） |
+| `startedAt` | `number` | 启动时间（epoch ms，未运行为 0） |
+
+### WebSocket 路由
+
+`listWsRoutes(): Promise<ListWsRoutesResult>` → `{ routes: WsRouteInfo[], summary: { total, enabled, native, js } }`。
+
+`WsRouteInfo` 字段：`id`、`path`（注册时的路径模式，可含 `:param` / 结尾 `*`）、`source`（`'native' | 'js'`）、
+`enabled`、`description`、`createdAt`、`connections`（累计连接）、`activeConnections`、`messagesReceived`、
+`failures`（处理函数异常 / 转发异常导致 1011 的次数）、`lastConnectionAt`（0 = 还没有）。
+
+- `setWsRouteEnabled({ routeId, enabled })`：被禁用的路由握手返回 `404 E_ROUTE_DISABLED`；
+  空 id → reject `E_INVALID_ROUTE_ID`，不存在 → reject `E_NOT_FOUND`；
+- `addWsRoute({ id?, path, enabled?, description? })`：需要 WebSocket 服务已启动（否则 reject
+  `E_SERVER_NOT_RUNNING`）；省略 `id` 自动生成 `ws-N`；路径规则与 HTTP 路由一致（`/` 开头、`:param`、结尾 `*`）；
+  重复 id → `DUPLICATE_ROUTE_ID`；重复 path → `DUPLICATE_ROUTE`；非法 path → `INVALID_ROUTE_PATH`；
+- `removeWsRoute({ routeId })` → `{ removed: boolean, reason?: 'NOT_FOUND' | 'NATIVE_ROUTE' | 'SERVER_NOT_RUNNING' }`
+  （原生路由不能删，只能禁用；停服务时所有 JS 路由会被移除，原生路由及其启用状态保留）。
+
+### 把 WebSocket 连接交给 JS
+
+```
+握手成功（101） → wsConnection ──▶ 客户端每条消息 → wsMessage ──▶ … → 关闭时 wsClose
+                       ▲                                              │
+                       └──────────── wsSend / wsCloseConnection ◀─────┘
+```
+
+事件载荷：
+
+**`wsConnection`（`WsConnectionPayload`）**：`connectionId`、`routeId`、`routePath`、`path`（解码后的实际路径）、
+`url`（原始 target，含查询串）、`query`、`headers`（键小写）、`params`、`remoteAddress`、`connectedAt`。
+
+**`wsMessage`（`WsMessagePayload`）**：`connectionId`、`routeId`、`isBinary`、`text`
+（文本帧的 UTF-8 文本；二进制帧为 `''`）、`bodyBase64`（原始字节的 base64，文本帧也有）、`bodyBytes`、`receivedAt`。
+
+**`wsClose`（`WsClosePayload`）**：`connectionId`、`routeId`、`code`（close code，例如 1000 / 1001 / 1002 / 1009 / 1006）、
+`reason`、`closedAt`。
+
+> ⚠️ 和 `requestReceived` 一样，**要在连接到达之前注册 `wsConnection` 监听**。没有监听者时，
+  命中 JS 路由的握手直接返回 `503 E_NO_JS_LISTENER`（不会先 101 再断开）。
+
+**`wsSend(options): Promise<WsSendResult>`**：`{ connectionId, text? , bodyBase64? }`。
+`text` 与 `bodyBase64` **二选一**（文本帧 / 二进制帧；空字符串是合法的空文本消息）。返回 `{ ok, reason? }`，
+`reason` 可能是：`UNKNOWN_CONNECTION`、`CONNECTION_CLOSED`、`INVALID_MESSAGE`（两个都给 / 都没给）、
+`INVALID_BASE64`、`MESSAGE_TOO_LARGE`（超过 `maxMessageBytes`）、`SEND_FAILED`。发送是异步排队的（按调用顺序）。
+
+**`wsCloseConnection(options): Promise<WsCloseConnectionResult>`**：`{ connectionId, code?, reason? }`，
+`code` 默认 `1000`，只能是 `1000–1003`、`1007–1014` 或 `3000–4999`（否则 `INVALID_CODE`）；
+`reason` 的 UTF-8 字节数 ≤ 123（否则 `INVALID_REASON`）。返回 `{ ok, reason? }`，其它 reason 同 `wsSend`。
+
+### 协议行为（RFC 6455 子集）
+
+- **握手**：`GET` + `Upgrade: websocket` + `Connection: Upgrade` + `Sec-WebSocket-Key`（16 字节 base64）+
+  `Sec-WebSocket-Version: 13`；通过后回 `101 Switching Protocols` 与正确的 `Sec-WebSocket-Accept`；
+- **不支持**子协议（`Sec-WebSocket-Protocol` 不会被回显 —— 浏览器 `new WebSocket(url, protocols)` 传了
+  protocols 时会握手失败，请不要传）与扩展（`permessage-deflate` 等不协商，RSV 位必须为 0）；
+- 客户端帧 **必须带 mask**（否则 1002）；服务端发出的帧不带 mask；
+- 支持文本（0x1）/ 二进制（0x2）/ 分片（continuation 0x0）/ ping（0x9，自动回 pong，同 payload）/ pong（0xA）/ close（0x8）；
+- 控制帧必须 FIN=1 且 payload ≤ 125；文本消息（含拼接后的）必须是合法 UTF-8（否则 1007）；
+- 单条消息超过 `maxMessageBytes`（或 64 MiB 硬上限）→ 1009；未知 opcode / 协议错误 → 1002；
+- 收到 close → 回显同一个 close 帧后关闭；服务端主动关（`stopWebSocketServer` → **1001** "server stopping"、
+  JS `wsCloseConnection`、原生 `conn.close(code, reason)`）；对端异常断开 → `wsClose.code = 1006`；
+- 原生的 `conn.receive()` 阻塞读下一条完整消息（连接关闭 / 协议错误返回 `null`，不会抛 IO 异常）；
+  处理函数返回时连接还开着 → 服务端自动 `close(1000)`；
+- 握手阶段的失败是 **HTTP 响应**（带 JSON 错误体 `{error, code}`）：
+  `400 E_BAD_REQUEST`（请求行/头格式非法、Sec-WebSocket-Key 非法）、`400 E_NOT_WEBSOCKET`（不是升级请求）、
+  `400 E_BAD_PATH`（路径百分号编码非法）、`403 E_ORIGIN_DENIED`、`401 E_UNAUTHORIZED`（带 `WWW-Authenticate`）、
+  `404 E_NO_ROUTE`、`404 E_ROUTE_DISABLED`、`405 E_METHOD_NOT_ALLOWED`（带 `Allow: GET`）、
+  `408 E_REQUEST_TIMEOUT`（握手 20 秒没完成）、`426 E_VERSION_UNSUPPORTED`（带 `Sec-WebSocket-Version: 13`）、
+  `431 E_HEADERS_TOO_LARGE`（握手请求头超过 32 KiB / 单行 8 KiB / 64 行）、`503 E_NO_JS_LISTENER`、
+  `503 E_SERVER_STOPPED`（停服务瞬间还在握手的请求）、`500` 系列内部错误；
+- `wsSend` / `wsCloseConnection` 缺少 `connectionId` → reject（`E_INVALID_CONNECTION_ID`）。
+
+### 原生处理函数（模板）
+
+```java
+// android/.../NativeWsRoutes.java
+registry.addNative("ws.echo", "/ws/echo", "文本 / 二进制回显", (req, conn) -> {
+    WsMessage message;
+    while ((message = conn.receive()) != null) {
+        if (message.isText()) conn.sendText(message.text());
+        else conn.sendBinary(message.body());
+    }
+});
+```
+
+```swift
+// ios/.../NativeWsRoutes.swift
+_ = try registry.addNative(id: "ws.echo", path: "/ws/echo", detail: "文本 / 二进制回显") { _, conn in
+    while let message = conn.receive() {
+        if message.isText { _ = conn.sendText(message.text ?? "") }
+        else { _ = conn.sendBinary(message.body) }
+    }
+}
+```
+
+插件自带示例路由（两端一致）：`ws.echo`（`/ws/echo` 回显）、`ws.hello`（`/ws/hello/:name` 连接即问候）、
+`ws.info`（`/ws/info` 连接后发一条握手信息 JSON）、`ws.js`（`/ws/js/*` 转交 JS）。
+`WsRequest` 可取：`method()`/`path()`/`url()`/`query()`/`query("k")`/`headers()`/`header("k")`/`params()`/`param("k")`/`routeId()`/`routePath()`/`remoteAddress()`/`connectedAt()`（Swift 里多为属性：`req.method`/`req.path`/`req.target`/`req.query`/`req.queryParam("k")`/`req.headers`/`req.params`/`req.param("k")`/`req.routeId`/`req.remoteAddress`/`req.connectedAt`）；
+`WsMessage`：`isText()`/`isBinary()`/`text()`（二进制为 `null`）/`body()`/`bytes()`/`receivedAt()`；
+`WsConnection`：`id()`/`isOpen()`/`receive()`/`sendText(String)`/`sendBinary(byte[])`/`close(code, reason)`/`forwardToJs()`（Swift 对应 `id`/`isOpen`/`receive()`/`sendText(_:)`/`sendBinary(_:)`/`close(code:reason:)`/`forwardToJs()`）。
+
 ## 事件
 
 | 事件 | 载荷类型 | 何时派发 |
@@ -472,6 +635,9 @@ interface RespondToRequestOptions {
 | `requestReceived` | `JsRequestPayload` | 有一个请求需要 JS 处理（原生路由 `forwardToJs()`，或命中 JS 路由） |
 | `requestLog` | `RequestLogEntry` | **每个请求处理完后**；**API 服务和静态文件服务都会派发** |
 | `stateChanged` | `LocalServerState` | 服务启停、路由启用状态变化时 |
+| `wsConnection` | `WsConnectionPayload` | 命中 JS WebSocket 路由的连接已建立（101 之后） |
+| `wsMessage` | `WsMessagePayload` | 转交给 JS 的 WebSocket 连接收到一条完整消息 |
+| `wsClose` | `WsClosePayload` | 转交给 JS 的 WebSocket 连接关闭（对端 / 服务端 / 停服务） |
 
 > `requestLog` 的"两个服务都有"指的是：**API 服务**（`server: 'api'`）和
 > **静态文件服务**（`server: 'static'`）都会发这个事件，用 `server` 字段区分。
@@ -498,6 +664,7 @@ interface RespondToRequestOptions {
 | --- | --- | --- |
 | `staticServer` | `StaticServerInfo \| null` | 静态服务运行时是信息对象，未运行是 `null` |
 | `apiServer` | `ApiServerInfo \| null` | API 服务运行时是信息对象，未运行是 `null` |
+| `webSocketServer` | `WebSocketServerInfo \| null` | WebSocket 服务运行时是信息对象，未运行是 `null` |
 
 ## 请求头与响应头
 
@@ -945,12 +1112,12 @@ await router.respond(payload);   // → RespondToRequestOptions | undefined（un
 
 ## 验证状态与测试
 
-| 环境 | App 内探针 | 宿主 HTTP E2E |
-| --- | --- | --- |
-| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | 33/33 | 50/50 |
-| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 33/33 | 50/50 |
-| **iOS 模拟器**（GitHub Actions `ios.yml`：编译 + autotest + 宿主 HTTP E2E） | 33/33 | 50/50 |
-| **Web 浏览器** | 服务方法抛 `UNAVAILABLE`（纯 JS 工具可用） | — |
+| 环境 | App 内探针 | 宿主 HTTP E2E | 宿主 WS E2E |
+| --- | --- | --- | --- |
+| **Android 真机**（Redmi K30S / Android 10 / arm64，`32e93a6d`） | 53/53 | 50/50 | 25/25 |
+| **Android 模拟器**（Pixel_6 / x86_64 / API 36） | 53/53 | 50/50 | 25/25 |
+| **iOS 模拟器**（GitHub Actions `ios.yml`：编译 + autotest + 宿主 E2E） | 53/53 | 50/50 | 25/25 |
+| **Web 浏览器** | 服务方法抛 `UNAVAILABLE`（纯 JS 工具可用） | — | — |
 
 E2E 覆盖：静态 index / HEAD / Range（含 suffix、非数字 end 的 416）/ 404 / 路径穿越（原文 + `%2e%2e`）/
 隐藏文件 / 中文路径 / 1 MiB 文件 SHA-256 / 405 / CORS 放行与拒绝；API 的 token（header + query）/
@@ -958,6 +1125,12 @@ Origin 白名单 / 预检（含自定义请求头回显）/ 405+Allow / 禁用�
 动态路由 / UTF-8 / 204（含 body 抑制）/ **HEAD-only 路由** / **请求体按 Content-Length 截断** /
 **请求头超限 431** / **同名（大小写不同）响应头去重** / **Expect: 100-continue** /
 请求头与响应头（原生 + JS 双向）/ 256 KiB 二进制回环 / JS 超时 504 / 411 / 413 / 8 并发。
+
+**WebSocket E2E**（`scripts/e2e-ws.mjs`，裸 socket 客户端，25 项）：握手拒绝（非升级请求 / 错误 Origin /
+无 token / 错误版本 426 / POST 405 / 未知路由 404 / 禁用路由 404）；101 与 `Sec-WebSocket-Accept`；
+文本与二进制回显、70 KB 大消息（64 位长度）、分片重组、ping→pong、close 握手、`:param` 路由、握手信息路由；
+JS 转发（文本 / 二进制回显、连接即欢迎、服务端 close 4000、停服务时 1001 并拒绝新连接）；
+协议错误（未 mask 1002、超长 1009、非法 UTF-8 1007、非法 close code 1002）；4 并发连接。
 
 ```bash
 # 只测 JS 工具（不需要设备）
@@ -967,6 +1140,10 @@ cd plugins/capacitor-local-server && npm run selftest
 adb -s <serial> forward tcp:18090 tcp:18090
 adb -s <serial> forward tcp:18091 tcp:18091
 node plugins/capacitor-local-server/scripts/e2e-http.mjs
+
+# 宿主侧 WebSocket E2E（探针把 WebSocket 服务留在 18092）
+adb -s <serial> forward tcp:18092 tcp:18092
+node plugins/capacitor-local-server/scripts/e2e-ws.mjs
 ```
 
 ## 已知限制 / 暂不修复
@@ -974,7 +1151,8 @@ node plugins/capacitor-local-server/scripts/e2e-http.mjs
 - **HTTP/1.1 keep-alive 未实现**（每个连接一个请求，`Connection: close`）；
 - **只支持单段 Range**，不支持 multipart ranges / `If-Range`；
 - **没有 gzip / 压缩**（本地回环带宽足够）；
-- **不支持 WebSocket / HTTP/2**（需要的话在 `HttpServerCore` 上扩展，两端各一份）；
+- **HTTP/2 不支持**；WebSocket 支持 RFC 6455 子集，但**不支持子协议（Sec-WebSocket-Protocol）与扩展**
+  （permessage-deflate 等）、没有服务端主动 ping 心跳（客户端 ping 会自动 pong；保活可在应用层自己发消息）；
 - **请求体必须带 `Content-Length`**（chunked 不支持）；
 - **base64 走桥**：大响应体内存翻倍，插件不设上限但**不建议**超过几 MB；
 - **iOS 真机未回归**（CI 只跑模拟器）；

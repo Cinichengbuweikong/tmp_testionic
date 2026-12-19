@@ -23,6 +23,7 @@ import { NativeFiles } from 'capacitor-native-files';
 /** 探针使用的固定端口（与 E2E 脚本、CI 约定一致）。 */
 export const PROBE_STATIC_PORT = 18090;
 export const PROBE_API_PORT = 18091;
+export const PROBE_WS_PORT = 18092;
 export const PROBE_TOKEN = 'ls-e2e-token';
 export const PROBE_ALLOWED_ORIGIN = 'http://localhost';
 /**
@@ -88,6 +89,7 @@ async function seedFiles() {
 export async function runLocalServerProbe(options = {}) {
   const staticPort = options.staticPort ?? PROBE_STATIC_PORT;
   const apiPort = options.apiPort ?? PROBE_API_PORT;
+  const wsPort = options.wsPort ?? PROBE_WS_PORT;
   const checks = {};
   const details = {};
   const handles = [];
@@ -116,6 +118,7 @@ export async function runLocalServerProbe(options = {}) {
     // 干净起点
     await LocalServer.stopStaticServer();
     await LocalServer.stopApiServer();
+    await LocalServer.stopWebSocketServer();
 
     // 无效 rootDir：相对路径必须被拒绝（必须在服务未启动时测，否则 start 会直接返回现有信息）
     let relativeRejected = false;
@@ -214,6 +217,46 @@ export async function runLocalServerProbe(options = {}) {
       stateEvents += 1;
     }));
 
+    // ---------------------------------------------------------------- WebSocket JS 转发监听
+    let wsConnectionEvents = 0;
+    let wsMessageEvents = 0;
+    let wsCloseEvents = 0;
+    handles.push(
+      await LocalServer.addListener('wsConnection', async (conn) => {
+        wsConnectionEvents += 1;
+        try {
+          if (conn.routeId === 'e2e-ws-welcome') {
+            await LocalServer.wsSend({ connectionId: conn.connectionId, text: 'welcome from js' });
+          } else if (conn.routeId === 'e2e-ws-kick') {
+            await LocalServer.wsCloseConnection({ connectionId: conn.connectionId, code: 4000, reason: 'kicked' });
+          }
+        } catch (error) {
+          details.lastWsEventError = String((error && error.message) || error).slice(0, 160);
+        }
+      }),
+    );
+    handles.push(
+      await LocalServer.addListener('wsMessage', async (msg) => {
+        wsMessageEvents += 1;
+        try {
+          if (msg.routeId === 'e2e-ws-echo') {
+            if (msg.isBinary) {
+              await LocalServer.wsSend({ connectionId: msg.connectionId, bodyBase64: msg.bodyBase64 });
+            } else {
+              await LocalServer.wsSend({ connectionId: msg.connectionId, text: `echo: ${msg.text}` });
+            }
+          } else if (msg.routeId === 'e2e-ws-stop' && msg.text === 'stop') {
+            await LocalServer.stopWebSocketServer();
+          }
+        } catch (error) {
+          details.lastWsEventError = String((error && error.message) || error).slice(0, 160);
+        }
+      }),
+    );
+    handles.push(await LocalServer.addListener('wsClose', () => {
+      wsCloseEvents += 1;
+    }));
+
     // ---------------------------------------------------------------- 静态服务
     const staticInfo = await LocalServer.startStaticServer({
       rootDir: root,
@@ -241,6 +284,45 @@ export async function runLocalServerProbe(options = {}) {
     record('apiAcl', apiInfo.accessControl.requireToken === true && apiInfo.accessControl.tokenCount === 1);
     record('apiTimeout', apiInfo.jsTimeoutMs === 1500);
 
+    // ---------------------------------------------------------------- WebSocket 服务
+    const wsSeedRoutes = [
+      { id: 'e2e-ws-echo', path: '/ws/js/echo', description: '探针 WS JS 回显' },
+      { id: 'e2e-ws-welcome', path: '/ws/js/welcome', description: '连接即欢迎' },
+      { id: 'e2e-ws-kick', path: '/ws/js/kick', description: '连接即踢出' },
+      { id: 'e2e-ws-stop', path: '/ws/js/stop', description: '收到 stop 后停止 WS 服务' },
+      { id: 'e2e-ws-disabled', path: '/ws/js/disabled', enabled: false, description: '禁用的 WS 路由' },
+    ];
+    const wsInfo = await LocalServer.startWebSocketServer({
+      port: wsPort,
+      maxMessageBytes: 256 * 1024,
+      accessControl,
+      routes: wsSeedRoutes,
+    });
+    record('wsStarted', wsInfo.running === true && wsInfo.port === wsPort);
+    record('wsBaseUrl', wsInfo.baseUrl === `ws://127.0.0.1:${wsPort}`);
+    record('wsNativeRoutes', wsInfo.nativeRouteCount >= 4);
+    record('wsJsRoutes', wsInfo.jsRouteCount === 5);
+    record('wsAcl', wsInfo.accessControl.requireToken === true && wsInfo.accessControl.tokenCount === 1);
+    record('wsMaxMessageBytes', wsInfo.maxMessageBytes === 256 * 1024);
+
+    const wsListed = await LocalServer.listWsRoutes();
+    const wsIds = wsListed.routes.map((route) => route.id);
+    record('wsListRoutes', wsIds.includes('ws.echo') && wsIds.includes('e2e-ws-echo') && wsListed.summary.js === 5);
+    record('wsListShape', wsListed.routes.every((route) => typeof route.path === 'string' && typeof route.enabled === 'boolean'));
+    const wsDisabled = await LocalServer.setWsRouteEnabled({ routeId: 'e2e-ws-disabled', enabled: true });
+    record('wsEnableRoute', wsDisabled.enabled === true);
+    await LocalServer.setWsRouteEnabled({ routeId: 'e2e-ws-disabled', enabled: false });
+    const wsAdded = await LocalServer.addWsRoute({ id: 'e2e-ws-temp', path: '/ws/js/temp', description: '临时 WS 路由' });
+    record('wsAddRoute', wsAdded.id === 'e2e-ws-temp' && wsAdded.source === 'js' && wsAdded.enabled === true);
+    record('wsRemoveRoute', (await LocalServer.removeWsRoute({ routeId: 'e2e-ws-temp' })).removed === true);
+    const wsNativeRemoval = await LocalServer.removeWsRoute({ routeId: 'ws.echo' });
+    record('wsRemoveNative', wsNativeRemoval.removed === false && wsNativeRemoval.reason === 'NATIVE_ROUTE');
+    const wsSendUnknown = await LocalServer.wsSend({ connectionId: 'ws-does-not-exist', text: 'x' });
+    record('wsSendUnknown', wsSendUnknown.ok === false && wsSendUnknown.reason === 'UNKNOWN_CONNECTION');
+    const wsSendInvalid = await LocalServer.wsSend({ connectionId: 'ws-does-not-exist' });
+    record('wsSendInvalid', wsSendInvalid.ok === false && wsSendInvalid.reason === 'INVALID_MESSAGE');
+    const wsCloseInvalid = await LocalServer.wsCloseConnection({ connectionId: 'ws-does-not-exist', code: 999 });
+    record('wsCloseInvalid', wsCloseInvalid.ok === false && wsCloseInvalid.reason === 'INVALID_CODE');
     const listed = await LocalServer.listRoutes();
     const ids = listed.routes.map((route) => route.id);
     record('listRoutes', ids.includes('native.health') && ids.includes('native.js') && ids.includes('e2e-dynamic'));
@@ -256,8 +338,14 @@ export async function runLocalServerProbe(options = {}) {
     await LocalServer.setRouteEnabled({ routeId: 'native.upper', enabled: false });
     await LocalServer.stopApiServer();
     record('jsRoutesRemovedOnStop', (await LocalServer.listRoutes()).summary.js === 0);
+    // HTTP（API）停掉不影响 WebSocket 服务
+    record('wsSurvivesApiStop', (await LocalServer.getWebSocketServerInfo()).running === true);
     const restarted = await LocalServer.startApiServer({ port: apiPort, accessControl, jsTimeoutMs: 1500 });
     record('apiRestarted', restarted.running === true && restarted.port === apiPort);
+    record(
+      'wsSurvivesApiRestart',
+      (await LocalServer.getWebSocketServerInfo()).running === true && (await LocalServer.getWebSocketServerInfo()).port === wsPort,
+    );
     const afterRestart = await LocalServer.listRoutes();
     const upper = afterRestart.routes.find((route) => route.id === 'native.upper');
     record('enabledStatePersists', !!upper && upper.enabled === false);
@@ -306,6 +394,30 @@ export async function runLocalServerProbe(options = {}) {
     record('respondInvalidBase64', badBase64.ok === false && badBase64.reason === 'INVALID_BASE64');
     record('eventsRegistered', typeof requestEvents === 'number' && stateEvents >= 2);
 
+    // ---------------------------------------------------------------- WS 独立启停（不影响 HTTP）
+    const wsStopped = await LocalServer.stopWebSocketServer();
+    record(
+      'wsStopKeepsHttp',
+      wsStopped.running === false
+        && (await LocalServer.getApiServerInfo()).running === true
+        && (await LocalServer.getStaticServerInfo()).running === true,
+    );
+    record('wsJsRoutesRemovedOnStop', (await LocalServer.listWsRoutes()).summary.js === 0);
+    const wsRestarted = await LocalServer.startWebSocketServer({
+      port: wsPort,
+      maxMessageBytes: 256 * 1024,
+      accessControl,
+      routes: wsSeedRoutes,
+    });
+    record(
+      'wsRestartKeepsHttp',
+      wsRestarted.running === true
+        && wsRestarted.port === wsPort
+        && wsRestarted.jsRouteCount === 5
+        && (await LocalServer.getApiServerInfo()).running === true
+        && (await LocalServer.getStaticServerInfo()).running === true,
+    );
+
     // ---------------------------------------------------------------- WebView fetch（信息性）
     // 不判失败：iOS 上 capacitor:// 页面 fetch http://127.0.0.1 可能被混合内容策略拦住，
     // 插件本身不依赖它（外部客户端 / 桥事件才是主路径）。
@@ -344,6 +456,7 @@ export async function runLocalServerProbe(options = {}) {
       details,
       staticBase: `http://127.0.0.1:${staticPort}`,
       apiBase: `http://127.0.0.1:${apiPort}`,
+      wsBase: `ws://127.0.0.1:${wsPort}`,
       token: PROBE_TOKEN,
       allowedOrigin: PROBE_ALLOWED_ORIGIN,
       jsRoutes: router.routes,
@@ -377,6 +490,7 @@ export async function runLocalServerProbe(options = {}) {
  * 停掉探针启动的两个服务（宿主 E2E 跑完后可调用；CI 里直接杀 App 也行）。
  */
 export async function stopLocalServerProbe() {
+  await LocalServer.stopWebSocketServer();
   await LocalServer.stopApiServer();
   await LocalServer.stopStaticServer();
   await LocalServer.removeAllListeners();

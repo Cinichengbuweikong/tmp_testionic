@@ -1,5 +1,37 @@
 # HANDOFF（最新交接，2026-12-13 21:00 CST）
 
+## 2026-12-19：capacitor-local-server 新增 WebSocket Server（Android + iOS + TS）
+
+**新增 API（9 个方法，TS/Java/Swift 20/20/20 对齐）**：
+`startWebSocketServer` / `stopWebSocketServer` / `getWebSocketServerInfo` /
+`listWsRoutes` / `setWsRouteEnabled` / `addWsRoute` / `removeWsRoute` / `wsSend` / `wsCloseConnection`；
+事件 `wsConnection` / `wsMessage` / `wsClose`；`stateChanged` 增加 `webSocketServer` 字段。
+
+**设计**：独立端口/路由/ACL/限流，**和 HTTP（静态/API）分别启停、互不影响**；与 API 同一套
+`AccessControl`（Origin 白名单 + token）和路径匹配（`:param` / `*` 通配 / 特异性）；
+原生路由在 `NativeWsRoutes.java` / `NativeWsRoutes.swift`（ws.echo / ws.hello / ws.info / ws.js）；
+JS 路由动态增删，命中后连生命周期转成 `wsConnection` → `wsMessage` → `wsClose`，JS 用 `wsSend`（text 或 bodyBase64 二选一）/ `wsCloseConnection`。
+协议：RFC 6455 子集（客户端 mask 强制、分片重组、ping→pong、close 回显、UTF-8 校验、1002/1007/1009/1011 close code、
+`maxMessageBytes` 默认 32 MiB / 硬上限 64 MiB；不支持子协议与扩展）。握手失败是 HTTP JSON 错误
+（E_NOT_WEBSOCKET / E_VERSION_UNSUPPORTED(426) / E_ORIGIN_DENIED / E_UNAUTHORIZED / E_NO_ROUTE / E_ROUTE_DISABLED /
+E_NO_JS_LISTENER(503) / 等）。WebSocket 路由 id 自动生成 `ws-N`。
+
+**测试（新增 `scripts/e2e-ws.mjs` 裸 socket 客户端 25 项；探针 33 → 53 项）**
+- Android 真机 `32e93a6d`：探针 **53/53**、HTTP E2E **50/50**、WS E2E **25/25**；
+- Android 模拟器 Pixel_6：探针 **53/53**、HTTP E2E **50/50**、WS E2E **25/25**；
+- iOS CI：待本轮 push 结果（见下）；
+- 真机测试中发现并修的 Android 问题：
+  1) Linux 风格：另一线程 `socket.close()` 叫不醒阻塞在 `in.read()` 的 worker → `WsConnection.closeSocketQuietly()` 先 `shutdownInput()`；
+  2) `stopWebSocketServer` 在主线程写 close 帧 → `NetworkOnMainThreadException` 被吞、连接关不掉 →
+     `WebSocketServer.stop()` 用一个临时后台线程发 1001 close 帧（join 800ms）+ `forceCloseQuietly()` 兜底；
+     `WsConnection.close()` 也 catch RuntimeException 后仍关 socket；
+- 探针新增 `wsSurvivesApiStop` / `wsSurvivesApiRestart` / `wsStopKeepsHttp` / `wsJsRoutesRemovedOnStop` /
+  `wsRestartKeepsHttp` —— 验证 HTTP 与 WebSocket **分别启停互不影响**。
+
+**未做**：Playground UI 未加 WebSocket 面板（只有 API + 探针 + E2E 覆盖）；README/INTRO 已补 WebSocket 章节。
+
+---
+
 > **2026-12-13 23:35 追加：正常版 App（含三套运行时）已构建并装到真机 `32e93a6d`。**
 > - APK：`android/app/build/outputs/apk/debug/app-debug.apk`，**102.8 MB**，versionName 1.0，
 >   lastUpdateTime 2026-12-13 23:35:11；Web 资源是**非 autotest** 正常构建。

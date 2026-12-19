@@ -167,6 +167,51 @@ export interface LocalServerPlugin {
    */
   respondToRequest(options: RespondToRequestOptions): Promise<RespondToRequestResult>;
 
+  // ---------------------------------------------------------------- WebSocket 服务
+
+  /**
+   * 启动 WebSocket 服务（RFC 6455，**独立端口**；已启动时直接返回现有信息）。
+   *
+   * **和静态 / API 服务互相独立、可分别启动和关闭**（互不影响，只要端口不冲突）。
+   *
+   * 和 API 服务同一套套路：
+   * - **原生路由**写在 `NativeWsRoutes.java` / `NativeWsRoutes.swift`（模板扩展点）；
+   * - **JS 路由**通过 `startWebSocketServer({ routes })` 或运行期 `addWsRoute` 动态添加；
+   * - 相同点：端口、ACL（Origin 白名单 + token）、路由开关 / 增删 / 查看、跨启停保留原生路由状态；
+   * - 不同点：WebSocket 没有 method 与"一问一答"，命中 JS 路由的连接会派发
+   *   `wsConnection` → `wsMessage` → `wsClose` 事件，由 JS 用 `wsSend` 主动发消息。
+   */
+  startWebSocketServer(options?: StartWebSocketServerOptions): Promise<WebSocketServerInfo>;
+
+  /** 停止 WebSocket 服务（会关闭所有连接：close code 1001），并移除 JS 路由。只影响 WebSocket 服务，不动静态 / API 服务。 */
+  stopWebSocketServer(): Promise<WebSocketServerInfo>;
+
+  /** 读取 WebSocket 服务的当前状态（不会启动服务）。 */
+  getWebSocketServerInfo(): Promise<WebSocketServerInfo>;
+
+  /** 列出 WebSocket 路由（原生 + JS，含启用状态与连接/消息统计）。 */
+  listWsRoutes(): Promise<ListWsRoutesResult>;
+
+  /** 启用 / 禁用一条 WebSocket 路由。被禁用的路由握手返回 `404 E_ROUTE_DISABLED`。 */
+  setWsRouteEnabled(options: SetWsRouteEnabledOptions): Promise<WsRouteInfo>;
+
+  /** 动态添加一条 **JS 路由**（需要 WebSocket 服务已启动）。 */
+  addWsRoute(options: AddWsRouteOptions): Promise<WsRouteInfo>;
+
+  /** 删除一条 **JS 路由**。原生路由不能删除（只能禁用）。 */
+  removeWsRoute(options: RemoveWsRouteOptions): Promise<RemoveWsRouteResult>;
+
+  /**
+   * 给一个已建立的（转交给 JS 的）WebSocket 连接发一条消息。
+   *
+   * `text` 和 `bodyBase64` **二选一**：给 `text` 发文本帧；给 `bodyBase64` 发二进制帧。
+   * 这是异步发送（只保证按调用顺序写入），返回 `{ ok, reason? }`。
+   */
+  wsSend(options: WsSendOptions): Promise<WsSendResult>;
+
+  /** 服务端主动关闭一个（转交给 JS 的）WebSocket 连接（发送 close 帧，默认 code 1000）。 */
+  wsCloseConnection(options: WsCloseConnectionOptions): Promise<WsCloseConnectionResult>;
+
   // ---------------------------------------------------------------- 事件
 
   /**
@@ -189,10 +234,36 @@ export interface LocalServerPlugin {
     listenerFunc: (entry: RequestLogEntry) => void,
   ): Promise<PluginListenerHandle>;
 
-  /** 服务启停时派发（`staticServer` / `apiServer` 里放的是当前信息）。 */
+  /** 服务启停时派发（`staticServer` / `apiServer` / `webSocketServer` 里放的是当前信息）。 */
   addListener(
     eventName: 'stateChanged',
     listenerFunc: (state: LocalServerState) => void,
+  ): Promise<PluginListenerHandle>;
+
+  /**
+   * 一条命中 **JS 路由** 的 WebSocket 连接建立了（握手 101 之后）。
+   *
+   * 和 `requestReceived` 一样，需要在连接到达**之前**注册监听。
+   */
+  addListener(
+    eventName: 'wsConnection',
+    listenerFunc: (connection: WsConnectionPayload) => void,
+  ): Promise<PluginListenerHandle>;
+
+  /**
+   * 收到一条 WebSocket 消息（只对转交给 JS 的连接派发）。
+   *
+   * `text` 是文本帧的文本；`bodyBase64` 是原始字节（文本帧也有，等于其 UTF-8 字节）。
+   */
+  addListener(
+    eventName: 'wsMessage',
+    listenerFunc: (message: WsMessagePayload) => void,
+  ): Promise<PluginListenerHandle>;
+
+  /** 转交给 JS 的连接关闭了（对端关闭 / 服务端关闭 / 服务停止）。 */
+  addListener(
+    eventName: 'wsClose',
+    listenerFunc: (info: WsClosePayload) => void,
   ): Promise<PluginListenerHandle>;
 
   /** 移除本插件的所有监听。 */
@@ -585,4 +656,187 @@ export interface RequestLogEntry {
 export interface LocalServerState {
   staticServer: StaticServerInfo | null;
   apiServer: ApiServerInfo | null;
+  webSocketServer: WebSocketServerInfo | null;
+}
+
+// ==================================================================== WebSocket 服务
+
+/** 启动 WebSocket 服务的参数。 */
+export interface StartWebSocketServerOptions {
+  /** 端口；`0` 或省略 = 系统分配。 */
+  port?: number;
+
+  /** 监听地址，默认 `127.0.0.1`；`'0.0.0.0'` 会暴露到局域网（安全说明同静态服务）。 */
+  host?: string;
+
+  /** 启动时一并注册的 **JS 路由**（原生路由不需要在这里列）。 */
+  routes?: AddWsRouteOptions[];
+
+  /** 启动时要**禁用**的路由 id 列表（原生路由常用；JS 路由也可以直接设 `enabled: false`）。 */
+  disabledRoutes?: string[];
+
+  /** 访问控制；不传 = 允许任何来源。和 API 服务用同一套 ACL（Origin 白名单 + token）。 */
+  accessControl?: AccessControlOptions;
+
+  /**
+   * 单条消息上限（字节，文本按 UTF-8 字节数算），默认 32 MiB。
+   * `0` = 只受 **64 MiB 硬上限**约束（不推荐）。超限时服务端以 close code `1009` 关闭连接。
+   */
+  maxMessageBytes?: number;
+
+  /** 并发连接上限（1–64，默认 16）。每个连接占一个工作线程（转发 JS 时也占一个）。 */
+  maxConnections?: number;
+}
+
+/** WebSocket 服务状态。 */
+export interface WebSocketServerInfo {
+  running: boolean;
+  port: number;
+  /** 例如 `ws://127.0.0.1:8081`（未运行为空串）。 */
+  baseUrl: string;
+  host: string;
+  /** 路由总数 / 已启用 / 原生 / JS。 */
+  routeCount: number;
+  enabledRouteCount: number;
+  nativeRouteCount: number;
+  jsRouteCount: number;
+  /** 累计成功建立（101 握手成功）的连接数。 */
+  connections: number;
+  /** 当前还开着的连接数。 */
+  activeConnections: number;
+  messagesReceived: number;
+  messagesSent: number;
+  maxMessageBytes: number;
+  maxConnections: number;
+  accessControl: ResolvedAccessControl;
+  startedAt: number;
+}
+
+/** WebSocket 路由信息。 */
+export interface WsRouteInfo {
+  id: string;
+  /** 路由路径（注册时写的 `path`，可含 `:param` 或结尾 `*`）。WebSocket 路由没有 method。 */
+  path: string;
+  /** `native`（NativeWsRoutes）或 `js`（addWsRoute / startWebSocketServer({ routes })）。 */
+  source: 'native' | 'js';
+  enabled: boolean;
+  description: string;
+  createdAt: number;
+  /** 累计建立过的连接数 / 当前活跃连接数 / 收到的消息数 / 失败数（处理函数异常等）。 */
+  connections: number;
+  activeConnections: number;
+  messagesReceived: number;
+  failures: number;
+  /** 最近一次建立连接的时间（epoch ms；0 = 还没有）。 */
+  lastConnectionAt: number;
+}
+
+/** `listWsRoutes()` 的返回值。 */
+export interface ListWsRoutesResult {
+  routes: WsRouteInfo[];
+  summary: {
+    total: number;
+    enabled: number;
+    native: number;
+    js: number;
+  };
+}
+
+/** 动态添加 JS WebSocket 路由的参数。 */
+export interface AddWsRouteOptions {
+  /** 路由 id，省略自动生成 `ws-N`；必须唯一。 */
+  id?: string;
+  /** 路径模式，必须以 `/` 开头；支持 `:param` 与结尾 `*`（规则同 HTTP 路由）。 */
+  path: string;
+  enabled?: boolean;
+  description?: string;
+}
+
+export interface SetWsRouteEnabledOptions {
+  routeId: string;
+  enabled: boolean;
+}
+
+export interface RemoveWsRouteOptions {
+  routeId: string;
+}
+
+/** 删除 WebSocket 路由的结果。 */
+export interface RemoveWsRouteResult {
+  removed: boolean;
+  reason?: 'NOT_FOUND' | 'NATIVE_ROUTE' | 'SERVER_NOT_RUNNING';
+}
+
+/** `wsConnection` 事件载荷。 */
+export interface WsConnectionPayload {
+  connectionId: string;
+  routeId: string;
+  routePath: string;
+  /** 请求的实际路径（已解码）。 */
+  path: string;
+  /** 握手请求的原始 target（含查询串）。 */
+  url: string;
+  query: Record<string, string>;
+  headers: Record<string, string>;
+  params: Record<string, string>;
+  remoteAddress: string;
+  connectedAt: number;
+}
+
+/** `wsMessage` 事件载荷。 */
+export interface WsMessagePayload {
+  connectionId: string;
+  routeId: string;
+  isBinary: boolean;
+  /** 文本帧的文本（UTF-8）；二进制帧为空串。 */
+  text: string;
+  /** 消息原始字节的 base64（文本帧也有：其 UTF-8 字节）。 */
+  bodyBase64: string;
+  bodyBytes: number;
+  receivedAt: number;
+}
+
+/** `wsClose` 事件载荷。 */
+export interface WsClosePayload {
+  connectionId: string;
+  routeId: string;
+  /** close code：1000 正常 / 1001 服务停止 / 1002 协议错误 / 1009 消息太大 / 1006 异常断开 … */
+  code: number;
+  reason: string;
+  closedAt: number;
+}
+
+/** `wsSend()` 参数：`text` 与 `bodyBase64` 必须二选一。 */
+export interface WsSendOptions {
+  connectionId: string;
+  /** 文本帧内容（给这个字段就发文本帧；空串是合法的空文本消息）。 */
+  text?: string;
+  /** 二进制帧内容（base64）。 */
+  bodyBase64?: string;
+}
+
+export interface WsSendResult {
+  ok: boolean;
+  /** `ok: false` 的原因。 */
+  reason?:
+    | 'UNKNOWN_CONNECTION'
+    | 'CONNECTION_CLOSED'
+    | 'INVALID_MESSAGE'
+    | 'INVALID_BASE64'
+    | 'MESSAGE_TOO_LARGE'
+    | 'SEND_FAILED';
+}
+
+/** `wsCloseConnection()` 参数。 */
+export interface WsCloseConnectionOptions {
+  connectionId: string;
+  /** close code，默认 `1000`；只能是 1000/1001/1002/1003/1007/1008/1009/1010/1011 或 3000–4999。 */
+  code?: number;
+  /** close reason（UTF-8 最多 123 字节）。 */
+  reason?: string;
+}
+
+export interface WsCloseConnectionResult {
+  ok: boolean;
+  reason?: 'UNKNOWN_CONNECTION' | 'CONNECTION_CLOSED' | 'INVALID_CODE' | 'INVALID_REASON' | 'SEND_FAILED';
 }

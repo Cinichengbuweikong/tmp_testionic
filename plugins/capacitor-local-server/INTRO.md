@@ -58,6 +58,9 @@
   带请求数 / 失败数 / 最近请求时间；
 - **访问控制**：Origin 白名单 + token（header 或 query），CORS 预检自动处理；
 - **可观测**：`requestLog` 事件（方法 / 路径 / 状态 / 字节 / 耗时 / 是否转发 JS）；
+- **WebSocket 服务**（`startWebSocketServer`，独立端口）：RFC 6455 子集 —— 文本 / 二进制 / 分片 / ping-pong / close；
+  同一套 ACL（Origin + token）与路由管理（原生 `NativeWsRoutes` + JS 路由 + 开关 / 增删 / 列表 / 统计）；
+  命中 JS 路由的连接派发 `wsConnection` → `wsMessage` → `wsClose`，JS 用 `wsSend` / `wsCloseConnection` 收发；
 - **两端一致**：Android（`ServerSocket`）与 iOS（`Network.framework`）的错误码、
   匹配规则、超时语义完全对齐。
 
