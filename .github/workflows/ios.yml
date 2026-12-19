@@ -485,6 +485,28 @@ jobs:
           fi
           echo "::notice::LS_E2E|all checks passed"
 
+      # ---- capacitor-local-server：宿主侧 WebSocket 端到端 ----
+      # 探针还会把 WebSocket 服务留在 18092（独立端口，与 HTTP 互不影响）。
+      # e2e-ws.mjs 用裸 socket 客户端验证握手 / ACL / 原生回显 / JS 转发 / 协议错误 / 停服务；
+      # 最后一项会通过 JS 路由把 WebSocket 服务停掉（HTTP 服务不受影响，已在上一项测完）。
+      - name: Local server WebSocket E2E (host -> simulator)
+        timeout-minutes: 10
+        run: |
+          set +e
+          node plugins/capacitor-local-server/scripts/e2e-ws.mjs \
+            --url ws://127.0.0.1:18092 \
+            --token ls-e2e-token > local-server-ws-e2e.log 2>&1
+          ws_status=$?
+          set -e
+          cat local-server-ws-e2e.log
+          if [ "$ws_status" -ne 0 ]; then
+            grep -E '✗|LOCAL_SERVER_WS_E2E' local-server-ws-e2e.log | tail -n 20 | sed 's/^ *//' | while IFS= read -r line; do
+              echo "::error::LS_WS_E2E|${line}"
+            done
+            exit 1
+          fi
+          echo "::notice::LS_WS_E2E|all checks passed"
+
       - name: Upload simulator artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -493,6 +515,8 @@ jobs:
           path: |
             ios-launch.png
             sim-console.log
+            local-server-e2e.log
+            local-server-ws-e2e.log
           if-no-files-found: warn
 
       - name: Publish autotest result to job summary
